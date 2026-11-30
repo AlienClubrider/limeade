@@ -2154,7 +2154,7 @@ function openMirror() {
     page.classList.add('full-page')
     const choices = {}
     let working = false
-    const body = h('div', { class: 'pagebody', style: 'padding:0 0 28px' })
+    const body = h('div', { class: 'pagebody flush', style: 'padding-top:0;padding-bottom:28px' })
     const foot = h('div', { class: 'pagefoot' })
     page.append(pageBar('Claude Code and Codex', 'Copy what only one has'), body, foot)
     const arrow = (from) => `${AGENT_NAME[from]} → ${AGENT_NAME[from === 'claude' ? 'codex' : 'claude']}`
@@ -2212,7 +2212,7 @@ function openSettings() {
   // Wide windows: Settings takes the whole main area, like Assistant or Chat (not the side panel).
   openPage(async (page) => {
     page.classList.add('full-page', 'settings-page')
-    const body = h('div', { class: 'pagebody', style: 'padding:0 0 28px' })
+    const body = h('div', { class: 'pagebody flush', style: 'padding-top:0;padding-bottom:28px' })
     page.append(pageBar('Settings', null), body)
     let push = { supported: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, sub: null, kinds: { done: true, needs: true, approval: true } }
     let fleetMode = null
@@ -2462,7 +2462,7 @@ function openAgentSetup(agentId) {
     // Wide windows: a whole page over Settings (back returns to it), not a panel half over it.
     page.classList.add('full-page', 'settings-page')
     const sub = h('div', { class: 'sub' })
-    const body = h('div', { class: 'pagebody', style: 'padding:0 0 28px' })
+    const body = h('div', { class: 'pagebody flush', style: 'padding-top:0;padding-bottom:28px' })
     page.append(pageBar(AGENT_NAMES[agentId], sub), body)
     let v = null
     let busy = false

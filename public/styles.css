@@ -342,7 +342,10 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   #pages > .page { left: auto; right: 0; width: var(--panel); max-width: none; margin: 0; border-left: 1px solid var(--line); z-index: 6 }
   /* Settings, a worker and an MCP, skill or agent are whole pages in the main area, over the list (which keeps its size and scroll) */
   #pages > .page.full-page { left: var(--side); width: auto; border-left: 0 }
-  .page.full-page .pagebody, .page.full-page .pagefoot, .page.full-page .handedit { width: 100%; max-width: 760px; margin: 0 auto }
+  .page.full-page .pagefoot, .page.full-page .handedit { width: 100%; max-width: 760px; margin: 0 auto }
+  /* the body scrolls edge to edge, so the wheel works over the margins too; padding keeps its content in the 760px column */
+  .page.full-page .pagebody { padding-inline: max(26px, calc((100% - 760px) / 2 + 26px)) }
+  .page.full-page .pagebody.flush { padding-inline: max(0px, calc((100% - 760px) / 2)) }
   /* the sidebar shows Settings as the current place */
   body:has(#pages > .page.settings-page) #drawer [data-tab].on { background: none; color: var(--text) }
   body:has(#pages > .page.settings-page) #drawer [data-tab].on svg { color: var(--muted) }

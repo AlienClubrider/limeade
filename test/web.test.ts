@@ -150,3 +150,17 @@ test('Settings scrolls with no visible scrollbar on every screen, not only on ph
   assert.match(rule('.settings-page .pagebody::-webkit-scrollbar'), /display:\s*none/)
   assert.doesNotMatch(rule('.settings-page .pagebody'), /overflow(-y)?:\s*hidden/) // still scrolls
 })
+
+test('a whole-width page like Settings scrolls with the pointer over its side margins too', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = (sel: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter((m) => m[1].split(',').some((s) => s.trim() === sel)).map((m) => m[2])
+  // the scroller itself spans the page; capping its width leaves margins that ignore the wheel
+  for (const body of rules('.page.full-page .pagebody')) assert.doesNotMatch(body, /max-width|width:/)
+  // its content stays in the 760px column through padding
+  assert.match(rules('.page.full-page .pagebody').join(), /padding-inline:[^;]*\(100% - 760px\) \/ 2/)
+  assert.match(rules('.page.full-page .pagebody.flush').join(), /padding-inline:[^;]*\(100% - 760px\) \/ 2/)
+  // Settings' inline padding must not undo that centring
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(app, /class: 'pagebody[^']*', style: '[^']*padding:/)
+})
