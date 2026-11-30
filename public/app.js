@@ -613,15 +613,16 @@ function paintLive(V) {
   const ids = Object.keys(A.streaming).length ? Object.keys(A.streaming) : Object.keys(A.liveSteps)
   const id = ids[ids.length - 1]
   const steps = A.liveSteps[id] || []
-  // What it wrote before its latest step is a note on the way, not the reply: muted, with the activity.
-  const { notes, now } = liveTurn.split(A.streaming[id], steps)
-  const running = A.chat.busy && !now ? steps[steps.length - 1] : null
+  // What it wrote before its latest step is a note on the way. What it is writing since then may be the
+  // reply: held back until the whole reply lands, with "Writing…" in the activity line meanwhile.
+  const { notes, reply: now, writing } = liveTurn.liveView(A.streaming[id], steps, A.chat.busy)
+  const running = A.chat.busy && !writing ? steps[steps.length - 1] : null
   // The newest update shows whole, as a message like its replies; the ones before it fold behind
   // "N earlier updates". The activity line stays apart below it.
   const { earlier, latest } = liveTurn.liveUpdates(notes)
   put(V.live, updatesFold(id, earlier),
     latest ? h('div', { class: 'reply' }, h('div', { class: 'md reply-card', html: window.md.render(latest.text) })) : null,
-    progressLine(steps, notes, running),
+    progressLine(steps, notes, running, writing),
     now ? h('div', { class: 'reply' }, h('div', { class: 'md reply-card', html: window.md.render(now) })) : null)
   // A step that runs on: repaint now and then so its time keeps counting.
   clearTimeout(V.tick)
@@ -707,9 +708,9 @@ function updatesFold(id, notes) {
  * with the soft light sweep the Claude apps use on in-progress text. When the turn ends the reply shows
  * the usual collapsed "Ran 3 commands ›" line instead.
  */
-function progressLine(steps, notes, running) {
+function progressLine(steps, notes, running, writing) {
   const last = steps[steps.length - 1]
-  const text = `${last ? last.label || statusLabel([last], false) : 'Thinking'}…`
+  const text = `${writing ? 'Writing' : last ? last.label || statusLabel([last], false) : 'Thinking'}…`
   // How long the step it's on has run, so a stuck tool shows (Stop stays in the composer).
   const took = running?.since ? liveTurn.elapsed(Date.now() - new Date(running.since).getTime()) : ''
   return h('button', { class: 'status-line live', onclick: steps.length ? () => stepsSheet(steps, true, notes) : null },

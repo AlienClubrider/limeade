@@ -147,3 +147,29 @@ test('live turn: updates stay apart from the reply (#10), history folds (#12), t
   assert.match(rule('.reply-card'), /background:\s*var\(--card\)/) // contained in a bubble, not loose text
   assert.doesNotMatch(rule('.reply-card'), /nowrap|max-height|text-overflow/) // never truncated
 })
+
+test('live turn: a reply being written never shows half done; "Writing…" shows until it lands whole (#19)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const update = 'Checking the logs first.'
+  const text = `${update}\n\nThe build failed because the cache`
+  const steps = [{ tool: 'Bash', at: update.length }]
+  // While it runs: the update shows, the half-written reply does not, and the line says it is writing.
+  const running = liveTurn.liveView(text, steps, true)
+  assert.deepEqual(running.notes.map((n: { text: string }) => n.text), [update])
+  assert.equal(running.reply, '')
+  assert.equal(running.writing, true)
+  // Still on a step, nothing written since: no "Writing", the step's own line shows.
+  assert.equal(liveTurn.liveView(update, steps, true).writing, false)
+  // A page loaded mid-reply (or back after a hub restart) holds it back the same way.
+  const V = view(true, [])
+  ;(V.chat as any).live = { messageId: 'now', text, steps }
+  liveTurn.settle(V)
+  assert.equal(liveTurn.liveView(V.streaming.now, V.liveSteps.now, V.chat.busy).reply, '')
+  // Nothing running any more: whatever it said shows.
+  assert.equal(liveTurn.liveView(text, steps, false).reply, 'The build failed because the cache')
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  const paint = app.slice(app.indexOf('function paintLive('), app.indexOf('function liveSoon('))
+  assert.match(paint, /liveTurn\.liveView\(A\.streaming\[id\], steps, A\.chat\.busy\)/)
+  assert.doesNotMatch(paint, /liveTurn\.split\(/)
+  assert.match(app, /writing \? 'Writing' :/)
+})

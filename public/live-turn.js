@@ -106,7 +106,18 @@
     return { earlier: all.slice(0, -1), latest: all.length ? all[all.length - 1] : null }
   }
 
-  const api = { settle, addPiece, split, slot, elapsed, liveUpdates }
+  /**
+   * What a running turn shows (#19): its updates on the way, never the text since its latest step. That
+   * text may be the reply, and a reply cut off mid-sentence reads as ready when it isn't, so it waits
+   * until the whole reply lands as a message, shown once; meanwhile `writing` says it is being written.
+   * Once nothing runs (a turn that ended without landing a reply), whatever it said shows.
+   */
+  function liveView(text, steps, busy) {
+    const { notes, now } = split(text, steps)
+    return { notes, reply: busy ? '' : now, writing: !!(busy && now) }
+  }
+
+  const api = { settle, addPiece, split, slot, elapsed, liveUpdates, liveView }
   if (typeof window !== 'undefined') window.liveTurn = api
   if (typeof module !== 'undefined') module.exports = api
 })()
