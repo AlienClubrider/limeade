@@ -48,6 +48,16 @@
   /** Where the hub serves a file under home; each part encoded, so the file's own relative links still work. */
   const fileHref = (path) => '/files' + (path.startsWith('~') ? '/' : '') + path.split('/').map((p) => encodeURIComponent(p).replace(/[_*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)).join('/')
 
+  const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/
+
+  /** A list item's lines: its first words inline as before, anything after (a nested list, more paragraphs) as blocks. */
+  function listItem(body) {
+    let k = 1
+    while (k < body.length && body[k].trim() && !/^(```|>\s?|([-*+]|\d+[.)])\s+|#{1,6}\s|\|)/.test(body[k])) k++
+    const rest = body.slice(k).join('\n')
+    return inline(body.slice(0, k).map((t) => t.trim()).join(' ')) + (rest.trim() ? render(rest) : '')
+  }
+
   function render(src) {
     const lines = String(src ?? '').replace(/\r\n?/g, '\n').split('\n')
     const out = []
@@ -82,18 +92,37 @@
         out.push(`<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`)
         continue
       }
-      const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(l)
+      const li = LIST_ITEM.exec(l)
       if (li) {
+        // One list runs on across blank lines while the next item is the same kind (a "loose" list), so
+        // "1. a", blank, "2. b" is one <ol> counting 1, 2 rather than two lists that both start at 1.
+        // Lines indented under an item (more text, a nested list) belong to that item, blank lines or not.
         const ordered = /\d/.test(li[2])
+        const depth = li[1].length
         const items = []
+        let indent = 0
         while (i < lines.length) {
-          const m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i])
-          if (m && /\d/.test(m[2]) === ordered) { items.push(m[3]); i++ }
-          else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length) { items[items.length - 1] += ' ' + lines[i].trim(); i++ }
-          else break
+          const line = lines[i]
+          const m = LIST_ITEM.exec(line)
+          const lead = /^\s*/.exec(line)[0].length
+          if (m && m[1].length <= depth + 1 && /\d/.test(m[2]) === ordered) {
+            items.push([m[3]]); indent = m[1].length + m[2].length + 1; i++
+          } else if (line.trim() && lead >= depth + 2) {
+            items[items.length - 1].push(line.slice(Math.min(lead, indent))); i++
+          } else if (!line.trim()) {
+            let j = i
+            while (j < lines.length && !lines[j].trim()) j++
+            const next = lines[j] ?? ''
+            const nm = LIST_ITEM.exec(next)
+            const nextLead = /^\s*/.exec(next)[0].length
+            if (nm && nm[1].length <= depth + 1 && /\d/.test(nm[2]) === ordered) i = j
+            else if (next.trim() && nextLead >= depth + 2) { items[items.length - 1].push(''); i = j }
+            else break
+          } else break
         }
         const tag = ordered ? 'ol' : 'ul'
-        out.push(`<${tag}>${items.map((t) => `<li>${inline(t)}</li>`).join('')}</${tag}>`)
+        const n = ordered ? parseInt(li[2], 10) : 1
+        out.push(`<${tag}${n !== 1 ? ` start="${n}"` : ''}>${items.map((body) => `<li>${listItem(body)}</li>`).join('')}</${tag}>`)
         continue
       }
       const para = [l]
