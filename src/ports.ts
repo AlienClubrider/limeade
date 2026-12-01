@@ -15,8 +15,13 @@ export interface ApprovalRequest {
   description: string
   /** What "Yes, and don't ask again" would allow, e.g. "npm run test:*". Empty when it can't be remembered. */
   alwaysLabel: string
-  /** The choices this request offers (registry agents: only what the agent offered). Absent: all three. */
+  /** The choices this request offers (registry agents: only what the agent offered). Absent: see offeredChoices. */
   choices?: ApprovalDecision[]
+}
+
+/** What a request lets him answer: what the agent offered, else yes and no, and always when it can be remembered. */
+export function offeredChoices(r: Pick<ApprovalRequest, 'choices' | 'alwaysLabel'>): ApprovalDecision[] {
+  return r.choices ?? ['yes', ...(r.alwaysLabel ? ['always' as const] : []), 'no']
 }
 
 export type ApprovalDecision = 'yes' | 'always' | 'no'
@@ -142,6 +147,8 @@ export interface Notice {
   body: string
   chatId: string
   approvalId?: string
+  /** An approval's choices, so a notification shows only those buttons. */
+  choices?: ApprovalDecision[]
   /** The bell item this notice is about; tapping the notification opens it. */
   inboxId?: string
   /** Settings' "Send a test": shown even while its chat is on screen, so it really tests delivery. */

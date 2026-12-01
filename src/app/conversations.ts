@@ -16,6 +16,7 @@ import type {
   ApprovalDecision, ApprovalRequest, AttachmentStore, ChatStore, EngineEvent, FleetLog, FleetModeStore, HomeFolders, InboxStore, KeyValue, Notice, NoticeLog, OneShot, Steer, TurnEngine,
   TurnRequest, TurnResult,
 } from '../ports.ts'
+import { offeredChoices } from '../ports.ts'
 
 /** What the Assistant is told about how it's reached, on Claude Code or Codex alike. */
 const APP_NOTE = [
@@ -906,6 +907,8 @@ export class Conversations extends EventEmitter {
     } else if (e.type === 'approval') {
       const pending: PendingApproval = {
         ...e.request,
+        // Every surface (card, bell, notification buttons) offers only these, and an answer outside them is refused.
+        choices: offeredChoices(e.request),
         id: randomUUID(),
         chatId,
         chatTitle: chatId === ASSISTANT_ID ? 'Assistant' : chatTitle,
@@ -919,7 +922,7 @@ export class Conversations extends EventEmitter {
         const item = chatId === ASSISTANT_ID ? await this.addInbox({ kind: 'approval', title, body, approvalId: pending.id }) : null
         // Answered while we were saving it: don't leave it behind.
         if (item && !this.approvals.has(pending.id)) return this.clearInbox((i) => i.id === item.id)
-        await this.notify({ kind: 'approval', title, body, chatId, approvalId: pending.id, inboxId: item?.id })
+        await this.notify({ kind: 'approval', title, body, chatId, approvalId: pending.id, inboxId: item?.id, choices: pending.choices })
       })()
     }
   }

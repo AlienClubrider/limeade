@@ -44,6 +44,8 @@ async function show(m, approval) {
     body: m.body || '',
     url: m.url || '/',
     approvalId: approval ? m.approvalId : null,
+    // Only the choices the agent offered (a push from an older hub has none: all three).
+    choices: approval && Array.isArray(m.choices) ? m.choices : null,
   }
   return inTurn(async () => present(addEntry(await currentEntries(), entry), true))
 }
@@ -78,6 +80,7 @@ function noticeFor(entries) {
     title: n > 1 ? `${n} new · ${shown.title}` : shown.title,
     body: shown.body,
     approvalId: shown.approvalId || null,
+    choices: shown.choices || null,
     // One item: open it. Several: open the bell, which lists them all.
     url: n > 1 ? '/?bell=1' : shown.url,
   }
@@ -105,7 +108,7 @@ async function present(entries, buzz) {
     data: { url: v.url, approvalId: v.approvalId, entries },
     // Shown where the platform supports buttons (Android, Chrome on a computer); elsewhere a tap opens Limeade.
     actions: v.approvalId
-      ? [{ action: 'yes', title: 'Yes' }, { action: 'always', title: 'Always' }, { action: 'no', title: 'No' }]
+      ? [{ action: 'yes', title: 'Yes' }, { action: 'always', title: 'Always' }, { action: 'no', title: 'No' }].filter((a) => !v.choices || v.choices.includes(a.action))
       : [{ action: 'open', title: 'Open' }],
   })
 }

@@ -49,6 +49,8 @@ export interface PushPayload {
   url: string
   kind: PushKind
   approvalId?: string
+  /** An approval's choices: the notification shows only these buttons. */
+  choices?: ('yes' | 'always' | 'no')[]
   chatId: string
   test?: boolean
 }
@@ -64,6 +66,7 @@ export function payloadFor(n: Notice): PushPayload {
     chatId: n.chatId,
     kind: pushKindOf(n),
     ...(n.approvalId ? { approvalId: n.approvalId } : {}),
+    ...(n.approvalId && n.choices ? { choices: n.choices } : {}),
     ...(n.test ? { test: true } : {}),
   }
 }

@@ -210,12 +210,40 @@ test('approvals are answered from the app and expire with their turn', async () 
   assert.equal(pending!.text, 'npm test')
   assert.equal(notices.items[0]!.kind, 'approval')
   assert.equal(notices.items[0]!.approvalId, pending!.id)
+  assert.deepEqual(pending!.choices, ['yes', 'always', 'no'])
+  assert.deepEqual(notices.items[0]!.choices, ['yes', 'always', 'no'])
   assert.throws(() => c.answer(pending!.id, 'maybe'), /decision/)
   c.answer(pending!.id, 'always')
   await idle(c, 'assistant')
   assert.equal(answered, 'always')
   assert.deepEqual(c.get('assistant').messages.at(-1)!.steps!.map(({ tool, text }) => ({ tool, text })), [{ tool: 'Bash', text: 'npm test' }])
   assert.throws(() => c.answer(pending!.id, 'yes'), /already/)
+})
+
+test("an approval offers only the choices the agent offered, everywhere, and refuses the rest", async () => {
+  const offers = async (request: { alwaysLabel: string; choices?: ('yes' | 'always' | 'no')[] }) => {
+    let answered: string | undefined
+    const claude = new FakeEngine((r) => new Promise((resolve) => {
+      r.onEvent({ type: 'approval', request: { tool: 'Bash', text: 'rm x', description: '', ...request }, answer: (d) => { answered = d; resolve({ text: 'ok', sessionId: 's' }) } })
+    }))
+    const { c, notices } = setup({ claude })
+    await c.send('assistant', 'go')
+    await new Promise((r) => setTimeout(r, 5))
+    const [pending] = c.pendingApprovals()
+    return { c, pending: pending!, notice: notices.items[0]!, answered: () => answered }
+  }
+  // Nothing to remember: no "always" anywhere, and an "always" sent anyway isn't stretched from a yes.
+  const plain = await offers({ alwaysLabel: '' })
+  assert.deepEqual(plain.pending.choices, ['yes', 'no'])
+  assert.deepEqual(plain.notice.choices, ['yes', 'no'])
+  assert.throws(() => plain.c.answer(plain.pending.id, 'always'), /didn't offer "always"/)
+  // An added agent that offered only always and no.
+  const agent = await offers({ alwaysLabel: 'rm', choices: ['always', 'no'] })
+  assert.deepEqual(agent.notice.choices, ['always', 'no'])
+  assert.throws(() => agent.c.answer(agent.pending.id, 'yes'), /didn't offer "yes"/)
+  agent.c.answer(agent.pending.id, 'no')
+  await idle(agent.c, 'assistant')
+  assert.equal(agent.answered(), 'no')
 })
 
 test('fleet events reach the Assistant only in app mode, once, and notify', async () => {

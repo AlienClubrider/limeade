@@ -41,6 +41,8 @@ test('push rules: toggles per kind; replies count as done; approvals carry their
   assert.equal(wants(s, { kind: 'approval' }), true)
   const p = payloadFor({ seq: 3, at: '', kind: 'approval', title: 'Assistant wants to run', body: 'npm test', chatId: 'assistant', approvalId: 'a1' })
   assert.deepEqual([p.tag, p.approvalId, p.kind], ['approval-a1', 'a1', 'approval'])
+  assert.equal(p.choices, undefined)
+  assert.deepEqual(payloadFor({ seq: 5, at: '', kind: 'approval', title: 't', body: 'b', chatId: 'assistant', approvalId: 'a2', choices: ['yes', 'no'] }).choices, ['yes', 'no'])
   // A chat on the Chat page: its notification opens that chat.
   const c = payloadFor({ seq: 4, at: '', kind: 'reply', title: 'Plan', body: 'b', chatId: 'c-1' })
   assert.deepEqual([c.url, c.chatId], ['/?chat=c-1', 'c-1'])

@@ -84,6 +84,14 @@ test('an approval wins: its buttons show even when a reply is newer', async () =
   assert.deepEqual([...n.actions.map((a) => a.action)], ['yes', 'always', 'no'])
 })
 
+test("an approval's notification shows only the choices the agent offered", async () => {
+  const w = worker()
+  await w.push({ ...approval('a1'), choices: ['yes', 'no'] })
+  assert.deepEqual([...w.shown[0]!.actions.map((a) => a.action)], ['yes', 'no'])
+  await w.push(reply(2))
+  assert.deepEqual([...w.shown[0]!.actions.map((a) => a.action)], ['yes', 'no'])
+})
+
 test('answering from the notification leaves the rest, quietly; a failed answer opens the app', async () => {
   const w = worker()
   await w.push(reply(1))
