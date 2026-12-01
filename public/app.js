@@ -2302,8 +2302,15 @@ function openSettings() {
       const dark = document.documentElement.dataset.theme !== 'light'
       put(body,
         gettingStarted(),
-        claudeSignInLines(health),
-        h('div', { class: 'section' }, 'Notify me when'),
+        // Claude first: its sign-in lines turn red when something needs you.
+        h('div', { class: 'section' }, 'Claude'),
+        health || hubSettings ? h('div', { class: 'card' },
+          claudeSignInLines(health),
+          hubSettings ? toggle('Run Claude through ACP', hubSettings.claudeAcp, async (v) => {
+            try { hubSettings = await api('PUT', '/settings', { claudeAcp: v }); paint() } catch (e) { toast(e.message) }
+          }) : null) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
+        hubSettings ? h('div', { class: 'hint' }, 'Run Claude through ACP is a preview. The next message in any chat uses it; chats and their history stay the same either way.') : null,
+        h('div', { class: 'section' }, 'Notifications'),
         !push.supported
           ? h('div', { class: 'hint', style: 'padding-top:0' }, isApple && !standalone
             ? 'On iPhone, notifications work once Limeade is on your Home Screen: Share › Add to Home Screen, then open it from there.'
@@ -2319,18 +2326,15 @@ function openSettings() {
         push.supported && !push.sub && isApple && !standalone ? h('div', { class: 'hint' }, 'On iPhone, add Limeade to your Home Screen first (Share › Add to Home Screen).') : null,
         // Only where there's another assistant to choose (a server with its own fleet scripts).
         fleetFixed ? null : [
-          h('div', { class: 'section' }, 'Worker updates go to'),
+          h('div', { class: 'subsection' }, 'Worker updates go to'),
           fleetMode ? h('div', { class: 'seg2' }, [['claude-app', 'Claude app'], ['app', 'Limeade']].map(([v, label]) =>
             h('button', { class: fleetMode === v ? 'on' : '', onclick: async () => {
               try { await api('PUT', '/fleet-mode', { mode: v }); fleetMode = v; paint() } catch (e) { toast(e.message) }
             } }, label))) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
           h('div', { class: 'hint' }, 'One assistant handles worker news at a time.'),
         ],
-        h('div', { class: 'section' }, 'Assistant'),
-        h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: async () => {
-          try { await api('POST', '/chats/assistant/new-session'); await loadAssistant(); toast('The next message starts a fresh conversation') } catch (e) { toast(e.message) }
-        } }, h('span', { class: 'grow' }, 'Start a fresh conversation'))),
-        h('div', { class: 'section' }, 'Agents'),
+        // "Coding agents", not "Agents": the drawer's Agents page is the Assistant's own agents.
+        h('div', { class: 'section' }, 'Coding agents'),
         agentList ? h('div', { class: 'card' }, agentList.map((v) =>
           h('button', { class: 'cardrow', onclick: () => openAgentSetup(v.agent) },
             h('span', { class: `dot${v.status.installed && v.status.signedIn ? ' on' : ''}` }),
@@ -2339,25 +2343,26 @@ function openSettings() {
           registryRows(registry)) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
         registry ? h('div', { class: 'hint' }, 'Add any agent that speaks ACP, or one through a plugin. Your Assistant can add, test and remove them for you too: just ask it.') : null,
         registryPlugins(registry),
+        h('div', { class: 'section' }, 'Assistant'),
+        h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: async () => {
+          try { await api('POST', '/chats/assistant/new-session'); await loadAssistant(); toast('The next message starts a fresh conversation') } catch (e) { toast(e.message) }
+        } }, h('span', { class: 'grow' }, 'Start a fresh conversation'))),
         hubSettings?.ollamaUrl !== undefined ? [
           h('div', { class: 'section' }, 'Local models'),
           h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: () => editOllama(hubSettings.ollamaUrl, (r) => { hubSettings = r; S.hub = r; paint() }) },
-            h('span', { class: 'grow' }, h('div', {}, 'Ollama'), h('div', { class: 'small' }, hubSettings.ollamaUrl)), svg(ICON.chevR))),
-          h('div', { class: 'hint' }, 'Where Limeade finds Ollama. Add and remove its models on the Local models page.'),
+            h('span', { class: 'grow' }, h('div', {}, 'Ollama address'), h('div', { class: 'small' }, hubSettings.ollamaUrl)), svg(ICON.chevR)),
+            h('button', { class: 'cardrow', onclick: () => openLocalModels() },
+              h('span', { class: 'grow' }, h('div', {}, 'Models'), h('div', { class: 'small' }, 'Add and remove them on the Local models page')), svg(ICON.chevR))),
+          h('div', { class: 'hint' }, 'Where Limeade finds Ollama.'),
         ] : null,
-        h('div', { class: 'section' }, 'Claude'),
-        hubSettings ? h('div', { class: 'card' }, toggle('Run Claude through ACP', hubSettings.claudeAcp, async (v) => {
-          try { hubSettings = await api('PUT', '/settings', { claudeAcp: v }); paint() } catch (e) { toast(e.message) }
-        })) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
-        h('div', { class: 'hint' }, 'Preview. The next message in any chat uses it; chats and their history stay the same either way.'),
-        h('div', { class: 'section' }, 'Look'),
+        h('div', { class: 'section' }, 'Appearance'),
         h('div', { class: 'card' }, toggle('Dark theme', dark, (v) => {
           document.documentElement.dataset.theme = v ? 'dark' : 'light'
           localStorage.setItem('theme', v ? 'dark' : 'light')
           document.querySelector('meta[name=theme-color]').content = v ? '#0C1326' : '#FFFFFF'
           paint()
         })),
-        h('div', { class: 'section' }, 'Hub'),
+        h('div', { class: 'section' }, 'Connection'),
         h('div', { class: 'card' }, h('div', { class: 'cardrow' }, h('span', { class: `dot${S.connected ? ' on' : ''}` }),
           h('span', { class: 'grow' }, h('div', {}, hubName()), h('div', { class: 'small' }, `${S.connected ? 'Online' : 'Offline'} · ${location.host}`))),
           hubSettings?.localOnly ? h('button', { class: 'cardrow', onclick: phoneHowTo },
@@ -2403,7 +2408,7 @@ function editOllama(current, done) {
   input.focus()
 }
 
-/** Settings › Hub: reaching Limeade on this computer from a phone. Not built in: Tailscale does it. */
+/** Settings › Connection: reaching Limeade on this computer from a phone. Not built in: Tailscale does it. */
 function phoneHowTo() {
   const port = location.port || '80'
   const step = (n, text, code) => h('div', { style: 'display:flex;gap:10px;padding:8px 16px' }, h('b', {}, `${n}.`),
@@ -2456,7 +2461,7 @@ function tokenWord(t) {
   return t.endsOn ? `OK until about ${longDate(t.endsOn)}` : HEALTH_WORD[t.state]
 }
 
-/** Settings: Claude's sign-in and background token, one line each; a tap opens Claude's page to fix them. */
+/** Settings › Claude: its sign-in and background token, one row each; a tap opens Claude's page to fix them. */
 function claudeSignInLines(health) {
   if (!health) return null
   const line = (on, title, small) => h('button', { class: 'cardrow', onclick: () => openAgentSetup('claude') },
@@ -2467,10 +2472,8 @@ function claudeSignInLines(health) {
   const loginOn = l.state === 'ok' ? true : l.state === 'needs-you' ? false : null
   const tokenOn = t.state === 'ok' && !(t.daysLeft !== null && t.daysLeft <= 30) ? true : t.state === 'none' ? null : t.state === 'unknown' ? null : false
   return [
-    h('div', { class: 'section' }, 'Claude sign-in'),
-    h('div', { class: 'card' },
       line(loginOn, `Claude sign-in: ${HEALTH_WORD[l.state]}`, l.state === 'needs-you' ? 'Tap to sign in again' : health.checking ? 'Checking…' : l.checkedAt ? `Checked ${ago(l.checkedAt)}` : null),
-      line(tokenOn, `Background token: ${tokenWord(t)}`, t.state === 'needs-you' || tokenOn === false ? 'Tap to renew it' : 'For monitors and other unattended runs')),
+      line(tokenOn, `Background token: ${tokenWord(t)}`, t.state === 'needs-you' || tokenOn === false ? 'Tap to renew it' : 'For monitors and other unattended runs'),
   ]
 }
 
@@ -2637,7 +2640,7 @@ function registryRows(registry) {
 function registryPlugins(registry) {
   if (!registry?.adapters?.length) return null
   return [
-    h('div', { class: 'section' }, 'Agent plugins'),
+    h('div', { class: 'subsection' }, 'Agent plugins'),
     h('div', { class: 'card' }, registry.adapters.map((p) => h('div', { class: 'cardrow' },
       h('span', { class: `dot${p.ok ? ' on' : ' bad'}` }),
       h('span', { class: 'grow' }, h('div', {}, p.name),

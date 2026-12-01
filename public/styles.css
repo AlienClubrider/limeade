@@ -221,6 +221,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .cardrow .small { color: var(--muted); font-size: 13.5px }
 .good-for { color: var(--text); font-size: 14px; line-height: 1.35; margin-top: 2px }
 .hint { color: var(--faint); font-size: 13.5px; padding: 8px 20px 0 }
+/* a smaller heading inside a Settings section (Worker updates go to, Agent plugins) */
+.subsection { color: var(--muted); font-size: 13.5px; font-weight: 500; padding: 16px 20px 6px }
 .switch { width: 46px; height: 28px; border-radius: 14px; background: var(--surface2); position: relative; flex: none; transition: background .15s }
 .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s }
 .switch.on { background: var(--accent) } .switch.on::after { transform: translateX(18px) }

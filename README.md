@@ -49,7 +49,7 @@ with its telemetry off (a Codex you already set up keeps your config).
 
 Open **Settings** (the gear). **Get started** lists what's left:
 
-1. **Set up Claude Code or Codex**: Settings › Agents finds them if they're installed, installs a missing
+1. **Set up Claude Code or Codex**: Settings › Coding agents finds them if they're installed, installs a missing
    one in one tap, and signs in with a link (your subscription) or an API key. Limeade never copies their
    sign-ins; each agent keeps its own.
 2. **Connect Ollama** (optional): Limeade looks for Ollama at `http://localhost:11434`. Change the address
@@ -245,7 +245,7 @@ A plugin runs inside Limeade with all of Limeade's access: install only code you
 Everything that runs Claude Code as you shares one sign-in, and when it stops working (the CLI can't
 refresh it), chats, workers and monitors all stop with it. Limeade checks it every 6 hours with a one-word
 call, and notices at once when a chat or monitor fails on it. Then you get **one** notification, "Claude
-needs you to sign in again". Tapping it opens Settings › Agents › Claude Code: sign in with the link, paste
+needs you to sign in again". Tapping it opens Settings › Coding agents › Claude Code: sign in with the link, paste
 the code back, and you're done. Afterwards the monitor runs that failed on it run again, and the Assistant is
 told, so it can pick up workers that stopped. Settings shows "Claude sign-in: OK / Needs you" at the top.
 
