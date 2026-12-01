@@ -24,6 +24,7 @@ import { appendFileSync, existsSync, openSync, readFileSync, rmSync, unlinkSync,
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { KEEPER_FILES } from './turn-files.ts'
+import { discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
 
 /** The turn the hub hands the keeper in first.json. */
 export interface AcpTurnSpec {
@@ -37,6 +38,12 @@ export interface AcpTurnSpec {
   config?: { configId: string; value: string }[]
   /** ACP content blocks. */
   prompt: unknown[]
+  /**
+   * A registry agent (agents/<id>.json): the keeper works out from what the agent says how to reopen its
+   * session (resume, else load), whether to set a mode (modeId is then the mapped mode, or '' for none) and
+   * how to pick the model. Out of it come {keeper:true, discovered} and, for a load, {keeper:true, loading:true}.
+   */
+  generic?: { model?: string; effort?: { configId: string; value: string }; appMode?: string }
 }
 
 const [dir, maxMsArg, bin, ...args] = process.argv.slice(2)
@@ -112,7 +119,7 @@ const finishTurn = (o: Record<string, unknown>) => {
 async function runTurn(spec: AcpTurnSpec) {
   let stage = 'initialize'
   try {
-    await request('initialize', { protocolVersion: 1, clientCapabilities: {
+    const init = await request('initialize', { protocolVersion: 1, clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
         // Advisory notices come as their own updates, not as text in Claude's reply (the CLI path doesn't show them).
@@ -120,22 +127,46 @@ async function runTurn(spec: AcpTurnSpec) {
       },
     })
     stage = spec.sessionId ? 'resume' : 'new'
-    const opened = spec.sessionId
-      ? await request('session/resume', { ...spec.session, sessionId: spec.sessionId })
-      : await request('session/new', spec.session)
+    const g = spec.generic
+    const caps = init?.agentCapabilities ?? {}
+    let opened: any
+    if (!spec.sessionId) opened = await request('session/new', spec.session)
+    else if (!g || caps.sessionCapabilities?.resume) opened = await request('session/resume', { ...spec.session, sessionId: spec.sessionId })
+    else if (caps.loadSession) {
+      // A load replays the conversation as updates first: the hub skips them (they aren't this turn's reply).
+      note({ loading: true })
+      opened = await request('session/load', { ...spec.session, sessionId: spec.sessionId })
+    } else throw { code: -32002, message: "this agent can't reopen sessions" }
     sessionId = spec.sessionId ?? String(opened?.sessionId ?? '')
     note({ sessionId })
+    if (g) note({ discovered: discoveredFrom(init, opened) })
     // Never run in a mode the hub didn't ask for (the session may remember another): stop if it can't be set.
     stage = 'mode'
-    await request('session/set_mode', { sessionId, modeId: spec.modeId })
+    if (!g) await request('session/set_mode', { sessionId, modeId: spec.modeId })
+    else {
+      const modes = modeIds(opened)
+      if (modes.length) {
+        if (!spec.modeId || !modes.includes(spec.modeId)) throw { message: 'mode not available', modes, mode: g.appMode }
+        await request('session/set_mode', { sessionId, modeId: spec.modeId })
+      }
+      if (g.model && g.model !== 'default') {
+        stage = 'model'
+        const opt = modelOption(opened)
+        if (opt) await request('session/set_config_option', { sessionId, configId: opt, value: g.model })
+        else if (opened?.models) await request('session/set_model', { sessionId, modelId: g.model })
+        else throw { message: "the agent doesn't say how to pick a model: take models out of its definition to run on its default" }
+      }
+      stage = 'mode'
+      if (g.effort) await request('session/set_config_option', { sessionId, configId: g.effort.configId, value: g.effort.value })
+    }
     for (const c of spec.config ?? []) await request('session/set_config_option', { sessionId, configId: c.configId, value: c.value })
     if (cancelled) return finishTurn({ stopReason: 'cancelled' })
     stage = 'prompt'
     const r = await request('session/prompt', { sessionId, prompt: spec.prompt })
     finishTurn({ stopReason: String(r?.stopReason ?? 'end_turn') })
   } catch (err) {
-    const e = err as { code?: number; message?: string }
-    finishTurn({ error: e.message ?? String(err), stage, ...(typeof e.code === 'number' ? { code: e.code } : {}) })
+    const e = err as { code?: number; message?: string; modes?: string[]; mode?: string }
+    finishTurn({ error: e.message ?? String(err), stage, ...(typeof e.code === 'number' ? { code: e.code } : {}), ...(e.modes ? { modes: e.modes, mode: e.mode } : {}) })
   }
 }
 
@@ -182,6 +213,11 @@ const server = createServer((sock) => {
     }
   })
   sock.on('error', () => {})
+})
+// A socket it can't open (a path too long for one) is said, not a silent end.
+server.on('error', (err) => {
+  finishTurn({ error: `couldn't open the turn's socket (${err.message})`, stage: 'start' })
+  killAll()
 })
 server.listen(path(KEEPER_FILES.socket))
 

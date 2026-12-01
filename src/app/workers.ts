@@ -29,7 +29,7 @@ interface Deps {
   /** This computer's name, shown in a worker's details. */
   machine: string
   /** Whether a persona exists in the agent the worker runs on. */
-  hasPersona: (persona: string, agent: 'claude' | 'codex') => Promise<boolean>
+  hasPersona: (persona: string, agent: string) => Promise<boolean>
 }
 
 export interface WorkerView extends WorkerDetail {
@@ -109,7 +109,7 @@ export class HubWorkers implements WorkerSource {
     if (!title) throw new HubError(400, 'Give the worker a title')
     if (typeof o.brief !== 'string' || !o.brief.trim()) throw new HubError(400, 'The brief is empty')
     const persona = typeof o.persona === 'string' && o.persona.trim() !== '-' ? o.persona.trim() : ''
-    const agent = o.agent === 'codex' ? 'codex' : o.agent === 'claude' ? 'claude' : (this.d.conversations.get('assistant').agent ?? 'claude')
+    const agent = typeof o.agent === 'string' && o.agent ? o.agent : (this.d.conversations.get('assistant').agent ?? 'claude')
     if (persona && !(await this.d.hasPersona(persona, agent))) throw new HubError(400, `There's no agent named ${persona}; use one from the Agents page, or - for none`)
     const taken = new Set(this.workers().map((c) => c.worker!.slug))
     const slug = workerSlug(title, taken)

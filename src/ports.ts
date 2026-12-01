@@ -15,6 +15,8 @@ export interface ApprovalRequest {
   description: string
   /** What "Yes, and don't ask again" would allow, e.g. "npm run test:*". Empty when it can't be remembered. */
   alwaysLabel: string
+  /** The choices this request offers (registry agents: only what the agent offered). Absent: all three. */
+  choices?: ApprovalDecision[]
 }
 
 export type ApprovalDecision = 'yes' | 'always' | 'no'

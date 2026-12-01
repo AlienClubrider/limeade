@@ -42,7 +42,16 @@ export interface AcpAgent {
   /** Text the agent sends that isn't part of its reply (Codex's model-metadata warnings). */
   noise?(update: any): boolean
   /** Friendlier words for a failure, when there are any (Codex not signed in). */
-  failure?(e: { error?: string; stage?: string; code?: number }): string | undefined
+  failure?(e: { error?: string; stage?: string; code?: number; modes?: string[]; mode?: string }): string | undefined
+  /** False: messages sent mid-turn aren't handed to it (they run as the next turn). Default true. */
+  steering?: boolean
+  /**
+   * Approval choices map only to the option kind they name (yes: allow_once, always: allow_always), and the
+   * card offers only those the agent offered: never a broader permission than he picked. Registry agents.
+   */
+  strictChoices?: boolean
+  /** What the agent said about itself when the session opened (registry agents). */
+  discovered?(info: any): void
 }
 
 export interface AcpTurnsOptions {
@@ -89,16 +98,28 @@ export interface PermissionOption {
 }
 
 /** A permission request as the app's approval card. */
-export function approvalFor(params: any, toolOf: AcpAgent['tool']): ApprovalRequest {
+export function approvalFor(params: any, toolOf: AcpAgent['tool'], strict = false): ApprovalRequest {
   const call = params?.toolCall ?? {}
   const t = toolOf(call) ?? { name: String(call.title ?? 'Tool'), input: {} }
   const step = stepFor(t.name, t.input)
-  return {
+  const options = (Array.isArray(params?.options) ? params.options : []) as PermissionOption[]
+  const always = options.find((o) => o.kind === 'allow_always')
+  const request: ApprovalRequest = {
     tool: step.tool,
     text: step.text || String(call.title ?? ''),
     description: typeof t.input.description === 'string' ? t.input.description : '',
-    alwaysLabel: /PlanMode$/.test(t.name) ? '' : alwaysWords((params?.options as PermissionOption[] | undefined)?.find((o) => o.kind === 'allow_always')?.name),
+    alwaysLabel: /PlanMode$/.test(t.name) ? '' : alwaysWords(always?.name),
   }
+  if (!strict) return request
+  // The agent's own words for what "always" allows, when they don't fit the usual phrasing.
+  if (always && !request.alwaysLabel) request.alwaysLabel = String(always.name ?? '').trim() || 'this from now on'
+  const has = (k: string) => options.some((o) => o.kind === k)
+  request.choices = [
+    ...(has('allow_once') ? ['yes' as const] : []),
+    ...(has('allow_always') ? ['always' as const] : []),
+    ...(has('reject_once') || has('reject_always') ? ['no' as const] : []),
+  ]
+  return request
 }
 
 /**
@@ -112,8 +133,10 @@ function alwaysWords(name: string | undefined): string {
 }
 
 /** Which offered option a decision picks ("always" falls back to once when it can't be remembered). */
-export function optionFor(decision: ApprovalDecision, options: readonly PermissionOption[] = []): string | null {
+export function optionFor(decision: ApprovalDecision, options: readonly PermissionOption[] = [], strict = false): string | null {
   const kind = (k: string) => options.find((o) => o.kind === k)?.optionId
+  // Strict (registry agents): only what he picked; a no may still be remembered as the agent offers it.
+  if (strict) return decision === 'yes' ? kind('allow_once') ?? null : decision === 'always' ? kind('allow_always') ?? null : kind('reject_once') ?? kind('reject_always') ?? null
   if (decision === 'no') return kind('reject_once') ?? kind('reject_always') ?? null
   if (decision === 'always') return kind('allow_always') ?? kind('allow_once') ?? null
   return kind('allow_once') ?? kind('allow_always') ?? null
@@ -212,7 +235,7 @@ export class AcpTurns implements TurnEngine {
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       writeFileSync(join(dir, KEEPER_FILES.first), JSON.stringify(spec), { mode: 0o600 })
       writeFileSync(join(dir, STARTED), String(Date.now()), { mode: 0o600 })
-      allowSteers(dir)
+      if (this.agent.steering !== false) allowSteers(dir)
     } catch (err) {
       return { text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` }
     }
@@ -252,7 +275,7 @@ export class AcpTurns implements TurnEngine {
       const file = (f: string) => join(dir, f)
       const reader = new AcpReplyReader({ alias: req.model, reportModel: this.reportsModel(req), agent: this.agent })
       let session: string | null = req.sessionId
-      let end: { stopReason?: string; error?: string; stage?: string; code?: number } | null = null
+      let end: { stopReason?: string; error?: string; stage?: string; code?: number; modes?: string[]; mode?: string } | null = null
       let killTimer: NodeJS.Timeout | undefined
       let timedOut = false
       let finished = false
@@ -266,6 +289,7 @@ export class AcpTurns implements TurnEngine {
       const unanswered = new Set(steerable ?? [])
       const told = new Map<string, (took: boolean) => void>()
       let endSeenAt = 0
+      let loading = false
 
       let sock: Socket | null = null
       let sockGone = false
@@ -310,12 +334,12 @@ export class AcpTurns implements TurnEngine {
         const reply = (result: unknown) => write({ jsonrpc: '2.0', id: msg.id, result })
         req.onEvent({
           type: 'approval',
-          request: approvalFor(msg.params, (c) => this.agent.tool(c)),
+          request: approvalFor(msg.params, (c) => this.agent.tool(c), this.agent.strictChoices),
           answer: (decision: ApprovalDecision, message?: string) => {
-            const optionId = optionFor(decision, options)
+            const optionId = optionFor(decision, options, this.agent.strictChoices)
             reply(optionId ? { outcome: { outcome: 'selected', optionId } } : { outcome: { outcome: 'cancelled' } })
             // A plain no stops the turn (as on the CLI path); a no with a reason tells the agent why.
-            if (decision === 'no') write(message ? { keeper: 'steer', text: message } : { keeper: 'cancel' })
+            if (decision === 'no') write(message && this.agent.steering !== false ? { keeper: 'steer', text: message } : { keeper: 'cancel' })
           },
         })
       }
@@ -339,11 +363,18 @@ export class AcpTurns implements TurnEngine {
             told.delete(msg.steered)
             return
           }
-          if (typeof msg.sessionId === 'string' && msg.sessionId) session = msg.sessionId
+          if (msg.loading === true) loading = true
+          if (msg.discovered) this.agent.discovered?.(msg.discovered)
+          if (typeof msg.sessionId === 'string' && msg.sessionId) {
+            session = msg.sessionId
+            loading = false
+          }
           if (msg.stopReason || msg.error) end = msg
           return
         }
         if (msg?.method === 'session/update') {
+          // A loaded session's replayed conversation isn't this turn's reply.
+          if (loading) return
           for (const e of reader.read(msg.params?.update)) {
             if (live) req.onEvent(e)
             else if (e.type === 'step') replaySteps.push({ ...e.step, at: reader.text.length })

@@ -1,10 +1,10 @@
 // Wires the hub together from environment settings and starts it.
 
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir, totalmem } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { applyEnvFiles, expandHome, hubConfig } from './config.ts'
 import { Conversations } from './app/conversations.ts'
@@ -12,6 +12,9 @@ import { ClaudeCli, type LocalEndpoint } from './adapters/claude-cli.ts'
 import { ClaudeAcp, adapterEntry } from './adapters/claude-acp.ts'
 import { ChosenEngine } from './adapters/engine-choice.ts'
 import { CodexAcp, codexAdapterEntry } from './adapters/codex-acp.ts'
+import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from './adapters/agent-definitions.ts'
+import { RegistryAcp, probeAcp } from './adapters/registry-acp.ts'
+import { AgentRegistry } from './app/agent-registry.ts'
 import { AgentCli, findAgentBin } from './adapters/agent-cli.ts'
 import { NpmInstall, quietCodex } from './adapters/agent-install.ts'
 import { CliSignIn } from './adapters/agent-sign-in.ts'
@@ -256,6 +259,51 @@ const codexLocal = new LocalTurns({
 
 // Skills, agents and MCP servers for both agents (the Skills, Agents and MCP pages).
 const trash = new Bin(join(stateDir, 'bin'))
+
+// Agents added by configuration (issue #20): <config>/agents/<id>.json, through ACP or an adapter plugin in
+// <config>/agent-adapters/. Built-in Claude Code and Codex stay as they are and are listed alongside.
+const registryEnv: Record<string, string | undefined> = { ...quiet, ...fleetEnv }
+const registryPath = () => `${fleetEnv.PATH ?? env.PATH ?? ''}`
+const registry = new AgentRegistry({
+  files: new AgentDefinitionFiles({ dir: join(configDir, 'agents'), trash }),
+  discovery: new DiscoveryFiles(join(stateDir, 'agent-registry')),
+  plugins: new AgentPlugins(join(configDir, 'agent-adapters')),
+  which: (command) => {
+    const p = findAgentBin(expandHome(command, home), agentsPrefix, registryPath())
+    try {
+      if (p) accessSync(p, fsConstants.X_OK)
+      return p
+    } catch {
+      return null
+    }
+  },
+  envValue: (name) => keys()[name] ?? process.env[name],
+  folder: (path) => {
+    const p = resolve(expandHome(path, home))
+    try {
+      return (p === home || p.startsWith(home + '/')) && statSync(p).isDirectory() ? p : null
+    } catch {
+      return null
+    }
+  },
+  acp: (o) => new RegistryAcp({
+    def: o.def, bin: o.bin, agentEnv: o.env, ...(o.fixedCwd ? { fixedCwd: o.fixedCwd } : {}), discovered: o.discovered, remember: o.remember,
+    cwd: workDir, turnsDir, turnTimeoutMs: cfg.turnTimeoutMs, env: registryEnv, keys, addDirs: agentDirs,
+    persona: (id: string) => shared.instructions(id),
+  }),
+  probe: (o) => probeAcp({ ...o, env: { ...process.env, ...registryEnv, ...o.env }, dir: join(stateDir, 'agent-registry') }),
+  pluginDir: (id) => {
+    const d = join(stateDir, 'agent-registry', 'plugins', id)
+    mkdirSync(d, { recursive: true, mode: 0o700 })
+    return d
+  },
+  turnTimeoutMs: cfg.turnTimeoutMs,
+  builtIns: async () => [
+    { id: 'claude', name: 'Claude Code', installed: !!findAgentBin(claudeBin, agentsPrefix) },
+    { id: 'codex', name: 'Codex', installed: !!findAgentBin(codexBin, agentsPrefix) },
+  ],
+  log: (line) => console.log(line),
+})
 const shared = new SharedConfig({
   claude: new ClaudeShelf({ home, bin: acpOptions.claudeBin, trash }),
   codex: new CodexShelf({ home, ...(cfg.codexHome ? { codexHome: cfg.codexHome } : {}), bin: codexBin, trash }),
@@ -301,6 +349,7 @@ const conversations = new Conversations({
     codex: codexTurns,
     codexLocal,
   },
+  registry,
   fleet,
   fleetMode,
   claudeVersions,
@@ -323,7 +372,7 @@ const workers = fl.kind === 'scripts'
       conversations,
       records: fleet,
       machine: cfg.machineName,
-      hasPersona: async (id, agent) => (agent === 'codex' ? (await shared.instructions(id)) !== null : shared.hasAgent(id, 'claude')),
+      hasPersona: async (id, agent) => (agent !== 'claude' ? (await shared.instructions(id)) !== null : shared.hasAgent(id, 'claude')),
     })
 
 // Monitors: recurring agent jobs, each run one turn on the Assistant's agent and model (like its workers).
@@ -332,6 +381,7 @@ const monitors = new Monitors({
   store: new MonitorFiles(join(stateDir, 'monitors')),
   turns: new AgentMonitorTurns({
     engines: { claude: claudeTurns, local: localTurns, codex: codexTurns, codexLocal },
+    registry,
     assistant: () => conversations.get(ASSISTANT_ID),
     claudeEnv: () => claudeToken.env(),
   }),
@@ -404,6 +454,7 @@ createHub({
   codex: codexSetup,
   claude: claudeSetup,
   agents,
+  registry,
   settings,
   folders: homeFolders,
   files: homeFolders,

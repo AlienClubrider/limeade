@@ -546,3 +546,28 @@ a.cardrow { color: inherit; text-decoration: none }
 .hljs-attr, .hljs-attribute, .hljs-name, .hljs-tag, .hljs-property, .hljs-params, .hljs-variable { color: var(--hl-attr) }
 .hljs-section { font-weight: 600 } .hljs-emphasis { font-style: italic } .hljs-strong { font-weight: 600 }
 .hljs-addition { background: var(--hl-add) } .hljs-deletion { color: var(--danger); background: var(--hl-del) }
+
+/* Settings › Agents: agents added by configuration */
+.dot.warn { background: var(--warn) }
+.cardrow .small.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.reg-cap { font-size: 14px; font-weight: 600; flex: none; color: var(--good) }
+.reg-cap.no { color: var(--warn) } .reg-cap.unknown { color: var(--faint); font-weight: 500 }
+.reg-ms { flex: none; color: var(--faint) }
+.reg-detail, .reg-list { word-break: break-word; user-select: text }
+.reg-list { font-size: 14px }
+.reg-problem { color: var(--danger); font-size: 13.5px; line-height: 1.4; user-select: text }
+.reg-problem.warn { color: var(--warn) }
+.reg-problems-card .reg-problem { padding: 10px 16px }
+.reg-slot:empty { display: none }
+.reg-slot { display: flex; flex-direction: column; gap: 4px }
+.cardrow.reg-field { flex-direction: column; align-items: stretch; gap: 6px; cursor: default }
+.reg-field .reg-hint { color: var(--faint) }
+.reg-field input, .reg-field textarea, .reg-json { width: 100%; box-sizing: border-box; padding: 11px 14px; background: var(--bg); border: 1px solid var(--line2); border-radius: 14px; outline: 0; font-size: 16px }
+.reg-field input { height: 46px }
+.reg-field textarea { resize: vertical; min-height: 70px; font: 16px/1.45 'IBM Plex Mono', ui-monospace, monospace }
+.reg-field input:focus, .reg-field textarea:focus, .reg-json:focus { border-color: var(--accent) }
+.reg-json { display: block; border: 0; border-radius: 0; min-height: 55vh; resize: vertical; font: 13.5px/1.5 'IBM Plex Mono', ui-monospace, monospace }
+.reg-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px }
+.reg-mode { display: flex; flex-direction: column; gap: 4px }
+.reg-seg button { height: 42px; padding: 0 }
+.reg-general > * { margin-top: 12px }

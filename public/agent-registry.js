@@ -1,0 +1,192 @@
+// Agents added by configuration (Settings › Agents): the editing form <-> the agent definition, and the words
+// the pages use for an agent's state, what it can do and its connection test. No DOM here.
+'use strict'
+;(function () {
+  /** What each capability is called, in the order the agent page lists them. */
+  const CAPS = [
+    ['streaming', 'Shows the reply as it’s written'],
+    ['cancel', 'Can be stopped mid-turn'],
+    ['sessions', 'Keeps its sessions'],
+    ['restartSafe', 'Keeps going through a Limeade restart'],
+    ['images', 'Sees photos'],
+    ['modes', 'Modes (Ask, Accept edits, Auto, Plan)'],
+    ['modelChoice', 'Choice of model'],
+    ['steering', 'Takes messages mid-turn'],
+  ]
+  const APP_MODES = [['ask', 'Ask'], ['acceptEdits', 'Accept edits'], ['auto', 'Auto'], ['plan', 'Plan']]
+  const STEPS = { config: 'Definition', start: 'Start', initialize: 'Handshake', session: 'New session', prompt: 'Reply' }
+  /** The fields the form edits; everything else in a definition is kept as it is. */
+  const FORM_KEYS = ['id', 'name', 'transport', 'command', 'args', 'adapter', 'cwd', 'env', 'models', 'modes']
+
+  /** "Gemini CLI" -> "gemini-cli": a valid id (lowercase letters, digits, dashes, starting with a letter). */
+  function idFromName(name) {
+    const id = String(name || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').replace(/-+$/, '')
+    return id.slice(0, 32).replace(/-+$/, '')
+  }
+
+  /** `--acp --model "x y"` -> ['--acp', '--model', 'x y']. Quotes group; a backslash keeps the next character. */
+  function splitArgs(text) {
+    const out = []
+    let cur = null
+    let quote = null
+    const s = String(text || '')
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i]
+      if (c === '\\' && i + 1 < s.length) { cur = (cur ?? '') + s[++i]; continue }
+      if (quote) { if (c === quote) quote = null; else cur += c; continue }
+      if (c === '"' || c === "'") { quote = c; cur = cur ?? ''; continue }
+      if (/\s/.test(c)) { if (cur !== null) { out.push(cur); cur = null } continue }
+      cur = (cur ?? '') + c
+    }
+    if (cur !== null) out.push(cur)
+    return out
+  }
+  function joinArgs(args) {
+    return (args || []).map((a) => (a === '' || /[\s"'\\]/.test(a) ? `"${a.replace(/(["\\])/g, '\\$1')}"` : a)).join(' ')
+  }
+
+  /** One NAME=value a line. Lines without "=" come back in `bad`. */
+  function textToEnv(text) {
+    const env = {}
+    const bad = []
+    for (const line of String(text || '').split('\n')) {
+      const t = line.trim()
+      if (!t) continue
+      const at = t.indexOf('=')
+      if (at < 1) { bad.push(t); continue }
+      env[t.slice(0, at).trim()] = t.slice(at + 1).trim()
+    }
+    return { env, bad }
+  }
+  const envToText = (env) => Object.entries(env || {}).map(([k, v]) => `${k}=${v}`).join('\n')
+
+  /** One model a line: "id" or "id | Label". */
+  function textToModels(text) {
+    return String(text || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+      const [id, ...rest] = l.split('|')
+      const label = rest.join('|').trim()
+      return label ? { id: id.trim(), label } : { id: id.trim() }
+    })
+  }
+  const modelsToText = (models) => (models || []).map((m) => (m.label && m.label !== m.id ? `${m.id} | ${m.label}` : m.id)).join('\n')
+
+  /** The form's fields, as text, from a definition (or a blank one for a new agent). */
+  function formFrom(def) {
+    const d = def || {}
+    const modes = {}
+    for (const [k] of APP_MODES) modes[k] = (d.modes && typeof d.modes[k] === 'string') ? d.modes[k] : ''
+    return {
+      name: typeof d.name === 'string' ? d.name : '',
+      id: typeof d.id === 'string' ? d.id : '',
+      transport: d.transport === 'adapter' ? 'adapter' : 'acp',
+      command: typeof d.command === 'string' ? d.command : '',
+      args: Array.isArray(d.args) ? joinArgs(d.args.map(String)) : '',
+      adapter: typeof d.adapter === 'string' ? d.adapter : '',
+      cwd: typeof d.cwd === 'string' && d.cwd !== 'chat' ? d.cwd : '',
+      env: d.env && typeof d.env === 'object' ? envToText(d.env) : '',
+      models: Array.isArray(d.models) ? modelsToText(d.models) : '',
+      modes,
+    }
+  }
+
+  /**
+   * The definition with the form's fields written in. Fields the form doesn't show (instructions, config, …)
+   * stay as they were; an empty optional field is left out; switching transport drops the other one's fields.
+   */
+  function applyForm(def, form) {
+    const out = { ...(def || {}) }
+    const set = (k, v) => { if (v === undefined) delete out[k]; else out[k] = v }
+    set('id', form.id.trim() || undefined)
+    set('name', form.name.trim() || undefined)
+    set('transport', form.transport)
+    if (form.transport === 'acp') {
+      set('command', form.command.trim() || undefined)
+      const args = splitArgs(form.args)
+      set('args', args.length ? args : undefined)
+      set('adapter', undefined)
+      set('options', undefined)
+    } else {
+      set('adapter', form.adapter.trim() || undefined)
+      set('command', undefined)
+      set('args', undefined)
+    }
+    set('cwd', form.cwd.trim() || undefined)
+    const { env } = textToEnv(form.env)
+    set('env', Object.keys(env).length ? env : undefined)
+    // A model still listed keeps what the form doesn't show (its hint).
+    const before = new Map((Array.isArray(out.models) ? out.models : []).filter((m) => m && typeof m === 'object').map((m) => [m.id, m]))
+    const models = textToModels(form.models).map((m) => {
+      const was = before.get(m.id)
+      if (!was) return m
+      const keep = { ...was, ...m }
+      if (!m.label) delete keep.label
+      return keep
+    })
+    set('models', models.length ? models : undefined)
+    const modes = {}
+    for (const [k] of APP_MODES) if (form.modes[k] && form.modes[k].trim()) modes[k] = form.modes[k].trim()
+    set('modes', Object.keys(modes).length ? modes : undefined)
+    // Keep a stable, readable key order: the form's fields first, the rest after.
+    const ordered = {}
+    for (const k of ['id', 'name', 'enabled', ...FORM_KEYS]) if (k in out) ordered[k] = out[k]
+    for (const k of Object.keys(out)) if (!(k in ordered)) ordered[k] = out[k]
+    return ordered
+  }
+
+  /** Which form field a problem belongs to ('env.X' -> 'env', 'models.0.id' -> 'models'); null = not on the form. */
+  function fieldOf(path) {
+    const top = String(path || '').split('.')[0]
+    return FORM_KEYS.includes(top) ? top : null
+  }
+  /** A problem in one line, with where it is when that isn't obvious: "instructions: …". */
+  function problemLine(p, withPath) {
+    return withPath && p.path ? `${p.path}: ${p.message}` : sentence(p.message)
+  }
+  /** The hub's messages start lowercase (they follow a path); shown on their own they start with a capital. */
+  const sentence = (t) => (t ? String(t)[0].toUpperCase() + String(t).slice(1) : '')
+
+  const errorsIn = (problems) => (problems || []).filter((p) => p.level !== 'warning')
+
+  /** The dot by an agent's row: green when it can run, red when its definition has errors, grey otherwise. */
+  function entryDot(e) {
+    if (e.usable) return 'on'
+    return errorsIn(e.problems).length ? 'bad' : ''
+  }
+
+  /** The line under an agent's name in Settings. */
+  function entryLine(e) {
+    const errs = errorsIn(e.problems)
+    if (errs.length) return errs.length === 1 ? `Needs fixing: ${errs[0].message}` : `${errs.length} things need fixing`
+    if (!e.enabled) return 'Off'
+    const how = e.transport === 'adapter' ? `Plugin ${e.definition?.adapter || ''}`.trim()
+      : e.transport === 'acp' ? ['ACP', e.definition?.command, ...(e.definition?.args || [])].filter(Boolean).join(' ') : 'Built in'
+    const warns = (e.problems || []).length
+    if (warns) return `${how} · ${warns === 1 ? e.problems[0].message : `${warns} warnings`}`
+    if (!e.usable) return `${how} · can't start`
+    return e.discoveredAt ? how : `${how} · not tested yet`
+  }
+
+  /** A capability in words: "Yes", "Not supported", "Unknown". */
+  function capWord(c) {
+    if (!c || c.supported === null || c.supported === undefined) return 'Unknown'
+    return c.supported ? 'Yes' : 'Not supported'
+  }
+  /** The capability rows, unsupported and unknown ones first-class: [{ key, label, word, state, note }]. */
+  function capRows(capabilities) {
+    return CAPS.map(([key, label]) => {
+      const c = (capabilities || {})[key]
+      const state = !c || c.supported == null ? 'unknown' : c.supported ? 'yes' : 'no'
+      return { key, label, word: capWord(c), state, note: (c && c.note) || '' }
+    })
+  }
+
+  const stepLabel = (s) => STEPS[s] || s
+  const ms = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.max(0, Math.round(n))} ms`)
+
+  const api = {
+    CAPS, APP_MODES, idFromName, splitArgs, joinArgs, textToEnv, envToText, textToModels, modelsToText,
+    formFrom, applyForm, fieldOf, problemLine, sentence, errorsIn, entryDot, entryLine, capWord, capRows, stepLabel, ms,
+  }
+  if (typeof window !== 'undefined') window.agentRegistryView = api
+  if (typeof module !== 'undefined') module.exports = api
+})()

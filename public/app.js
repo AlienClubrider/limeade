@@ -259,7 +259,11 @@ async function api(method, path, body) {
     throw new HubError(401, 'Signed out')
   }
   const j = await r.json().catch(() => null)
-  if (!r.ok) throw new HubError(r.status, (j && (j.error?.message || j.error)) || `The hub said ${r.status}`)
+  if (!r.ok) {
+    const err = new HubError(r.status, (j && (j.error?.message || j.error)) || `The hub said ${r.status}`)
+    if (Array.isArray(j?.problems)) err.problems = j.problems // an agent definition's checks
+    throw err
+  }
   return j
 }
 let signedOutShown = false
@@ -747,11 +751,14 @@ function approvalCard(a, V) {
     opts.replaceChildren(h('div', { class: 'instead' }, input, h('button', { class: 'round fill', 'aria-label': 'Send', onclick: send }, svg(ICON.up))))
     input.focus()
   }
+  // An added agent's request offers only the choices the agent offered (a.choices); built-ins offer all three.
+  const offers = (c) => !a.choices || a.choices.includes(c)
+  let n = 0
   const opts = h('div', {},
-    h('button', { class: 'opt first', onclick: () => answer('yes') }, h('span', { class: 'n' }, '1'), 'Yes'),
-    a.alwaysLabel ? h('button', { class: 'opt', onclick: () => answer('always') }, h('span', { class: 'n' }, '2'),
+    offers('yes') ? h('button', { class: 'opt first', onclick: () => answer('yes') }, h('span', { class: 'n' }, String(++n)), 'Yes') : null,
+    a.alwaysLabel && offers('always') ? h('button', { class: 'opt', onclick: () => answer('always') }, h('span', { class: 'n' }, String(++n)),
       h('span', {}, "Yes, and don't ask again for ", h('span', { class: 'mono' }, a.alwaysLabel), ' here')) : null,
-    h('button', { class: 'opt', onclick: tellIt }, h('span', { class: 'n' }, a.alwaysLabel ? '3' : '2'), 'No, and tell it what to do differently'),
+    offers('no') ? h('button', { class: 'opt', onclick: tellIt }, h('span', { class: 'n' }, String(++n)), 'No, and tell it what to do differently') : null,
   )
   card.append(
     h('div', { class: 'who' }, `${a.chatTitle} wants to ${a.tool === 'Bash' ? 'run' : `use ${a.tool}`}`),
@@ -909,7 +916,7 @@ function modelChip(model, effort, onPick, forAssistant, agent) {
     return el
   }
   const label = modelLabel(model)
-  const codex = agent === 'codex' ? 'Codex · ' : ''
+  const codex = agent && agent !== 'claude' ? `${agentName(agent)} · ` : ''
   // A phone shows the model's short name only; the agent and effort are in the sheet.
   const el = chip(byWidth(codex + label, shortModelLabel(label)), takesEffort(model) ? cap(effort) : null, pick)
   el.classList.add('model')
@@ -922,14 +929,16 @@ function takeModels(r) {
   S.agents = r.agents || { claude: { installed: true, signedIn: true } }
 }
 
-/** Claude's and Codex's own models take an effort level; local ones don't. */
-const takesEffort = (id) => /^(claude|codex):/.test(id || '')
+/** Claude's and Codex's own models take an effort level; local ones don't; an added agent's when it says so. */
+const takesEffort = (id) => /^(claude|codex):/.test(id || '') || (/^agent:/.test(id || '') && !!S.models?.some((g) => g.models.some((m) => m.id === id && m.efforts)))
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex' }
+/** Agents added in Settings (by configuration), as /models lists them. */
+const customAgents = () => Object.keys(S.agents || {}).filter((a) => S.agents[a]?.custom)
 /** Under an agent in the picker when it can't run its own models yet. */
 const agentNote = (st) => (!st ? null : !st.installed ? 'not installed' : !st.signedIn ? 'not signed in' : null)
-const agentName = (agent) => AGENT_NAMES[agent || 'claude']
-/** Which model groups an agent runs: its own, and local models. */
-const agentRuns = (agent, g) => g.engine === 'local' || g.engine === (agent || 'claude')
+const agentName = (agent) => AGENT_NAMES[agent || 'claude'] || S.agents?.[agent]?.name || agent
+/** Which model groups an agent runs: its own, and local models (built-in agents only). */
+const agentRuns = (agent, g) => g.agent ? g.agent === agent : ((g.engine === 'local' && !!AGENT_NAMES[agent || 'claude']) || g.engine === (agent || 'claude'))
 
 S.assistant = convo('assistant', $('#thread'), {
   empty: 'Your assistant. Ask it to start work; worker news shows up here.',
@@ -1026,7 +1035,7 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
   let eff = effort
   let ag = agent || 'claude'
   // The switch shows once the hub says it has Codex (installed or not); Toolbox drafts never switch.
-  const switchable = () => agent !== undefined && !!S.agents?.codex
+  const switchable = () => agent !== undefined && (!!S.agents?.codex || customAgents().length > 0)
   const list = h('div')
   const sub = h('div', { class: 'subtitle' })
   const el = sheet(forAssistant ? 'Model' : `Models on ${hubName()}`, null, sub, list)
@@ -1039,8 +1048,8 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
       : 'Claude runs on your subscription; local models run on your machines.'
     list.replaceChildren()
     if (switchable()) {
-      const codex = S.agents.codex
-      list.append(h('div', { class: 'section' }, 'Agent'), h('div', { class: 'efforts agents' }, ['claude', 'codex'].map((a) =>
+      const codex = S.agents.codex || { installed: false, signedIn: false }
+      list.append(h('div', { class: 'section' }, 'Agent'), h('div', { class: 'efforts agents' }, ['claude', ...(S.agents.codex ? ['codex'] : []), ...customAgents()].map((a) =>
         h('button', {
           class: a === ag ? 'on' : '', disabled: a !== ag && !S.agents[a]?.installed,
           onclick: () => {
@@ -1050,15 +1059,16 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
             if (fits(cur)) onPick(cur, eff, ag)
             paint()
           },
-        }, AGENT_NAMES[a], agentNote(S.agents[a]) ? h('span', { class: 'agent-note' }, agentNote(S.agents[a])) : null))))
+        }, agentName(a), agentNote(S.agents[a]) ? h('span', { class: 'agent-note' }, agentNote(S.agents[a])) : null))))
       const setUp = (agentId) => h('button', { class: 'linkbtn', onclick: () => {
         addEventListener('popstate', () => setTimeout(() => openAgentSetup(agentId)), { once: true })
         el.close()
       } }, 'Set it up')
-      if (!codex.installed) list.append(h('div', { class: 'hint picker-foot' }, "Codex isn't installed on this box yet. ", setUp('codex')))
+      if (S.agents.codex && !codex.installed) list.append(h('div', { class: 'hint picker-foot' }, "Codex isn't installed on this box yet. ", setUp('codex')))
       else if (ag === 'codex' && !codex.signedIn) list.append(h('div', { class: 'hint picker-foot' }, "Codex isn't signed in, so its own models are off. Local models work in it now. ", setUp('codex')))
       if (ag === 'claude' && agentNote(S.agents.claude)) list.append(h('div', { class: 'hint picker-foot' }, `Claude Code is ${agentNote(S.agents.claude)}, so Claude's models are off. Local models still chat. `, setUp('claude')))
-      if (!fits(cur)) list.append(h('div', { class: 'hint picker-foot' }, `Pick a model for ${AGENT_NAMES[ag]}.`))
+      if (S.agents[ag]?.custom && !S.agents[ag].installed) list.append(h('div', { class: 'hint picker-foot' }, `${agentName(ag)} can't run now: check it in Settings.`))
+      if (!fits(cur)) list.append(h('div', { class: 'hint picker-foot' }, `Pick a model for ${agentName(ag)}.`))
     }
     for (const g of S.models) {
       if (!agentRuns(ag, g)) continue
@@ -1069,7 +1079,7 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
           onclick: () => { pick(m.id); if (takesEffort(m.id)) paint(); else el.close() },
         }, h('span', { class: 'radio' }), h('span', {}, h('div', { class: 'name' }, m.label, forAssistant && m.chatOnly ? h('span', { class: 'default-tag' }, 'Chat only') : null), m.hint ? h('div', { class: 'hint2' }, m.hint) : null)))
       }
-      if (g.engine !== 'local' && cur.startsWith(`${g.engine}:`)) {
+      if (g.engine !== 'local' && cur.startsWith(g.agent ? `agent:${g.agent}:` : `${g.engine}:`) && takesEffort(cur)) {
         list.append(h('div', { class: 'efforts' }, ['low', 'medium', 'high'].map((e) =>
           h('button', { class: e === eff ? 'on' : '', onclick: () => { eff = e; onPick(cur, eff, ag); paint() } }, cap(e)))))
       }
@@ -1406,7 +1416,7 @@ function chatRow(c) {
         h('div', { class: 'line1' },
           S.chatBusy?.[c.id] ? h('span', { class: 'state-dot st-working pulse', style: 'margin-top:0' }) : null,
           h('span', { class: 't' }, c.title), h('span', { class: 'ago' }, ago(c.updatedAt))),
-        h('div', { class: 'now' }, `${c.agent === 'codex' ? 'Codex · ' : ''}${modelLabel(c.model)} · ${whereLabel(c.where)}`),
+        h('div', { class: 'now' }, `${c.agent && c.agent !== 'claude' ? `${agentName(c.agent)} · ` : ''}${modelLabel(c.model)} · ${whereLabel(c.where)}`),
         c.preview ? h('div', { class: 's one' }, c.preview) : null)),
     h('button', { class: 'row-more', 'aria-label': `Rename or delete ${c.title}`, onclick: () => chatActions(c) }, svg(ICON.more)))
 }
@@ -2220,6 +2230,7 @@ function openSettings() {
     let fleetFixed = false
     let hubSettings = null
     let agentList = null
+    let registry = null // agents added by configuration, and their plugins
     let health = S.claudeHealth || null
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone
     const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent)
@@ -2324,7 +2335,10 @@ function openSettings() {
           h('button', { class: 'cardrow', onclick: () => openAgentSetup(v.agent) },
             h('span', { class: `dot${v.status.installed && v.status.signedIn ? ' on' : ''}` }),
             h('span', { class: 'grow' }, h('div', {}, v.name), h('div', { class: 'small' }, agentLine(v))),
-            svg(ICON.chevR)))) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
+            svg(ICON.chevR))),
+          registryRows(registry)) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
+        registry ? h('div', { class: 'hint' }, 'Add any agent that speaks ACP, or one through a plugin. Your Assistant can add, test and remove them for you too: just ask it.') : null,
+        registryPlugins(registry),
         hubSettings?.ollamaUrl !== undefined ? [
           h('div', { class: 'section' }, 'Local models'),
           h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: () => editOllama(hubSettings.ollamaUrl, (r) => { hubSettings = r; S.hub = r; paint() }) },
@@ -2356,6 +2370,7 @@ function openSettings() {
       api('GET', '/fleet-mode').then((r) => { fleetMode = r.mode; fleetFixed = !!r.fixed }).catch(() => {}),
       api('GET', '/settings').then((r) => { hubSettings = r; S.hub = r }).catch(() => {}),
       api('GET', '/agents').then((r) => { agentList = r.agents }).catch(() => {}),
+      api('GET', '/registry/agents').then((r) => { registry = r }).catch(() => {}),
       // Checks again in the background when the last check is over a minute old; the answer comes as an event.
       api('GET', '/claude-health?check=1').then((r) => { health = S.claudeHealth = r }).catch(() => {}),
     ])
@@ -2363,6 +2378,7 @@ function openSettings() {
     // Back from an agent's page (or an install finishing): its line here follows.
     watchAgents(page, async () => {
       agentList = (await api('GET', '/agents').catch(() => null))?.agents ?? agentList
+      registry = (await api('GET', '/registry/agents').catch(() => null)) ?? registry
       health = S.claudeHealth || health
       paint()
     })
@@ -2596,6 +2612,330 @@ function openAgentSetup(agentId) {
     watchAgents(page, refresh)
     paint()
     refresh()
+  })
+}
+
+// ---------- Settings › Agents: agents added by configuration (the agent registry) ----------
+
+const AR = window.agentRegistryView
+
+/** Settings: one row per added agent (the built-ins have their own rows above), then "Add an agent". */
+function registryRows(registry) {
+  if (!registry) return null
+  return [
+    registry.agents.filter((e) => !e.builtIn).map((e) =>
+      h('button', { class: 'cardrow', onclick: () => openRegistryAgent(e.id) },
+        h('span', { class: `dot${AR.entryDot(e) ? ` ${AR.entryDot(e)}` : ''}` }),
+        h('span', { class: 'grow' }, h('div', {}, e.name), h('div', { class: 'small one' }, AR.entryLine(e))),
+        svg(ICON.chevR))),
+    h('button', { class: 'cardrow', onclick: () => openAgentEditor(null, registry.adapters) },
+      h('span', { class: 'grow linkbtn' }, 'Add an agent'), svg(ICON.plus)),
+  ]
+}
+
+/** Settings: the adapter plugins found in agent-adapters/, with any that failed to load and why. */
+function registryPlugins(registry) {
+  if (!registry?.adapters?.length) return null
+  return [
+    h('div', { class: 'section' }, 'Agent plugins'),
+    h('div', { class: 'card' }, registry.adapters.map((p) => h('div', { class: 'cardrow' },
+      h('span', { class: `dot${p.ok ? ' on' : ' bad'}` }),
+      h('span', { class: 'grow' }, h('div', {}, p.name),
+        h('div', { class: 'small' }, p.ok ? (p.usedBy.length ? `Used by ${p.usedBy.join(', ')}` : 'Not used by any agent') : (p.error ? cap(p.error) : "Doesn't load")),
+        h('div', { class: 'small mono one' }, p.file))))),
+    h('div', { class: 'hint' }, 'A plugin runs inside Limeade with its permissions, so install only ones you trust.'),
+  ]
+}
+
+/** A problem from the agent's checks: red for errors, amber for warnings. */
+const problemRow = (p, withPath) => h('div', { class: `reg-problem${p.level === 'warning' ? ' warn' : ''}` }, AR.problemLine(p, withPath))
+
+/** An added agent's page: on/off, the connection test, what it can do, its definition, remove. */
+function openRegistryAgent(id, { autoTest = false } = {}) {
+  openPage((page) => {
+    page.classList.add('full-page', 'settings-page')
+    const sub = h('div', { class: 'sub' })
+    const pencil = h('button', { class: 'hbtn', 'aria-label': 'Edit', hidden: true, onclick: () => e && openAgentEditor(e, adapters) }, svg(ICON.pencil))
+    const bar = pageBar(id, sub, pencil)
+    const titleEl = bar.querySelector('h1')
+    const body = h('div', { class: 'pagebody flush', style: 'padding-top:0;padding-bottom:28px' })
+    page.append(bar, body)
+    let e = null
+    let adapters = []
+    let error = null
+    let testing = null // 'plain' | 'prompt' while a test runs
+    let result = null
+
+    const row = (...kids) => h('div', { class: 'cardrow' }, ...kids)
+    const actionRow = (title, small, onclick) => h('button', { class: 'cardrow', onclick, disabled: !!testing },
+      h('span', { class: 'grow' }, h('div', { class: 'linkbtn' }, title), small ? h('div', { class: 'small' }, small) : null))
+
+    async function setEnabled(on) {
+      try { e = await api('PATCH', `/registry/agents/${encodeURIComponent(id)}`, { enabled: on }); onAgentsEvent() } catch (x) { toast(x.message) }
+      paint()
+    }
+    async function runTest(prompt) {
+      if (testing) return
+      testing = prompt ? 'prompt' : 'plain'
+      result = null
+      paint()
+      try {
+        result = await api('POST', `/registry/agents/${encodeURIComponent(id)}/test`, { prompt })
+        e = result.entry
+        loadModels()
+      } catch (x) { result = { ok: false, steps: [], error: x.message } }
+      testing = null
+      paint()
+    }
+    function remove() {
+      dialog({
+        title: `Remove ${e.name}?`, text: "Its definition goes to Limeade's bin on this computer, so it can be brought back by hand. Chats that used it stay, but can't send to it.", ok: 'Remove', danger: true,
+        onOk: async () => {
+          try {
+            await api('DELETE', `/registry/agents/${encodeURIComponent(id)}`)
+            toast('Removed')
+            onAgentsEvent()
+            closePage()
+          } catch (x) { toast(x.message) }
+        },
+      })
+    }
+
+    function testCard() {
+      const rows = []
+      if (testing) rows.push(row(h('span', { class: 'spin' }), h('span', { class: 'grow' }, h('div', {}, 'Testing…'), h('div', { class: 'small' }, 'Up to 30 seconds'))))
+      else if (result) {
+        rows.push(row(h('span', { class: `dot ${result.ok ? 'on' : 'bad'}` }), h('span', { class: 'grow' }, h('div', {}, result.ok ? 'It works' : "It didn't work"),
+          result.error ? h('div', { class: 'small' }, result.error) : null)))
+        for (const s of result.steps) rows.push(row(h('span', { class: `dot ${s.ok ? 'on' : 'bad'}` }),
+          h('span', { class: 'grow' }, h('div', {}, AR.stepLabel(s.step)), s.detail ? h('div', { class: 'small reg-detail' }, AR.sentence(s.detail)) : null),
+          h('span', { class: 'small reg-ms' }, AR.ms(s.ms))))
+      }
+      rows.push(actionRow(result ? 'Test again' : 'Test the connection', e.transport === 'adapter' ? "Runs the plugin's own check. Spends nothing." : 'Starts it, opens a session and stops it. Spends nothing.', () => runTest(false)))
+      rows.push(actionRow('Test with a short reply', 'Also asks it to reply "ok". Spends a little.', () => runTest(true)))
+      return [h('div', { class: 'section' }, 'Connection test'), h('div', { class: 'card' }, rows)]
+    }
+
+    function capsCard() {
+      const rows = AR.capRows(e.capabilities).map((c) => row(
+        h('span', { class: `dot${c.state === 'yes' ? ' on' : c.state === 'no' ? ' warn' : ''}` }),
+        h('span', { class: 'grow' }, h('div', {}, c.label), c.note ? h('div', { class: 'small' }, c.note) : null),
+        h('span', { class: `reg-cap ${c.state}` }, c.word)))
+      const found = [
+        e.modes?.length ? row(h('span', { class: 'grow' }, h('div', { class: 'small' }, 'Its own modes'), h('div', { class: 'mono reg-list' }, e.modes.join(', ')))) : null,
+        e.models?.length ? row(h('span', { class: 'grow' }, h('div', { class: 'small' }, 'Models it reports'), h('div', { class: 'mono reg-list' }, e.models.map((m) => m.id).join(', ')))) : null,
+      ].filter(Boolean)
+      return [
+        h('div', { class: 'section' }, 'What it can do'),
+        h('div', { class: 'card' }, rows),
+        h('div', { class: 'hint' }, e.discoveredAt ? `Found by asking the agent ${ago(e.discoveredAt)}. “Not supported” means Limeade works around it, as the note says; it never assumes.` : 'Not asked yet: run the connection test to find out what it supports.'),
+        found.length ? [h('div', { class: 'section' }, 'Found on the agent'), h('div', { class: 'card' }, found)] : null,
+      ]
+    }
+
+    function paint() {
+      if (!e) { put(body, error ? h('div', { class: 'hint', style: 'color:var(--danger)' }, error) : h('div', { class: 'working' }, h('span', { class: 'spin' }))); return }
+      titleEl.textContent = e.name
+      sub.textContent = e.transport === 'adapter' ? 'Added agent · plugin' : 'Added agent · ACP'
+      pencil.hidden = !e.definition
+      put(body,
+        e.problems.length ? [h('div', { class: 'section' }, AR.errorsIn(e.problems).length ? 'Needs fixing' : 'Warnings'),
+          h('div', { class: 'card reg-problems-card' }, e.problems.map((p) => problemRow(p, true)))] : null,
+        h('div', { class: 'section' }, 'Agent'),
+        h('div', { class: 'card' },
+          h('button', { class: 'cardrow', onclick: () => setEnabled(!e.enabled) },
+            h('span', { class: 'grow' }, h('div', {}, 'On'), h('div', { class: 'small' }, e.enabled ? (e.usable ? 'In the model picker' : "In the picker, but it can't start yet") : 'Listed here only: not in the picker, never started')),
+            h('span', { class: 'switch' + (e.enabled ? ' on' : '') }))),
+        testCard(),
+        capsCard(),
+        h('div', { class: 'section' }, 'Definition'),
+        h('div', { class: 'card' },
+          e.definition ? h('button', { class: 'cardrow', onclick: () => openAgentEditor(e, adapters) },
+            h('span', { class: 'grow' }, h('div', { class: 'linkbtn' }, 'Edit'), h('div', { class: 'small mono one' }, e.file || '')), svg(ICON.chevR))
+            : row(h('span', { class: 'grow' }, h('div', {}, "The file isn't valid JSON"), h('div', { class: 'small mono one' }, e.file || ''))),
+          h('button', { class: 'cardrow', onclick: remove }, h('span', { class: 'grow', style: 'color:var(--danger)' }, 'Remove this agent'))),
+        e.definition ? null : h('div', { class: 'hint' }, 'Fix the file by hand, or remove it and add the agent again.'),
+      )
+    }
+    const refresh = async () => {
+      try {
+        const r = await api('GET', '/registry/agents')
+        adapters = r.adapters
+        e = r.agents.find((a) => a.id === id) || null
+        if (!e) error = 'This agent was removed.'
+      } catch (x) { error = x.message }
+      paint()
+    }
+    watchAgents(page, refresh)
+    paint()
+    refresh().then(() => { if (autoTest && e?.usable) runTest(false) })
+  })
+}
+
+/** Add or change an agent: a form for the common fields, or the whole definition as JSON. Checked as you type. */
+function openAgentEditor(entry, adapters = []) {
+  openPage((page) => {
+    page.classList.add('full-page', 'settings-page')
+    const isNew = !entry
+    let def = entry?.definition ? structuredClone(entry.definition) : { transport: 'acp' }
+    let mode = 'form'
+    let idTouched = !isNew
+    let problems = []
+    let jsonError = null
+    let saving = false
+    const saveBtn = h('button', { class: 'linkbtn', style: 'padding:0 10px', onclick: () => save() }, 'Save')
+    const body = h('div', { class: 'pagebody flush', style: 'padding-top:0;padding-bottom:28px' })
+    page.append(pageBar(isNew ? 'Add an agent' : `Edit ${entry.name}`, isNew ? 'Speaks ACP, or through a plugin' : entry.file, saveBtn), body)
+
+    const slots = {} // field -> where its problems show
+    const general = h('div', { class: 'reg-general' }) // problems that aren't about a form field (or, in JSON, all of them)
+    let form = AR.formFrom(def)
+    let jsonArea = null
+
+    /** The definition as it stands in the editor, or null when the JSON doesn't parse. */
+    function current() {
+      if (mode === 'json') {
+        try { jsonError = null; return JSON.parse(jsonArea.value) } catch (x) { jsonError = x.message; return null }
+      }
+      return AR.applyForm(def, form)
+    }
+
+    function showProblems() {
+      for (const k of Object.keys(slots)) put(slots[k], problems.filter((p) => AR.fieldOf(p.path) === k).map((p) => problemRow(p, false)))
+      const rest = mode === 'json' ? problems : problems.filter((p) => !slots[AR.fieldOf(p.path)])
+      put(general, jsonError ? problemRow({ level: 'error', message: `Not valid JSON yet: ${jsonError}` }) : null,
+        rest.length && !jsonError ? h('div', { class: 'card reg-problems-card' }, rest.map((p) => problemRow(p, true))) : null)
+    }
+
+    let timer = null
+    let asked = 0
+    function check() {
+      clearTimeout(timer)
+      timer = setTimeout(async () => {
+        const d = current()
+        if (!d) { problems = []; showProblems(); return }
+        const n = ++asked
+        try {
+          const r = await api('POST', '/registry/agents/validate', { definition: d })
+          if (n === asked) { problems = r.problems; showProblems() }
+        } catch {}
+      }, 350)
+      if (mode === 'json') showProblems()
+    }
+
+    const field = (key, label, input, hint, tag = 'label') => {
+      slots[key] = h('div', { class: 'reg-slot' })
+      return h(tag, { class: 'cardrow reg-field' }, h('div', { class: 'small' }, label), input, hint ? h('div', { class: 'small reg-hint' }, hint) : null, slots[key])
+    }
+    const text = (key, attrs = {}) => h('input', {
+      type: 'text', value: form[key], autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', ...attrs,
+      oninput: (ev) => {
+        form[key] = ev.target.value
+        if (key === 'name' && isNew && !idTouched) { form.id = AR.idFromName(form.name); idInput.value = form.id }
+        if (key === 'id') idTouched = true
+        check()
+      },
+    })
+    const area = (key, placeholder) => h('textarea', { rows: 3, placeholder, spellcheck: 'false', autocapitalize: 'off',
+      oninput: (ev) => { form[key] = ev.target.value; check() } }, form[key])
+    let idInput = null
+
+    function paintForm() {
+      for (const k of Object.keys(slots)) delete slots[k]
+      idInput = text('id', { placeholder: 'gemini', maxlength: 32 })
+      const transport = h('div', { class: 'seg2 reg-seg' }, [['acp', 'ACP command'], ['adapter', 'Plugin']].map(([v, label]) =>
+        h('button', { type: 'button', class: form.transport === v ? 'on' : '', onclick: () => { form.transport = v; paintForm(); check() } }, label)))
+      const plugins = h('datalist', { id: 'reg-plugins' }, adapters.map((p) => h('option', { value: p.name })))
+      const modeInputs = AR.APP_MODES.map(([k, label]) => h('div', { class: 'reg-mode' }, h('span', { class: 'small' }, label),
+        h('input', { type: 'text', value: form.modes[k], placeholder: '—', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': `Agent mode for ${label}`,
+          oninput: (ev) => { form.modes[k] = ev.target.value; check() } })))
+      put(body,
+        segMode(),
+        h('div', { class: 'section' }, 'Agent'),
+        h('div', { class: 'card' },
+          field('name', 'Name', text('name', { placeholder: 'Gemini CLI', maxlength: 40 }), 'What the model picker shows.'),
+          isNew ? field('id', 'Id', idInput, 'Lowercase letters, digits and dashes. It names the file and can\'t change later.')
+            : h('div', { class: 'cardrow reg-field' }, h('div', { class: 'small' }, 'Id'), h('div', { class: 'mono' }, form.id))),
+        h('div', { class: 'section' }, 'How to start it'),
+        transport,
+        h('div', { class: 'card', style: 'margin-top:10px' },
+          form.transport === 'acp' ? [
+            field('command', 'Command', text('command', { placeholder: 'gemini' }), 'The program that speaks ACP on stdio: a name on the PATH, or a full path.'),
+            field('args', 'Arguments', text('args', { placeholder: '--acp' }), 'Separated by spaces; quote one that has spaces.'),
+          ] : [
+            field('adapter', 'Plugin', text('adapter', { placeholder: adapters[0]?.name || 'my-adapter', list: 'reg-plugins' }), adapters.length ? `Its folder name under agent-adapters/. Found: ${adapters.map((p) => p.name).join(', ')}.` : 'Its folder name under agent-adapters/ in Limeade\'s settings folder. None found yet.'),
+            plugins,
+          ],
+          field('cwd', 'Folder', text('cwd', { placeholder: "The chat's folder" }), 'Leave empty to work in each chat\'s folder, or give one folder starting with ~/ or /.')),
+        h('div', { class: 'section' }, 'Keys and settings'),
+        h('div', { class: 'card' },
+          field('env', 'Environment', area('env', 'GEMINI_API_KEY=${GEMINI_API_KEY}'), 'One NAME=value a line. Never a key itself: save the key in Limeade\'s keys (or limeade.env) and write ${NAME} here.')),
+        h('div', { class: 'section' }, 'Models and modes'),
+        h('div', { class: 'card' },
+          field('models', 'Models', area('models', 'gemini-2.5-pro | Gemini 2.5 Pro'), 'One a line: its id, then | and a label if you like. Empty: the agent\'s own default.'),
+          field('modes', 'Modes', h('div', { class: 'reg-modes' }, modeInputs), 'The agent\'s own mode id for each of the app\'s modes. A chat in a mode left empty can\'t run on an agent that has modes, so nothing gets more access than you picked.', 'div')),
+        general,
+        h('div', { class: 'hint' }, 'Other settings (instructions, config, sessionMeta, capabilities, plugin options) are in JSON. They stay as they are when you use the form.'),
+      )
+      showProblems()
+    }
+
+    function paintJson() {
+      for (const k of Object.keys(slots)) delete slots[k]
+      jsonArea = h('textarea', { class: 'reg-json mono', spellcheck: 'false', autocapitalize: 'off', oninput: check })
+      jsonArea.value = JSON.stringify(def, null, 2)
+      put(body, segMode(), h('div', { class: 'card', style: 'margin-top:14px' }, jsonArea), general,
+        h('div', { class: 'hint' }, 'The whole definition, as saved in its file. The README lists every field.'))
+      showProblems()
+    }
+    function segMode() {
+      return h('div', { class: 'seg2 reg-seg', style: 'margin-top:14px' }, [['form', 'Form'], ['json', 'JSON']].map(([v, label]) =>
+        h('button', { type: 'button', class: mode === v ? 'on' : '', onclick: () => switchTo(v) }, label)))
+    }
+    function switchTo(next) {
+      if (next === mode) return
+      if (next === 'json') {
+        def = AR.applyForm(def, form)
+        mode = 'json'
+        paintJson()
+      } else {
+        const d = current()
+        if (!d || typeof d !== 'object' || Array.isArray(d)) return toast('Fix the JSON first: it doesn\'t parse')
+        def = d
+        form = AR.formFrom(def)
+        mode = 'form'
+        paintForm()
+      }
+      check()
+    }
+
+    async function save() {
+      if (saving) return
+      const d = current()
+      if (!d) { showProblems(); return toast('The JSON doesn\'t parse yet') }
+      saving = true
+      saveBtn.disabled = true
+      try {
+        const saved = isNew
+          ? await api('POST', '/registry/agents', { definition: d })
+          : await api('PUT', `/registry/agents/${encodeURIComponent(entry.id)}`, { definition: d })
+        toast('Saved')
+        onAgentsEvent()
+        if (isNew) {
+          // Replace this editor with the new agent's page, which runs the connection test straight away.
+          addEventListener('popstate', () => setTimeout(() => openRegistryAgent(saved.id, { autoTest: true })), { once: true })
+        }
+        closePage()
+      } catch (x) {
+        if (x.problems) { problems = x.problems; showProblems() }
+        toast(x.problems ? 'Not saved: fix what\'s marked in red' : x.message)
+      }
+      saving = false
+      saveBtn.disabled = false
+    }
+
+    paintForm()
+    if (!isNew) check()
   })
 }
 

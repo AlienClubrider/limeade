@@ -108,6 +108,112 @@ limeade monitor add "<name>" --check "<command>" [--every "10 min"] (--text … 
 limeade monitor edit <id> … | pause <id> | resume <id> | run <id> | rm <id>
 ```
 
+## Other coding agents
+
+Besides Claude Code and Codex, Limeade can run any coding agent that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP), and agents that don't, through an adapter
+plugin. Each one is a small JSON file, `~/.config/limeade/agents/<id>.json`. No change to Limeade, no
+rebuild, no restart: once it's there and works, it shows in the model picker.
+
+Three ways to add one, all checked the same way:
+
+- **Ask the Assistant**: "add Gemini CLI as an agent". Every agent Limeade runs gets a `limeade-agents`
+  skill (kept up to date by Limeade): it finds the agent's ACP command, writes the definition, checks it,
+  runs the connection test and tells you what the agent can't do. It also tests, turns off and removes agents.
+- **Settings › Coding agents**: a form (or the raw JSON) with the same checks, the test and what's supported.
+- **The command**:
+
+```
+limeade agents list | show <id> [--json]
+limeade agents check --file <def.json>              check only, writes nothing
+limeade agents add --file <def.json> [--test] [--replace]
+limeade agents test <id> [--prompt]                 start it, ask what it supports, stop it
+limeade agents enable <id> | disable <id> | remove <id>
+```
+
+`--file -` reads stdin; `--json '<definition>'` takes it inline. A definition with errors isn't written:
+each error is printed as `<field>: <what to do>` and the command exits with 2.
+
+### An ACP agent
+
+```json
+{ "id": "opencode", "name": "OpenCode", "transport": "acp", "command": "opencode", "args": ["acp"] }
+```
+
+`command` is a program on the `PATH` (or a full path), `args` the flags that start its ACP mode (see the
+agent's docs). Optional fields:
+
+| Field | |
+|---|---|
+| `enabled` | `false` keeps it listed but out of the picker |
+| `cwd` | `"chat"` (default): the chat's folder. Or a fixed folder under your home (`"~/code"`) |
+| `env` | Extra environment: `"${NAME}"` references (see Keys) or harmless literals like `"1"` |
+| `models` | `[{ "id": "<its model id>", "label": "Short name", "hint": "…" }]`; none = its own default |
+| `modes` | Limeade's modes (`ask`, `acceptEdits`, `auto`, `plan`) to the agent's own mode ids |
+| `instructions` | How the Assistant's instructions reach it: `"prompt"` (default), `"session"` or `"none"` |
+| `sessionMeta`, `config`, `effortConfig` | Agent-specific session controls, config options and the effort chip |
+| `capabilities` | `{ "images": false }` turns photos off; `{ "steering": true }` sends mid-turn messages at once |
+
+The connection test (`limeade agents test <id>`, or Test in Settings) starts the agent, asks what it can do
+(ACP `initialize` and a new session in a scratch folder), and stops it. It spends nothing unless you add
+`--prompt`. What it finds (sessions, photos, modes, models) is shown with the agent; anything it doesn't
+support is marked as such, and Limeade works around it: an agent without sessions is told the conversation
+each turn, photos go by file path, and a chat mode the definition doesn't map fails with a clear message
+instead of running with more access. Permission requests show only the choices the agent offered.
+
+A Gemini CLI that needs a key and has its own modes:
+
+```json
+{
+  "id": "gemini", "name": "Gemini CLI", "transport": "acp", "command": "gemini", "args": ["--acp"],
+  "env": { "GEMINI_API_KEY": "${GEMINI_API_KEY}" },
+  "modes": { "ask": "default", "acceptEdits": "autoEdit", "auto": "autoEdit" }
+}
+```
+
+### Keys
+
+A definition never holds a key. It names one, `"${GEMINI_API_KEY}"`, and Limeade fills it in when it starts
+the agent, from its key store, `~/.config/limeade/limeade.env` (`GEMINI_API_KEY=…`, then `limeade restart`)
+or the environment it started with. A key written straight into a definition is refused with how to fix it.
+An agent with its own sign-in (its own login command) needs no `env` at all.
+
+### An agent without ACP (adapter plugins)
+
+An agent with only its own API, CLI or SDK is connected by a plugin: a folder
+`~/.config/limeade/agent-adapters/<name>/` with an `index.mjs` whose default export is
+
+```js
+export default {
+  apiVersion: 1,
+  name: 'My agent',
+  capabilities: { streaming: true, cancel: true, sessions: false },   // what it supports; the rest shows as unknown
+  create(def, ctx) {            // ctx.env: the definition's env with keys filled in; ctx.dir: a private folder
+    return {
+      async run(req) {          // req.prompt, req.history, req.model, req.mode, req.cwd, req.signal, req.onEvent(...)
+        req.onEvent({ type: 'text', text: 'Hello' })
+        return { text: 'Hello', sessionId: null }
+      },
+    }
+  },
+  async test(def, ctx) { return { ok: true, detail: 'it runs' } },     // the connection test; spends nothing
+}
+```
+
+and a definition that names it, with any settings it takes in `options` (never keys):
+
+```json
+{ "id": "echo", "name": "Echo", "transport": "adapter", "adapter": "echo-cli", "options": { "command": "echo" } }
+```
+
+A full, working example ships with Limeade: `~/.local/share/limeade/app/defaults/agent-adapters/echo-cli/`
+(copy the folder into `~/.config/limeade/agent-adapters/`). A plugin must not grant more than the chat's mode
+(`req.mode`) allows; it streams text with `{ type: 'text' }`, shows tool calls with
+`{ type: 'step', step: { tool, text } }`, asks for approval with
+`{ type: 'approval', request, answer(decision) }`, and stops when `req.signal` aborts.
+
+A plugin runs inside Limeade with all of Limeade's access: install only code you trust.
+
 ## Claude sign-in
 
 Everything that runs Claude Code as you shares one sign-in, and when it stops working (the CLI can't
@@ -144,6 +250,7 @@ Anyone on your tailnet can open it, so keep the tailnet to your own devices.
 limeade status | start | stop | restart | logs | open
 limeade phone <name>          let Limeade answer to another name (see above)
 limeade monitor …             recurring jobs (see Monitors)
+limeade agents …              coding agents added by configuration (see Other coding agents)
 limeade claude-sign-in [check | failed "<what>"]   is Claude's sign-in working? (see Claude sign-in)
 limeade uninstall [--all]     remove the service and app (--all: chats, settings and keys too)
 ```

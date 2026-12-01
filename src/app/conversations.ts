@@ -8,7 +8,7 @@ import {
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
 import { eventMarker, eventsToWake, noticeKindFor, noticeTitle, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
-import { DEFAULT_ASSISTANT_MODEL, agentLabel, agentOfEngine, historyFor, isAgent, parseModelId, turnEngine, type Agent, type TurnEngineKey } from '../domain/models.ts'
+import { DEFAULT_ASSISTANT_MODEL, agentLabel, agentOfEngine, historyFor, isAgent, parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
 import { questionLine, readNeeds, reaskPrompt, type InboxItem } from '../domain/inbox.ts'
 import { MAX_FILE_BYTES, attachmentIds, type Attachment, type StoredAttachment } from '../domain/attachments.ts'
 import { DEFAULT_MACHINE, machines, type Where } from '../domain/places.ts'
@@ -84,7 +84,7 @@ export const WORKER_NOTE = [
 export const RESTARTED = "That didn't finish: the hub restarted in the middle of it. Ask again if you still need it."
 
 /** A turn's result, with the agent whose session it ran in. */
-type AgentResult = TurnResult & { agent?: Agent }
+type AgentResult = TurnResult & { agent?: AgentId }
 
 export interface PendingApproval extends ApprovalRequest {
   id: string
@@ -120,11 +120,26 @@ export class HubError extends Error {
   }
 }
 
+/** What chats need from the agent registry. */
+export interface RegistryAgents {
+  engine(id: string): Promise<TurnEngine | null>
+  usable(id: string): Promise<boolean>
+  nameOf(id: string): string | null
+}
+
+/** The engine for a turn engine key: a built-in one, or a registry agent's. */
+export async function engineOf(engines: Partial<Record<string, TurnEngine>>, registry: RegistryAgents | undefined, key: TurnEngineKey): Promise<TurnEngine | undefined> {
+  if (key.startsWith('agent:')) return (await registry?.engine(key.slice('agent:'.length))) ?? undefined
+  return engines[key]
+}
+
 interface Deps {
   store: ChatStore
   notices: NoticeLog
   /** Claude Code on Claude and local models; Codex (when it's set up on this hub) on its own and local models. */
   engines: { claude: TurnEngine; local: TurnEngine; codex?: TurnEngine; codexLocal?: TurnEngine }
+  /** Agents added by configuration (agents/<id>.json). */
+  registry?: RegistryAgents
   fleet: FleetLog
   fleetMode: FleetModeStore
   /** alias -> latest Claude model id, so the picker can say "Opus 5.5". */
@@ -205,7 +220,18 @@ export class Conversations extends EventEmitter {
   private resumeTurns() {
     for (const chat of this.d.store.list()) {
       const live = chat.liveTurn
-      const engine = live ? this.d.engines[live.engine] : undefined
+      // A registry agent's engine is found asynchronously: it's picked up (or said lost) a moment later.
+      if (live?.engine.startsWith('agent:')) {
+        void engineOf(this.d.engines, this.d.registry, live.engine).then((engine) => {
+          if (engine?.reattach) this.pickUp(chat.id, live, engine)
+          else void this.chain(chat.id, async () => {
+            await this.addTurnMessage(chat.id, this.newMessage('error', 'system', RESTARTED))
+            await this.markTurn(chat.id, false)
+          })
+        })
+        continue
+      }
+      const engine = live ? this.d.engines[live.engine as keyof Deps['engines']] : undefined
       if (live && engine?.reattach) this.pickUp(chat.id, live, engine)
       else if (chat.turnRunning) {
         void this.chain(chat.id, async () => {
@@ -260,7 +286,7 @@ export class Conversations extends EventEmitter {
 
   async create(opts: { model?: unknown; effort?: unknown; where?: unknown; agent?: unknown }): Promise<ChatState> {
     const where = opts.where === undefined ? this.defaultWhere() : await this.validWhere(opts.where)
-    const agent = opts.agent === undefined ? 'claude' : this.validAgent(opts.agent)
+    const agent = opts.agent === undefined ? 'claude' : await this.validAgent(opts.agent)
     const model = this.validModel(opts.model) ?? this.d.defaultChatModel
     this.checkFits(agent, model)
     const at = this.now().toISOString()
@@ -290,7 +316,7 @@ export class Conversations extends EventEmitter {
   async createWorker(o: { title: string; worker: WorkerInfo; folder: string; brief: string; agent?: unknown; model?: unknown }): Promise<ChatState> {
     const assistant = this.assistant()
     const where = await this.validWhere({ folder: o.folder })
-    const agent = o.agent === undefined ? (assistant.agent ?? 'claude') : this.validAgent(o.agent)
+    const agent = o.agent === undefined ? (assistant.agent ?? 'claude') : await this.validAgent(o.agent)
     const model = o.model === undefined ? assistant.model : this.validModel(o.model)
     if (!model) throw new HubError(400, 'Unknown model')
     this.checkFits(agent, model)
@@ -342,7 +368,7 @@ export class Conversations extends EventEmitter {
       next.model = model
     }
     if (patch.agent !== undefined) {
-      const agent = this.validAgent(patch.agent)
+      const agent = await this.validAgent(patch.agent)
       if (agent === 'claude') delete next.agent
       else next.agent = agent
     }
@@ -553,6 +579,8 @@ export class Conversations extends EventEmitter {
     const a = this.approvals.get(approvalId)
     if (!a) throw new HubError(404, 'That approval has already been answered or has expired')
     if (decision !== 'yes' && decision !== 'always' && decision !== 'no') throw new HubError(400, 'decision must be yes, always or no')
+    // Only what the agent offered: a choice it didn't offer is never stretched into a broader one.
+    if (a.pending.choices && !a.pending.choices.includes(decision)) throw new HubError(400, `The agent didn't offer "${decision}" for this: pick one of ${a.pending.choices.join(', ')}`)
     this.approvals.delete(approvalId)
     a.answer(decision, typeof message === 'string' ? message.trim() : undefined)
     this.emit('approval_done', { id: approvalId, decision })
@@ -664,10 +692,15 @@ export class Conversations extends EventEmitter {
     await this.drive(id, chat, { replyId, source, events, model: chat.model }, async (signal, onEvent) => {
       await this.markTurn(id, true)
       if (!parsed) throw new Error(`Unknown model ${chat.model}`)
-      const agent: Agent = chat.agent ?? 'claude'
-      const key = turnEngine(agent, parsed.engine)
-      const engine = key ? this.d.engines[key] : undefined
-      if (!key || !engine) throw new Error(key ? `${agentLabel(agent)} isn't set up on this hub` : `${agentLabel(agent)} can't run ${chat.model}`)
+      const agent: AgentId = chat.agent ?? 'claude'
+      const key = turnEngine(agent, parsed)
+      const engine = key ? await engineOf(this.d.engines, this.d.registry, key) : undefined
+      const label = this.labelOf(agent)
+      if (!key || !engine) {
+        throw new Error(!key ? `${label} can't run ${chat.model}`
+          : key.startsWith('agent:') ? `${label} can't run now: it's off, removed, not installed or its definition has problems (see Settings)`
+          : `${label} isn't set up on this hub`)
+      }
       // Everything before this turn's own message (later queued messages aren't history yet).
       const upTo = userMessageId ? chat.messages.findIndex((m) => m.id === userMessageId) : chat.messages.length
       const history = chat.messages.slice(0, upTo < 0 ? chat.messages.length : upTo).filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -677,7 +710,7 @@ export class Conversations extends EventEmitter {
       const handover = sessionAgent !== agent
       const session = handover ? null : chat.claudeSession
       const fleet = this.d.fleetNotes
-      const firstPrompt = handover ? handoverPrompt(history, prompt, agentLabel(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
+      const firstPrompt = handover ? handoverPrompt(history, prompt, this.labelOf(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
       const attempt = (sessionId: string | null) =>
         engine.run({
           prompt: sessionId ? prompt : isAssistant ? freshStart(fleet) + firstPrompt : firstPrompt,
@@ -944,7 +977,7 @@ export class Conversations extends EventEmitter {
     const parsed = chat && parseModelId(chat.model)
     const replies = chat?.messages.filter((m) => m.role === 'assistant') ?? []
     // Codex's models have no cheap one-shot here: those chats keep their first-message title.
-    if (!this.d.titler || !chat || !parsed || parsed.engine === 'codex' || replies.length !== 1 || replies[0]!.id !== replyId) return
+    if (!this.d.titler || !chat || !parsed || parsed.engine === 'codex' || parsed.engine === 'agent' || replies.length !== 1 || replies[0]!.id !== replyId) return
     const question = chat.messages.find((m) => m.role === 'user')
     const { system, prompt } = titleRequest(question?.text || question?.attachments?.[0]?.name || '', replies[0]!.text)
     let title: string | null = null
@@ -1011,17 +1044,28 @@ export class Conversations extends EventEmitter {
     return { machine: machine.id, folder }
   }
 
-  /** Codex only when this hub has it. */
-  private validAgent(v: unknown): Agent {
-    if (!isAgent(v)) throw new HubError(400, 'agent must be claude or codex')
+  /** Codex only when this hub has it; a registry agent only when it can run now. */
+  private async validAgent(v: unknown): Promise<AgentId> {
+    if (typeof v === 'string' && !isAgent(v) && this.d.registry) {
+      if (await this.d.registry.usable(v)) return v
+      const name = this.d.registry.nameOf(v)
+      throw new HubError(400, name ? `${name} can't run now: it's off, not installed or its definition has problems (see Settings)` : `There's no agent '${v}'`)
+    }
+    if (!isAgent(v)) throw new HubError(400, 'agent must be claude, codex or an agent added in Settings')
     if (v === 'codex' && !this.d.engines.codex) throw new HubError(400, "Codex isn't set up on this hub")
     return v
   }
 
-  /** Claude's models run in Claude Code, Codex's in Codex; local models in either. */
-  private checkFits(agent: Agent, model: string) {
+  private labelOf(agent: AgentId): string {
+    return agentLabel(agent, (id) => this.d.registry?.nameOf(id) ?? null)
+  }
+
+  /** Claude's models run in Claude Code, Codex's in Codex; local models in either; a registry agent's only in it. */
+  private checkFits(agent: AgentId, model: string) {
     const parsed = parseModelId(model)
-    if (parsed && !turnEngine(agent, parsed.engine)) throw new HubError(400, `${agentLabel(agent)} can't run that model: pick one of its own or a local one`)
+    if (parsed && !turnEngine(agent, parsed)) {
+      throw new HubError(400, isAgent(agent) || parsed.engine === 'agent' ? `${this.labelOf(agent)} can't run that model: pick one of its own${isAgent(agent) ? ' or a local one' : ''}` : `${this.labelOf(agent)} runs only its own models`)
+    }
   }
 
   private validModel(v: unknown): string | null {

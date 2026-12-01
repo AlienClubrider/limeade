@@ -1,0 +1,206 @@
+// `limeade agents`: add, check, test, turn on or off and remove coding agents (the agent registry, issue #20)
+// through the hub's API, the same one Settings uses, so a definition is checked the same way either side.
+// $LIMEADE_HUB (default http://127.0.0.1:8797); key in $LIMEADE_CONFIG/key.
+// Exit codes: 0 ok, 1 Limeade or the agent failed, 2 bad usage or a definition with errors.
+
+import { readFileSync } from 'node:fs'
+import type { AgentEntry, PluginEntry, TestResult } from '../app/agent-registry.ts'
+import { CAPABILITY_NAMES, type CapabilityName, type Problem } from '../domain/agent-registry.ts'
+import { hub } from './monitor.ts'
+
+const USAGE = `limeade agents: coding agents added by configuration
+  limeade agents list [--json]
+  limeade agents show <id> [--json]                  what it can do; unsupported features are marked
+  limeade agents check (--file <def.json> | --json '<definition>')
+  limeade agents add   (--file <def.json> | --json '<definition>') [--test] [--replace]
+  limeade agents test <id> [--prompt]                start it and ask what it supports (--prompt: also send one message)
+  limeade agents enable <id> | disable <id>
+  limeade agents remove <id>                         the file goes to Limeade's bin
+--file - reads the definition from stdin. Built-in agents (Claude Code, Codex) are set up in Settings › Agents.`
+
+const BOOLEAN = new Set(['test', 'replace', 'prompt'])
+
+export class UsageError extends Error {}
+
+/** "--file x --test" -> { words, flags: { file: 'x', test: '1' } }. `--json` alone (list, show) means JSON output. */
+export function parseAgentArgs(args: string[]): { words: string[]; flags: Record<string, string> } {
+  const words: string[] = []
+  const flags: Record<string, string> = {}
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (!a.startsWith('--')) words.push(a)
+    else if (BOOLEAN.has(a.slice(2))) flags[a.slice(2)] = '1'
+    else if (a === '--json' && (i + 1 >= args.length || args[i + 1]!.startsWith('--'))) flags.json = ''
+    else {
+      if (i + 1 >= args.length) throw new UsageError(`${a} needs a value`)
+      flags[a.slice(2)] = args[++i]!
+    }
+  }
+  return { words, flags }
+}
+
+/** The definition from --file (or stdin) or --json. */
+export function definitionFrom(flags: Record<string, string>, read: (path: string) => string = (p) => readFileSync(p === '-' ? 0 : p, 'utf8')): unknown {
+  const text = flags.file !== undefined ? read(flags.file) : flags.json
+  if (!text) throw new UsageError("give the definition: --file <def.json> or --json '<definition>'")
+  try {
+    return JSON.parse(text)
+  } catch (err) {
+    throw new UsageError(`the definition isn't valid JSON: ${(err as Error).message}`)
+  }
+}
+
+/** One problem per line, `<path>: <message>`, so whoever wrote the definition can fix it and try again. */
+export function problemLines(problems: Pick<Problem, 'path' | 'message' | 'level'>[]): string[] {
+  return problems.map((p) => `${p.level === 'warning' ? 'warning ' : ''}${p.path || '(file)'}: ${p.message}`)
+}
+
+const CAPABILITY_LABEL: Record<CapabilityName, string> = {
+  streaming: 'Streams its reply',
+  cancel: 'Can be stopped',
+  sessions: 'Keeps sessions',
+  images: 'Takes photos',
+  steering: 'Takes messages mid-turn',
+  modes: 'Has modes',
+  modelChoice: 'Model choice',
+  restartSafe: 'Survives a Limeade restart',
+}
+
+/** The capability list, unsupported and unknown ones spelled out. */
+export function capabilityLines(entry: Pick<AgentEntry, 'capabilities'>): string[] {
+  return CAPABILITY_NAMES.filter((n) => entry.capabilities?.[n]).map((n) => {
+    const c = entry.capabilities[n]
+    const mark = c.supported === true ? 'yes' : c.supported === false ? 'NOT SUPPORTED' : 'unknown'
+    return `  ${CAPABILITY_LABEL[n].padEnd(27)} ${mark}${c.note ? ` · ${c.note}` : ''}`
+  })
+}
+
+function state(e: AgentEntry): string {
+  if (e.builtIn) return 'built in'
+  if (!e.enabled) return 'off'
+  return e.usable ? 'ready' : 'not usable'
+}
+
+/** One agent on one line (and its problems under it), for `list`. */
+export function entryLine(e: AgentEntry): string {
+  const head = `${e.id.padEnd(14)} ${state(e).padEnd(10)} ${e.name}${e.transport === 'adapter' && e.definition?.adapter ? ` (adapter ${e.definition.adapter})` : ''}`
+  return [head, ...problemLines(e.problems).map((l) => `    ${l}`)].join('\n')
+}
+
+/** Everything about one agent, for `show` and after `add` or `test`. */
+export function entryText(e: AgentEntry): string {
+  const lines = [`${e.name} (${e.id}) · ${state(e)} · ${e.transport}${e.file ? ` · ${e.file}` : ''}`]
+  if (e.problems.length) lines.push('Problems:', ...problemLines(e.problems).map((l) => `  ${l}`))
+  const when = e.discoveredAt ? ` (checked ${e.discoveredAt})` : e.transport === 'acp' ? ` (not tested yet: limeade agents test ${e.id})` : ''
+  lines.push(`What it can do${when}:`, ...capabilityLines(e))
+  if (e.modes?.length && !e.capabilities?.modes?.note?.includes('Its modes')) lines.push(`Its modes: ${e.modes.join(', ')}`)
+  if (e.models?.length) lines.push(`Its models: ${e.models.map((m) => m.id).join(', ')}`)
+  return lines.join('\n')
+}
+
+/** A connection test, step by step. */
+export function testText(t: Pick<TestResult, 'ok' | 'steps'>): string {
+  return [
+    t.ok ? 'Connection test passed.' : 'Connection test FAILED.',
+    ...t.steps.map((s) => `  ${s.ok ? 'ok  ' : 'FAIL'} ${s.step.padEnd(10)} ${s.detail}${s.ms ? ` (${s.ms} ms)` : ''}`),
+  ].join('\n')
+}
+
+function pluginLine(p: PluginEntry): string {
+  return `${p.name.padEnd(14)} ${p.ok ? 'loaded' : `FAILED: ${p.error ?? ''}`}${p.usedBy.length ? ` · used by ${p.usedBy.join(', ')}` : ''}`
+}
+
+const path = (id: string) => `/registry/agents/${encodeURIComponent(id)}`
+
+async function main(argv: string[]): Promise<number> {
+  const [cmd = 'help', ...rest] = argv
+  const { words, flags } = parseAgentArgs(rest)
+  const say = (s: string) => process.stdout.write(`${s}\n`)
+  const asJson = flags.json === ''
+  const needId = () => {
+    if (!words[0]) throw new UsageError(USAGE)
+    return words[0]
+  }
+  /** Checks a definition with the hub (never writes). False when it has errors. */
+  const check = async (definition: unknown): Promise<boolean> => {
+    const { problems } = (await hub('POST', '/registry/agents/validate', { definition })) as { problems: Problem[] }
+    for (const l of problemLines(problems)) say(l)
+    return !problems.some((p) => p.level === 'error')
+  }
+  switch (cmd) {
+    case 'list':
+    case 'ls': {
+      const r = (await hub('GET', '/registry/agents')) as { agents: AgentEntry[]; adapters: PluginEntry[] }
+      if (asJson) return say(JSON.stringify(r, null, 2)), 0
+      for (const e of r.agents) say(entryLine(e))
+      if (r.adapters.length) {
+        say('\nAdapter plugins:')
+        for (const p of r.adapters) say(`  ${pluginLine(p)}`)
+      }
+      return 0
+    }
+    case 'show': {
+      const e = (await hub('GET', path(needId()))) as AgentEntry
+      say(asJson ? JSON.stringify(e, null, 2) : entryText(e))
+      return 0
+    }
+    case 'check':
+    case 'validate': {
+      const ok = await check(definitionFrom(flags))
+      say(ok ? 'The definition is fine.' : 'Fix the errors above and check again.')
+      return ok ? 0 : 2
+    }
+    case 'add': {
+      const definition = definitionFrom(flags)
+      if (!(await check(definition))) return say('Not added: fix the errors above and try again.'), 2
+      const id = (definition as { id?: unknown }).id as string
+      const { agents } = (await hub('GET', '/registry/agents')) as { agents: AgentEntry[] }
+      const exists = agents.some((a) => a.id === id)
+      if (exists && !flags.replace) return say(`There's already an agent '${id}'. Add --replace to change it, or pick another id.`), 2
+      let e = (await hub(exists ? 'PUT' : 'POST', exists ? path(id) : '/registry/agents', { definition })) as AgentEntry
+      say(`${exists ? 'Changed' : 'Added'} ${e.id}${e.file ? ` (${e.file})` : ''}.`)
+      let ok = true
+      if (flags.test) {
+        const t = (await hub('POST', `${path(id)}/test`, {})) as TestResult
+        say(testText(t))
+        e = t.entry
+        ok = t.ok
+      }
+      say(entryText(e))
+      return ok ? 0 : 1
+    }
+    case 'test': {
+      const id = needId()
+      const t = (await hub('POST', `${path(id)}/test`, { prompt: !!flags.prompt })) as TestResult
+      say(testText(t))
+      say(entryText(t.entry))
+      return t.ok ? 0 : 1
+    }
+    case 'enable':
+    case 'disable': {
+      const e = (await hub('PATCH', path(needId()), { enabled: cmd === 'enable' })) as AgentEntry
+      say(`${e.id} is ${e.enabled ? 'on' : 'off'}${e.enabled && !e.usable ? `, but not usable yet:\n${problemLines(e.problems).map((l) => `  ${l}`).join('\n')}` : ''}`)
+      return 0
+    }
+    case 'remove':
+    case 'rm': {
+      const id = needId()
+      await hub('DELETE', path(id))
+      say(`Removed ${id}. Its file is in Limeade's bin if you want it back.`)
+      return 0
+    }
+    default:
+      say(USAGE)
+      return cmd === 'help' || cmd === '--help' ? 0 : 2
+  }
+}
+
+if (import.meta.main) {
+  try {
+    process.exitCode = await main(process.argv.slice(2))
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err
+    process.stderr.write(`${err.message}\n`)
+    process.exitCode = 2
+  }
+}

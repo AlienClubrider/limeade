@@ -1,7 +1,8 @@
 // The model list the app shows: Claude models on the user's subscription, Codex's on its OpenAI sign-in,
 // then local models by machine. A chat runs on an agent (Claude Code or Codex); local models work in either.
 
-export type Engine = 'claude' | 'local' | 'codex'
+/** 'agent': an agent added by configuration (agents/<id>.json), on its own models. */
+export type Engine = 'claude' | 'local' | 'codex' | 'agent'
 
 /** The agent a chat runs on. Chats made before Codex have none: Claude. */
 export type Agent = 'claude' | 'codex'
@@ -11,17 +12,26 @@ export function isAgent(v: unknown): v is Agent {
   return typeof v === 'string' && (AGENTS as readonly string[]).includes(v)
 }
 
-/** What runs a turn: Claude Code or Codex, on its own models or a local one. */
-export type TurnEngineKey = 'claude' | 'local' | 'codex' | 'codexLocal'
+/** A chat's agent: a built-in one, or the id of one added by configuration. */
+export type AgentId = Agent | (string & {})
 
-/** Which engine runs a model for an agent; null when the agent can't run that model (Claude models in Codex). */
-export function turnEngine(agent: Agent, engine: Engine): TurnEngineKey | null {
-  if (engine === 'local') return agent === 'codex' ? 'codexLocal' : 'local'
-  return engine === agent ? engine : null
+/** What runs a turn: Claude Code or Codex, on its own models or a local one; or a registry agent ("agent:<id>"). */
+export type TurnEngineKey = 'claude' | 'local' | 'codex' | 'codexLocal' | `agent:${string}`
+
+/**
+ * Which engine runs a model for an agent; null when the agent can't run that model (Claude models in Codex).
+ * A registry agent runs only its own models, and only it runs them.
+ */
+export function turnEngine(agent: AgentId, model: { engine: Engine; agent?: string }): TurnEngineKey | null {
+  if (model.engine === 'agent') return model.agent === agent ? `agent:${agent}` : null
+  if (!isAgent(agent)) return null
+  if (model.engine === 'local') return agent === 'codex' ? 'codexLocal' : 'local'
+  return model.engine === agent ? model.engine : null
 }
 
 /** Which agent's session a turn engine keeps. */
-export function agentOfEngine(key: TurnEngineKey): Agent {
+export function agentOfEngine(key: TurnEngineKey): AgentId {
+  if (key.startsWith('agent:')) return key.slice('agent:'.length)
   return key === 'codex' || key === 'codexLocal' ? 'codex' : 'claude'
 }
 
@@ -40,6 +50,8 @@ export interface ModelGroup {
   /** e.g. "Claude · your subscription", "GPU box". */
   title: string
   engine: Engine
+  /** A registry agent's group: its id. */
+  agent?: string
   online: boolean
   models: ModelOption[]
 }
@@ -64,7 +76,9 @@ export const CODEX_MODELS: readonly { id: string; label: string; hint: string }[
 export const DEFAULT_ASSISTANT_MODEL = 'claude:opus'
 export const DEFAULT_CODEX_MODEL = `codex:${CODEX_MODELS[0]!.id}`
 
-export function parseModelId(id: string): { engine: Engine; name: string } | null {
+export function parseModelId(id: string): { engine: Engine; name: string; agent?: string } | null {
+  const reg = /^agent:([a-z][a-z0-9-]{0,31}):(\S+)$/.exec(id)
+  if (reg) return { engine: 'agent', name: reg[2]!, agent: reg[1]! }
   const m = /^(claude|local|codex):(.+)$/.exec(id)
   if (!m) return null
   if (m[1] === 'claude' && !CLAUDE_MODELS.some((c) => c.alias === m[2])) return null
@@ -179,6 +193,7 @@ export function localGroups(models: readonly LocalModel[]): ModelGroup[] {
   return [...groups.values()]
 }
 
-export function agentLabel(agent: Agent): string {
+export function agentLabel(agent: AgentId, registryName?: (id: string) => string | null): string {
+  if (!isAgent(agent)) return registryName?.(agent) ?? agent
   return agent === 'codex' ? 'Codex' : 'Claude Code'
 }

@@ -25,6 +25,8 @@ import { codexGroup, parseModelId } from '../domain/models.ts'
 import { MAX_FILE_BYTES, isPreviewableImage, type StoredAttachment } from '../domain/attachments.ts'
 import type { MachineModels } from '../app/machine-models.ts'
 import type { Agents } from '../app/agents.ts'
+import type { AgentEntry, AgentRegistry } from '../app/agent-registry.ts'
+import { homedir } from 'node:os'
 import type { ClaudeHealth } from '../app/claude-health.ts'
 import type { SharedConfig } from '../app/shared-config.ts'
 import type { Monitors } from '../app/monitors.ts'
@@ -44,6 +46,8 @@ export interface HttpOptions {
   claude?: AgentSetup | null
   /** Settings › Agents: install, sign in, API keys. */
   agents?: Agents | null
+  /** Agents added by configuration (issue #20). */
+  registry?: AgentRegistry | null
   /** Hub settings the user changes in Settings (claudeAcp: 'on' runs Claude through ACP). */
   settings?: KeyValue | null
   toolbox: { url: string; key: string } | null
@@ -158,15 +162,18 @@ export function createHub(o: HttpOptions): Server {
         return json(res, 200, { version: o.version, fleetMode: await o.fleetMode.get(), busy: c.busyChats() })
       }
       if (m === 'GET' && route === '/models') {
-        const [local, codex, claude] = await Promise.all([
+        const [local, codex, claude, registered, registeredAgents] = await Promise.all([
           o.localModels.groups().catch(() => []),
           o.codex?.status().catch(() => null) ?? null,
           o.claude?.status().catch(() => null) ?? null,
+          o.registry?.groups().catch(() => []) ?? [],
+          o.registry?.pickerAgents().catch(() => ({})) ?? {},
         ])
         // Codex's own models show (not pickable until it's signed in) once it's installed; local models work in it either way.
         return json(res, 200, {
-          groups: [claudeGroup(o.claudeVersions.get(), claude ?? undefined), ...(codex?.installed ? [codexGroup(codex)] : []), ...local],
+          groups: [claudeGroup(o.claudeVersions.get(), claude ?? undefined), ...(codex?.installed ? [codexGroup(codex)] : []), ...registered, ...local],
           agents: {
+            ...registeredAgents,
             claude: claude ? { installed: claude.installed, signedIn: claude.signedIn } : { installed: true, signedIn: true },
             ...(o.codex ? { codex: codex ? { installed: codex.installed, signedIn: codex.signedIn } : { installed: false, signedIn: false } } : {}),
           },
@@ -185,6 +192,8 @@ export function createHub(o: HttpOptions): Server {
         if (parts.length === 3 && parts[2] === 'key' && m === 'PUT') return json(res, 200, await a.saveKey(agent, (await readJson(req, 4096)).key))
         if (parts.length === 3 && parts[2] === 'key' && m === 'DELETE') return json(res, 200, await a.removeKey(agent))
       }
+
+      if (parts[0] === 'registry' && parts[1] === 'agents') return await registryRoute(parts.slice(2).map(pathPart), m ?? '', req, res)
 
       if (parts[0] === 'local-models') return await localModels(parts.slice(1).map(pathPart), m ?? '', req, res)
 
@@ -350,13 +359,46 @@ export function createHub(o: HttpOptions): Server {
     } catch (err) {
       const status = err instanceof HubError ? err.status : 500
       const error = err instanceof HubError ? err.message : 'Internal error'
+      const problems = err instanceof HubError ? (err as HubError & { problems?: unknown }).problems : undefined
       // A linked file opened in the browser gets a page with a way back, not raw JSON.
       if (!res.headersSent && route.startsWith('/files/') && opensAsPage(req)) sendPage(res, status, fileProblemPage(error), "default-src 'none'; style-src 'unsafe-inline'")
-      else if (!res.headersSent) json(res, status, { error })
+      else if (!res.headersSent) json(res, status, problems ? { error, problems } : { error })
       else res.end()
       if (!(err instanceof HubError)) log(`error on ${redact(route)}: ${(err as Error).message}`)
     }
   })
+
+  /** The agent registry (schema.md §6): list, check, add, change, turn on or off, remove, test. */
+  async function registryRoute(p: string[], m: string, req: IncomingMessage, res: ServerResponse) {
+    const r = o.registry
+    if (!r) throw new HubError(503, 'The agent registry is not on this hub')
+    const home = homedir()
+    const shown = (e: AgentEntry): AgentEntry => (e.file ? { ...e, file: displayFolder(home, e.file) } : e)
+    const definition = async () => {
+      const body = await readJson(req, SMALL)
+      return body && typeof body === 'object' && 'definition' in body ? body.definition : undefined
+    }
+    if (p.length === 0 && m === 'GET') {
+      const [agents, adapters] = await Promise.all([r.list(), r.plugins()])
+      return json(res, 200, { agents: agents.map(shown), adapters: adapters.map((a) => ({ ...a, file: displayFolder(home, a.file) })) })
+    }
+    if (p.length === 1 && p[0] === 'validate' && m === 'POST') return json(res, 200, { problems: r.validate(await definition()) })
+    if (p.length === 0 && m === 'POST') return json(res, 201, shown(await r.create(await definition())))
+    const id = p[0]
+    if (!id) throw new HubError(404, 'Not found')
+    if (p.length === 1 && m === 'GET') return json(res, 200, shown(await r.get(id)))
+    if (p.length === 1 && m === 'PUT') return json(res, 200, shown(await r.replace(id, await definition())))
+    if (p.length === 1 && m === 'PATCH') return json(res, 200, shown(await r.setEnabled(id, (await readJson(req, SMALL))?.enabled)))
+    if (p.length === 1 && m === 'DELETE') {
+      await r.remove(id)
+      return json(res, 200, { removed: true })
+    }
+    if (p.length === 2 && p[1] === 'test' && m === 'POST') {
+      const t = await r.test(id, { prompt: (await readJson(req, SMALL).catch(() => ({})))?.prompt })
+      return json(res, 200, { ...t, entry: shown(t.entry) })
+    }
+    throw new HubError(404, 'Not found')
+  }
 
   /** Web Push: the public key, subscribe with toggles, status, unsubscribe, test, and "showing the chat". */
   async function pushRoute(what: string, m: string, req: IncomingMessage, res: ServerResponse) {

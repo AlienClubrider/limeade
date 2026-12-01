@@ -57,9 +57,9 @@ export interface Chat {
    */
   claudeSession: string | null
   /** The agent the chat runs on; none is Claude. */
-  agent?: import('./models.ts').Agent
+  agent?: import('./models.ts').AgentId
   /** Whose session `claudeSession` is; none is Claude. A turn on the other agent starts a new one. */
-  sessionAgent?: import('./models.ts').Agent
+  sessionAgent?: import('./models.ts').AgentId
   /** Plain chats: the machine and folder it runs in (Claude models work in that folder). */
   where?: Where
   /** A worker the Assistant started (built-in workers): its name in fleet records, and its persona. */
@@ -161,7 +161,7 @@ export interface ChatSummary {
   id: string
   title: string
   model: string
-  agent?: import('./models.ts').Agent
+  agent?: import('./models.ts').AgentId
   updatedAt: string
   preview: string
   where?: Where

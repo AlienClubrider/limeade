@@ -3,14 +3,17 @@
 // long-lived token when there is one, so an unattended run doesn't hang on the login's refresh. The handle remembers which engine
 // and model it ran on, so a restarted hub can follow it to the end.
 
-import { parseModelId, turnEngine, type Agent, type TurnEngineKey } from '../domain/models.ts'
+import { parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
+import { engineOf, type RegistryAgents } from './conversations.ts'
 import type { Effort } from '../domain/chat.ts'
 import type { MonitorTurn, MonitorTurns, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 
 interface Deps {
   engines: Partial<Record<TurnEngineKey, TurnEngine>>
+  /** Agents added by configuration. */
+  registry?: RegistryAgents
   /** What the Assistant runs on now. */
-  assistant: () => { agent?: Agent; model: string; effort: Effort }
+  assistant: () => { agent?: AgentId; model: string; effort: Effort }
   /** Extra environment for runs on Claude's own models (its long-lived token, when there is one). */
   claudeEnv?: () => Record<string, string>
 }
@@ -50,8 +53,8 @@ export class AgentMonitorTurns implements MonitorTurns {
     const a = this.d.assistant()
     const parsed = parseModelId(a.model)
     if (!parsed) throw new Error(`Unknown model ${a.model}`)
-    const key = turnEngine(a.agent ?? 'claude', parsed.engine)
-    const engine = key ? this.d.engines[key] : undefined
+    const key = turnEngine(a.agent ?? 'claude', parsed)
+    const engine = key ? await engineOf(this.d.engines, this.d.registry, key) : undefined
     if (!key || !engine) throw new Error(`The Assistant's agent can't run ${a.model} here`)
     return engine.run({
       ...this.request(t, key, parsed.name, a.effort),
@@ -66,7 +69,7 @@ export class AgentMonitorTurns implements MonitorTurns {
     } catch {
       return null
     }
-    const engine = this.d.engines[h.engine]
+    const engine = await engineOf(this.d.engines, this.d.registry, h.engine)
     if (!engine?.reattach) return null
     return engine.reattach(h.handle, this.request(t, h.engine, h.model, h.effort))
   }

@@ -1,0 +1,395 @@
+// The agent registry (issue #20): the built-in agents (Claude Code, Codex) and every agent the user added by
+// configuration, with what each can do, checks with errors that say how to fix them, a connection test, and
+// the engine each one's turns run on. Settings and `limeade agents` (the Assistant's way in) both use this.
+
+import {
+  acpCapabilities, builtInCapabilities, checkDefinition, definedModels, envRef, hasErrors, pluginCapabilities, registryModelId,
+  type AgentDefinition, type Capabilities, type Discovered, type Problem,
+} from '../domain/agent-registry.ts'
+import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
+import { HubError } from './conversations.ts'
+
+export interface AgentEntry {
+  id: string
+  name: string
+  builtIn: boolean
+  enabled: boolean
+  transport: 'builtin' | 'acp' | 'adapter'
+  definition: AgentDefinition | null
+  file: string | null
+  problems: Problem[]
+  usable: boolean
+  capabilities: Capabilities
+  discoveredAt: string | null
+  modes: string[] | null
+  models: { id: string; label: string }[] | null
+}
+
+export interface PluginEntry {
+  name: string
+  file: string
+  ok: boolean
+  error?: string
+  usedBy: string[]
+}
+
+export interface TestResult {
+  ok: boolean
+  steps: { step: 'config' | 'start' | 'initialize' | 'session' | 'prompt'; ok: boolean; detail: string; ms: number }[]
+  entry: AgentEntry
+}
+
+/** Definitions on disk. */
+export interface DefinitionStore {
+  list(): { stem: string; file: string; raw: unknown; parseError?: string; mtimeMs: number }[]
+  has(id: string): boolean
+  write(def: AgentDefinition): void
+  remove(id: string): Promise<void>
+}
+
+export interface DiscoveryStore {
+  get(id: string): Discovered | null
+  set(id: string, d: Discovered): void
+}
+
+export interface PluginHost {
+  names(): string[]
+  load(name: string): Promise<{ name: string; file: string; plugin?: Plugin; error?: string }>
+}
+
+export interface Plugin {
+  name?: string
+  capabilities?: Record<string, boolean>
+  create(def: AgentDefinition, ctx: PluginContext): TurnEngine | Promise<TurnEngine>
+  test?(def: AgentDefinition, ctx: PluginContext): Promise<{ ok: boolean; detail?: string }>
+}
+
+export interface PluginContext {
+  env: Record<string, string>
+  dir: string
+  turnTimeoutMs: number
+  log(line: string): void
+}
+
+export interface RegistryDeps {
+  files: DefinitionStore
+  discovery: DiscoveryStore
+  plugins: PluginHost
+  /** A command's absolute path, or null when it isn't installed. */
+  which(command: string): string | null
+  /** A ${NAME} reference's value: Limeade's keys, limeade.env or the hub's environment. */
+  envValue(name: string): string | undefined
+  /** A fixed cwd from a definition, expanded; null when it's outside home or missing. */
+  folder(path: string): string | null
+  /** Turns for an ACP definition. */
+  acp(o: { def: AgentDefinition; bin: string; env: () => Record<string, string>; fixedCwd?: string; discovered: () => Discovered | null; remember: (d: Discovered) => void }): TurnEngine
+  /** The connection test for an ACP definition. */
+  probe(o: { bin: string; args: readonly string[]; env: Record<string, string>; prompt: boolean; sessionMeta?: unknown }): Promise<{ ok: boolean; steps: TestResult['steps']; discovered: Discovered | null }>
+  /** A private folder for a plugin agent. */
+  pluginDir(id: string): string
+  turnTimeoutMs: number
+  /** The built-in agents as the hub knows them now. */
+  builtIns(): Promise<{ id: string; name: string; installed: boolean }[]>
+  log?(line: string): void
+}
+
+/** Marks a chat as on a plugin agent that keeps no sessions (so the next turn isn't taken for a handover). */
+export const PLUGIN_NO_SESSION = 'limeade-plugin-nosession'
+
+/**
+ * A plugin's engine as the chat sees it: a turn without a session still counts as this agent's, so the next
+ * turn gets the conversation as history (req.history), not as a handover from another agent.
+ */
+function keepsItsTurn(engine: TurnEngine): TurnEngine {
+  const inward = (req: TurnRequest): TurnRequest => (req.sessionId === PLUGIN_NO_SESSION ? { ...req, sessionId: null } : req)
+  const outward = (r: TurnResult): TurnResult => (r.sessionId ? r : { ...r, sessionId: PLUGIN_NO_SESSION })
+  return {
+    run: async (req) => outward(await engine.run(inward(req))),
+    ...(engine.reattach ? { reattach: async (handle: string, req: TurnRequest) => { const r = await engine.reattach!(handle, inward(req)); return r && outward(r) } } : {}),
+  }
+}
+
+interface Loaded {
+  stem: string
+  file: string
+  def: AgentDefinition | null
+  problems: Problem[]
+  mtimeMs: number
+}
+
+export class AgentRegistry {
+  private d: RegistryDeps
+  private engines = new Map<string, { key: string; engine: Promise<TurnEngine> }>()
+  constructor(d: RegistryDeps) {
+    this.d = d
+  }
+
+  /** Checks a definition without writing it. */
+  validate(raw: unknown, file?: string): Problem[] {
+    const problems = checkDefinition(raw, {
+      ...(file !== undefined ? { file } : {}),
+      commandFound: (c) => this.d.which(c) !== null,
+      envHas: (n) => this.d.envValue(n) !== undefined,
+    })
+    const r = raw as Partial<AgentDefinition> | null
+    if (r && r.transport === 'adapter' && typeof r.adapter === 'string' && !this.d.plugins.names().includes(r.adapter)) {
+      problems.push({ path: 'adapter', level: 'warning', message: `there's no plugin '${r.adapter}' yet: put it in agent-adapters/${r.adapter}/index.mjs` })
+    }
+    if (r && typeof r.cwd === 'string' && r.cwd !== 'chat' && (r.cwd.startsWith('/') || r.cwd.startsWith('~/')) && !this.d.folder(r.cwd)) {
+      problems.push({ path: 'cwd', level: 'error', message: `'${r.cwd}' isn't a folder inside your home folder` })
+    }
+    return problems
+  }
+
+  private loaded(): Loaded[] {
+    return this.d.files.list().map((f) => {
+      if (f.parseError) return { stem: f.stem, file: f.file, def: null, problems: [{ path: '', message: f.parseError, level: 'error' as const }], mtimeMs: f.mtimeMs }
+      const problems = this.validate(f.raw, f.stem)
+      return { stem: f.stem, file: f.file, def: hasErrors(problems) ? null : (f.raw as AgentDefinition), problems, mtimeMs: f.mtimeMs, raw: f.raw }
+    })
+  }
+
+  private async entryOf(l: Loaded & { raw?: unknown }): Promise<AgentEntry> {
+    const def = l.def
+    const raw = (def ?? (l as { raw?: unknown }).raw ?? null) as Partial<AgentDefinition> | null
+    const id = typeof raw?.id === 'string' ? raw.id : l.stem
+    const enabled = raw?.enabled !== false
+    const d = def ? this.d.discovery.get(def.id) : null
+    let capabilities: Capabilities
+    let ready = !!def && enabled
+    const problems = [...l.problems]
+    if (def?.transport === 'adapter') {
+      const p = await this.d.plugins.load(def.adapter!)
+      if (p.error) {
+        problems.push({ path: 'adapter', level: 'error', message: `plugin '${def.adapter}': ${p.error}` })
+        ready = false
+      }
+      capabilities = pluginCapabilities(p.plugin?.capabilities, def)
+    } else if (def) {
+      capabilities = acpCapabilities(def, d)
+      if (!this.d.which(def.command!)) ready = false
+    } else capabilities = acpCapabilities({ id, name: id, transport: 'acp' }, null)
+    return {
+      id,
+      name: typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : id,
+      builtIn: false,
+      enabled,
+      transport: raw?.transport === 'adapter' ? 'adapter' : 'acp',
+      definition: (raw as AgentDefinition) ?? null,
+      file: l.file,
+      problems,
+      usable: ready && !hasErrors(problems),
+      capabilities,
+      discoveredAt: d?.at ?? null,
+      modes: d?.modes ?? null,
+      models: d?.models ?? null,
+    }
+  }
+
+  async list(): Promise<AgentEntry[]> {
+    const builtIns = (await this.d.builtIns()).map((b): AgentEntry => ({
+      id: b.id, name: b.name, builtIn: true, enabled: true, transport: 'builtin', definition: null, file: null, problems: [],
+      usable: b.installed, capabilities: builtInCapabilities(), discoveredAt: null, modes: null, models: null,
+    }))
+    return [...builtIns, ...(await Promise.all(this.loaded().map((l) => this.entryOf(l))))]
+  }
+
+  async get(id: string): Promise<AgentEntry> {
+    const e = (await this.list()).find((a) => a.id === id)
+    if (!e) throw new HubError(404, `There's no agent '${id}'`)
+    return e
+  }
+
+  async plugins(): Promise<PluginEntry[]> {
+    const defs = this.loaded()
+    return Promise.all(this.d.plugins.names().map(async (name) => {
+      const p = await this.d.plugins.load(name)
+      return {
+        name, file: p.file, ok: !p.error, ...(p.error ? { error: p.error } : {}),
+        usedBy: defs.filter((l) => (l.def ?? ({} as any)).adapter === name).map((l) => l.stem),
+      }
+    }))
+  }
+
+  private builtInIds = async () => (await this.d.builtIns()).map((b) => b.id)
+
+  private async refuseBuiltIn(id: string, what: string) {
+    if ((await this.builtInIds()).includes(id)) throw new HubError(403, `${id} is built into Limeade: it can't be ${what} here (set it up under Settings › Agents)`)
+  }
+
+  private checked(raw: unknown, id?: string): AgentDefinition {
+    const problems = this.validate(raw, id)
+    if (hasErrors(problems)) throw Object.assign(new HubError(400, `The definition has problems: ${problems.filter((p) => p.level === 'error').map((p) => (p.path ? `${p.path}: ${p.message}` : p.message)).join('; ')}`), { problems })
+    return raw as AgentDefinition
+  }
+
+  async create(raw: unknown): Promise<AgentEntry> {
+    const id = (raw as { id?: unknown } | null)?.id
+    if (typeof id === 'string') await this.refuseBuiltIn(id, 'added again')
+    const def = this.checked(raw)
+    if (this.d.files.has(def.id)) throw new HubError(409, `There's already an agent '${def.id}': change that one, or pick another id`)
+    this.d.files.write(def)
+    return this.get(def.id)
+  }
+
+  async replace(id: string, raw: unknown): Promise<AgentEntry> {
+    await this.refuseBuiltIn(id, 'changed')
+    if (!this.d.files.has(id)) throw new HubError(404, `There's no agent '${id}'`)
+    const def = this.checked(raw, id)
+    this.d.files.write(def)
+    this.engines.delete(id)
+    return this.get(id)
+  }
+
+  async setEnabled(id: string, enabled: unknown): Promise<AgentEntry> {
+    await this.refuseBuiltIn(id, 'turned off')
+    if (typeof enabled !== 'boolean') throw new HubError(400, 'enabled is true or false')
+    const l = this.loaded().find((x) => x.stem === id)
+    if (!l) throw new HubError(404, `There's no agent '${id}'`)
+    if (!l.def) throw new HubError(400, `Fix ${id}'s definition first: ${l.problems.filter((p) => p.level === 'error').map((p) => p.message).join('; ')}`)
+    const { enabled: _, ...rest } = l.def
+    this.d.files.write(enabled ? rest : { ...rest, enabled: false })
+    return this.get(id)
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.refuseBuiltIn(id, 'removed')
+    if (!this.d.files.has(id)) throw new HubError(404, `There's no agent '${id}'`)
+    await this.d.files.remove(id)
+    this.engines.delete(id)
+  }
+
+  /** The env a definition's agent starts with: its own entries, references filled in. Missing ones are left out. */
+  private agentEnv(def: AgentDefinition): { env: Record<string, string>; missing: string[] } {
+    const env: Record<string, string> = {}
+    const missing: string[] = []
+    for (const [k, v] of Object.entries(def.env ?? {})) {
+      const ref = envRef(v)
+      if (!ref) env[k] = v
+      else {
+        const val = this.d.envValue(ref)
+        if (val === undefined) missing.push(ref)
+        else env[k] = val
+      }
+    }
+    return { env, missing }
+  }
+
+  async test(id: string, o: { prompt?: unknown } = {}): Promise<TestResult> {
+    const builtIns = await this.d.builtIns()
+    const b = builtIns.find((x) => x.id === id)
+    if (b) {
+      return {
+        ok: b.installed,
+        steps: [{ step: 'config', ok: b.installed, detail: b.installed ? `${b.name} is built in; its sign-in is checked under Settings › Agents` : `${b.name} isn't installed: set it up under Settings › Agents`, ms: 0 }],
+        entry: await this.get(id),
+      }
+    }
+    const l = this.loaded().find((x) => x.stem === id)
+    if (!l) throw new HubError(404, `There's no agent '${id}'`)
+    const fail = async (detail: string): Promise<TestResult> => ({ ok: false, steps: [{ step: 'config', ok: false, detail, ms: 0 }], entry: await this.get(id) })
+    if (!l.def) return fail(`The definition has problems: ${l.problems.filter((p) => p.level === 'error').map((p) => (p.path ? `${p.path}: ${p.message}` : p.message)).join('; ')}`)
+    const def = l.def
+    const { env, missing } = this.agentEnv(def)
+    if (missing.length) return fail(`${missing.map((m) => `\${${m}}`).join(', ')} isn't set: save it in Limeade's keys (Settings) or limeade.env, then test again`)
+    if (def.transport === 'adapter') {
+      const p = await this.d.plugins.load(def.adapter!)
+      if (!p.plugin) return fail(`plugin '${def.adapter}': ${p.error}`)
+      const started = Date.now()
+      let r: { ok: boolean; detail?: string }
+      try {
+        r = p.plugin.test ? await p.plugin.test(def, this.ctx(def, env)) : { ok: true, detail: 'loaded; the plugin has no test of its own' }
+      } catch (err) {
+        r = { ok: false, detail: (err as Error).message }
+      }
+      return { ok: r.ok, steps: [{ step: 'start', ok: r.ok, detail: r.detail ?? (r.ok ? 'ok' : 'failed'), ms: Date.now() - started }], entry: await this.get(id) }
+    }
+    const bin = this.d.which(def.command!)
+    if (!bin) return fail(`'${def.command}' isn't installed or isn't on Limeade's PATH: install it, or give its full path in command`)
+    const r = await this.d.probe({ bin, args: def.args ?? [], env, prompt: o.prompt === true, ...(def.sessionMeta ? { sessionMeta: def.sessionMeta } : {}) })
+    if (r.discovered) this.d.discovery.set(def.id, r.discovered)
+    return { ok: r.ok, steps: [{ step: 'config', ok: true, detail: 'the definition checks out', ms: 0 }, ...r.steps], entry: await this.get(id) }
+  }
+
+  private ctx(def: AgentDefinition, env: Record<string, string>): PluginContext {
+    return { env: { ...(process.env as Record<string, string>), ...env }, dir: this.d.pluginDir(def.id), turnTimeoutMs: this.d.turnTimeoutMs, log: (line) => this.d.log?.(`agent ${def.id}: ${line}`) }
+  }
+
+  /** A usable registry agent's definition, or null. */
+  private usableDef(id: string): Loaded | null {
+    const l = this.loaded().find((x) => x.stem === id)
+    if (!l?.def || l.def.enabled === false) return null
+    if (l.def.transport === 'acp' && !this.d.which(l.def.command!)) return null
+    return l
+  }
+
+  /** Whether chats can run on it now (enabled, no errors, installed). */
+  async usable(id: string): Promise<boolean> {
+    const l = this.usableDef(id)
+    if (!l) return false
+    if (l.def!.transport === 'adapter') return !(await this.d.plugins.load(l.def!.adapter!)).error
+    return true
+  }
+
+  /** The engine an agent's turns run on; rebuilt when its definition changes. Null when it can't run. */
+  async engine(id: string): Promise<TurnEngine | null> {
+    const l = this.usableDef(id)
+    if (!l) return null
+    const def = l.def!
+    const key = `${l.mtimeMs}:${JSON.stringify(def)}`
+    const had = this.engines.get(id)
+    if (had?.key === key) return had.engine.catch(() => null)
+    const make = async (): Promise<TurnEngine> => {
+      const env = () => this.agentEnv(def).env
+      if (def.transport === 'adapter') {
+        const p = await this.d.plugins.load(def.adapter!)
+        if (!p.plugin) throw new Error(p.error)
+        return keepsItsTurn(await p.plugin.create(def, this.ctx(def, env())))
+      }
+      const fixedCwd = def.cwd && def.cwd !== 'chat' ? this.d.folder(def.cwd) ?? undefined : undefined
+      return this.d.acp({
+        def, bin: this.d.which(def.command!)!, env, ...(fixedCwd ? { fixedCwd } : {}),
+        discovered: () => this.d.discovery.get(def.id),
+        remember: (d) => this.d.discovery.set(def.id, d),
+      })
+    }
+    const engine = make()
+    this.engines.set(id, { key, engine })
+    return engine.catch((err) => {
+      this.d.log?.(`agent ${id}: ${(err as Error).message}`)
+      return null
+    })
+  }
+
+  /** Model groups for the picker: one per enabled agent (offline when it can't run now). */
+  async groups(): Promise<{ title: string; engine: 'agent'; agent: string; online: boolean; models: { id: string; label: string; hint: string; efforts: boolean }[] }[]> {
+    const out = []
+    for (const l of this.loaded()) {
+      if (!l.def || l.def.enabled === false) continue
+      const online = await this.usable(l.def.id)
+      out.push({
+        title: online ? l.def.name : `${l.def.name} · not installed`,
+        engine: 'agent' as const,
+        agent: l.def.id,
+        online,
+        models: definedModels(l.def).map((m) => ({ id: registryModelId(l.def!.id, m.id), label: m.label, hint: m.hint, efforts: !!l.def!.effortConfig })),
+      })
+    }
+    return out
+  }
+
+  /** The picker's agent list entries for registry agents. */
+  async pickerAgents(): Promise<Record<string, { installed: boolean; signedIn: boolean; name: string; custom: true }>> {
+    const out: Record<string, { installed: boolean; signedIn: boolean; name: string; custom: true }> = {}
+    for (const l of this.loaded()) {
+      if (!l.def || l.def.enabled === false) continue
+      out[l.def.id] = { installed: await this.usable(l.def.id), signedIn: true, name: l.def.name, custom: true }
+    }
+    return out
+  }
+
+  /** A registry agent's name, for messages. */
+  nameOf(id: string): string | null {
+    return this.loaded().find((x) => x.stem === id)?.def?.name ?? null
+  }
+}
