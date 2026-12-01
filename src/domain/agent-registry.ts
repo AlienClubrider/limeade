@@ -34,12 +34,20 @@ export interface AgentDefinition {
   /** Values are "${NAME}" references or harmless literals. */
   env?: Record<string, string>
   models?: DefinedModel[]
-  modes?: Partial<Record<Mode, string>>
+  /** Per app mode: the agent's mode id, or its mode plus session config options (approval, access…). */
+  modes?: Partial<Record<Mode, string | ModeSettings>>
   instructions?: 'prompt' | 'session' | 'none'
   sessionMeta?: Record<string, unknown>
   config?: { configId: string; value: string }[]
   effortConfig?: string
   capabilities?: { images?: boolean; steering?: boolean }
+}
+
+/** One app mode's complete settings on the agent: its ACP mode and the config options set with it. */
+export interface ModeSettings {
+  mode?: string
+  /** configId -> value, set every turn in this mode. */
+  config?: Record<string, string>
 }
 
 export interface Problem {
@@ -74,6 +82,16 @@ export interface Discovered {
   modelChoice?: 'config' | 'setModel' | null
   /** The model config option's id, when modelChoice is 'config'. */
   modelConfigId?: string
+  /** The session config options it offers (approval, access…), with the values each takes. */
+  configOptions?: ConfigOption[]
+}
+
+/** A session config option the agent offers (ACP configOptions). `values` null: it doesn't list them. */
+export interface ConfigOption {
+  id: string
+  name: string
+  category?: string
+  values: string[] | null
 }
 
 const ID = /^[a-z][a-z0-9-]{0,31}$/
@@ -208,9 +226,26 @@ export function checkDefinition(raw: unknown, o: { file?: string; commandFound?:
     if (!isObj(raw.modes)) err('modes', 'modes maps the app\'s modes to the agent\'s, like {"ask": "default", "acceptEdits": "autoEdit"}')
     else {
       for (const [k, v] of Object.entries(raw.modes)) {
-        if (!(APP_MODES as readonly string[]).includes(k)) err(`modes.${k}`, `'${k}' isn't one of the app's modes: ${APP_MODES.join(', ')}`)
-        else if (typeof v !== 'string' || !v.trim()) err(`modes.${k}`, 'the agent\'s mode id, as text')
+        const path = `modes.${k}`
+        if (!(APP_MODES as readonly string[]).includes(k)) err(path, `'${k}' isn't one of the app's modes: ${APP_MODES.join(', ')}`)
+        else if (typeof v === 'string') {
+          if (!v.trim()) err(path, 'the agent\'s mode id, as text')
+        } else if (!isObj(v)) err(path, 'the agent\'s mode id as text, or {"mode": "…", "config": {"option": "value"}}')
+        else {
+          for (const key of Object.keys(v)) if (key !== 'mode' && key !== 'config') err(`${path}.${key}`, `unknown field '${key}': a mode has "mode" (the agent's mode id) and "config" (its session options)`)
+          if (v.mode !== undefined && (typeof v.mode !== 'string' || !v.mode.trim())) err(`${path}.mode`, 'the agent\'s mode id, as text')
+          if (v.config !== undefined) {
+            if (!isObj(v.config)) err(`${path}.config`, 'config is an object of option: value, like {"approval": "manual"}')
+            else for (const [c, val] of Object.entries(v.config)) {
+              if (!c) err(`${path}.config`, 'an option id is empty')
+              else if (typeof val !== 'string' || !val) err(`${path}.config.${c}`, 'the option\'s value, as text')
+              else if (looksSecret(val) && SECRET_NAME.test(c)) err(`${path}.config.${c}`, 'don\'t put a key in the file')
+            }
+          }
+          if (v.mode === undefined && v.config === undefined) err(path, 'give "mode", "config" or both, or leave this mode out')
+        }
       }
+      for (const p of modeConfigGaps(raw.modes as AgentDefinition['modes'], raw.config, raw.effortConfig)) err(p.path, p.message)
     }
   }
   if (raw.instructions !== undefined && !['prompt', 'session', 'none'].includes(raw.instructions as string)) {
@@ -265,9 +300,48 @@ export function registryModel(id: string): { agent: string; model: string } | nu
 
 export const registryModelId = (agent: string, model: string) => `agent:${agent}:${model}`
 
+/** A mode entry as settings: a plain string is the mode id alone (the original form). */
+export function modeEntry(def: Pick<AgentDefinition, 'modes'>, mode: Mode): ModeSettings | null {
+  const v = def.modes?.[mode]
+  if (v === undefined || v === null) return null
+  return typeof v === 'string' ? { mode: v } : v
+}
+
 /** Which agent mode a chat's mode runs in; null when the definition doesn't say. */
 export function modeFor(def: Pick<AgentDefinition, 'modes'>, mode: Mode): string | null {
-  return def.modes?.[mode] ?? null
+  return modeEntry(def, mode)?.mode ?? null
+}
+
+/** Every option any mode sets: each mode must set them all, so one mode's value never carries into another. */
+export function modeConfigIds(modes: AgentDefinition['modes']): string[] {
+  const ids = new Set<string>()
+  for (const v of Object.values(modes ?? {})) if (isObj(v) && isObj(v.config)) for (const k of Object.keys(v.config)) ids.add(k)
+  return [...ids]
+}
+
+/**
+ * Where per-mode options leave a gap another mode could leak through: a mode that leaves out an option
+ * another mode sets, or an option also set for every mode (top-level config) or by the effort chip.
+ */
+function modeConfigGaps(modes: AgentDefinition['modes'], config: unknown, effortConfig: unknown): { path: string; message: string }[] {
+  const out: { path: string; message: string }[] = []
+  const ids = modeConfigIds(modes)
+  if (!ids.length) return out
+  for (const [k, v] of Object.entries(modes ?? {})) {
+    if (!(APP_MODES as readonly string[]).includes(k)) continue
+    const has = isObj(v) && isObj(v.config) ? Object.keys(v.config) : []
+    const missing = ids.filter((id) => !has.includes(id))
+    if (missing.length) {
+      const by = ids.filter((id) => missing.includes(id)).map((id) => `'${id}'`).join(', ')
+      out.push({ path: `modes.${k}`, message: `${MODE_WORDS[k as Mode]} doesn't set ${by}, which another mode sets: give it its own value (${typeof v === 'string' ? `{"mode": "${v}", "config": {…}}` : '"config": {…}'}) so a broader one can't carry over from another mode` })
+    }
+  }
+  const global = Array.isArray(config) ? config.filter(isObj).map((c) => c.configId) : []
+  for (const id of ids) {
+    if (global.includes(id)) out.push({ path: 'config', message: `'${id}' is set per mode and in config: keep it in the modes only` })
+    if (effortConfig === id) out.push({ path: 'effortConfig', message: `'${id}' is set per mode and by the effort chip: pick one` })
+  }
+  return out
 }
 
 const MODE_WORDS: Record<Mode, string> = { ask: 'Ask', acceptEdits: 'Accept edits', auto: 'Auto', plan: 'Plan' }
@@ -283,6 +357,34 @@ export function pickMode(def: Pick<AgentDefinition, 'modes' | 'name'>, mode: Mod
   const theirs = agentModes.join(', ')
   if (mapped) return { error: `${def.name} has no mode '${mapped}' (set for ${MODE_WORDS[mode]}): its modes are ${theirs}. Fix modes.${mode} in its definition` }
   return { error: `${def.name} has no mode set for ${MODE_WORDS[mode]}: add modes.${mode} to its definition (its modes: ${theirs}), or pick another mode` }
+}
+
+/**
+ * The session options a chat's mode sets (all of them: every option any mode sets), or why it can't run in
+ * that mode. Checked again against what the agent offers when the session opens (configProblem).
+ */
+export function modeConfig(def: Pick<AgentDefinition, 'modes' | 'name'>, mode: Mode): { config: { configId: string; value: string }[] } | { error: string } {
+  const ids = modeConfigIds(def.modes)
+  const set = modeEntry(def, mode)?.config ?? {}
+  const missing = ids.filter((id) => !(id in set))
+  if (missing.length) {
+    return { error: `${def.name} has no ${missing.map((m) => `'${m}'`).join(', ')} set for ${MODE_WORDS[mode]}, which another mode sets: add it to modes.${mode}.config in its definition, or pick another mode` }
+  }
+  return { config: Object.entries(set).map(([configId, value]) => ({ configId, value })) }
+}
+
+/**
+ * Why the agent can't take a mode's options (an option it doesn't offer, a value it doesn't list), in words
+ * that say how to fix it; null when it can. Options it doesn't list values for are left to the agent to refuse.
+ */
+export function configProblem(name: string, mode: string, wanted: readonly { configId: string; value: string }[], offered: readonly ConfigOption[]): string | null {
+  const words = MODE_WORDS[mode as Mode] ?? mode
+  for (const w of wanted) {
+    const o = offered.find((x) => x.id === w.configId)
+    if (!o) return `${name} has no setting '${w.configId}' (set for ${words}): its settings are ${offered.map((x) => x.id).join(', ') || 'none'}. Fix modes.${mode}.config in its definition`
+    if (o.values && !o.values.includes(w.value)) return `${name}'s '${w.configId}' can't be '${w.value}' (set for ${words}): it takes ${o.values.join(', ')}. Fix modes.${mode}.config in its definition`
+  }
+  return null
 }
 
 /** What an ACP agent can do: found from the agent, turned off (or steering on) by its definition. */

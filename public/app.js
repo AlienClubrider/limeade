@@ -2724,6 +2724,7 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
       const found = [
         e.modes?.length ? row(h('span', { class: 'grow' }, h('div', { class: 'small' }, 'Its own modes'), h('div', { class: 'mono reg-list' }, e.modes.join(', ')))) : null,
         e.models?.length ? row(h('span', { class: 'grow' }, h('div', { class: 'small' }, 'Models it reports'), h('div', { class: 'mono reg-list' }, e.models.map((m) => m.id).join(', ')))) : null,
+        e.configOptions?.length ? row(h('span', { class: 'grow' }, h('div', { class: 'small' }, 'Its settings (set per mode in Edit › Modes)'), AR.optionLines(e.configOptions).map((l) => h('div', { class: 'mono reg-list' }, l)))) : null,
       ].filter(Boolean)
       return [
         h('div', { class: 'section' }, 'What it can do'),
@@ -2847,8 +2848,15 @@ function openAgentEditor(entry, adapters = []) {
         h('button', { type: 'button', class: form.transport === v ? 'on' : '', onclick: () => { form.transport = v; paintForm(); check() } }, label)))
       const plugins = h('datalist', { id: 'reg-plugins' }, adapters.map((p) => h('option', { value: p.name })))
       const modeInputs = AR.APP_MODES.map(([k, label]) => h('div', { class: 'reg-mode' }, h('span', { class: 'small' }, label),
-        h('input', { type: 'text', value: form.modes[k], placeholder: '—', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': `Agent mode for ${label}`,
-          oninput: (ev) => { form.modes[k] = ev.target.value; check() } })))
+        h('input', { type: 'text', value: form.modes[k], placeholder: 'Mode id', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': `Agent mode for ${label}`,
+          list: 'reg-agent-modes', oninput: (ev) => { form.modes[k] = ev.target.value; check() } }),
+        h('input', { type: 'text', value: form.modeConfig[k], placeholder: 'Settings: option=value …', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': `Agent settings for ${label}`,
+          oninput: (ev) => { form.modeConfig[k] = ev.target.value; check() } })))
+      const agentModes = h('datalist', { id: 'reg-agent-modes' }, (entry?.modes || []).map((m) => h('option', { value: m })))
+      const offered = AR.optionLines(entry?.configOptions)
+      const modesHint = ['The agent\'s own mode id for each of the app\'s modes, and any of its settings (like approval or access) that go with it, as option=value. A mode left empty can\'t run on an agent that has modes, and a setting one mode sets must be set in every mode, so nothing gets more access than you picked.',
+        entry?.modes?.length ? ` Its modes: ${entry.modes.join(', ')}.` : '',
+        offered.length ? ` Its settings: ${offered.join('; ')}.` : entry && !entry.discoveredAt ? ' Test the connection to see its modes and settings.' : ''].join('')
       put(body,
         segMode(),
         h('div', { class: 'section' }, 'Agent'),
@@ -2873,7 +2881,7 @@ function openAgentEditor(entry, adapters = []) {
         h('div', { class: 'section' }, 'Models and modes'),
         h('div', { class: 'card' },
           field('models', 'Models', area('models', 'gemini-2.5-pro | Gemini 2.5 Pro'), 'One a line: its id, then | and a label if you like. Empty: the agent\'s own default.'),
-          field('modes', 'Modes', h('div', { class: 'reg-modes' }, modeInputs), 'The agent\'s own mode id for each of the app\'s modes. A chat in a mode left empty can\'t run on an agent that has modes, so nothing gets more access than you picked.', 'div')),
+          field('modes', 'Modes', h('div', { class: 'reg-modes' }, modeInputs, agentModes), modesHint, 'div')),
         general,
         h('div', { class: 'hint' }, 'Other settings (instructions, config, sessionMeta, capabilities, plugin options) are in JSON. They stay as they are when you use the form.'),
       )

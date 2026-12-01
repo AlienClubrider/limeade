@@ -7,6 +7,10 @@
 //   FAKE_AGENT_MODELS    model ids it can switch to by session/set_model ("" for none)
 //   FAKE_AGENT_OPTIONS   permission option kinds it offers (default allow_once,allow_always,reject_once)
 //   FAKE_AGENT_IMAGES    1: says it takes images
+//   FAKE_AGENT_CONFIG    session config options, "id=v1|v2;id2=…" (the first value is where a session starts;
+//                        values are kept in the session, so one turn's settings stay unless set again)
+//   FAKE_AGENT_BARE_SET  1: set_config_option answers {} (no configOptions)
+//   FAKE_AGENT_CASCADE   "id=value>other=value": setting the first also sets the second
 // A prompt with "permit" asks permission first and says which option came back; "slow" streams for a while
 // (and stops on session/cancel); "env" says $FAKE_AGENT_SECRET. Every request goes to $FAKE_AGENT_DIR/log.jsonl.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -22,6 +26,11 @@ const sessionsMode = process.env.FAKE_AGENT_SESSIONS || 'load'
 const modes = (process.env.FAKE_AGENT_MODES ?? 'careful,edits,yolo').split(',').filter(Boolean)
 const models = (process.env.FAKE_AGENT_MODELS ?? '').split(',').filter(Boolean)
 const kinds = (process.env.FAKE_AGENT_OPTIONS ?? 'allow_once,allow_always,reject_once').split(',').filter(Boolean)
+const configs = (process.env.FAKE_AGENT_CONFIG ?? '').split(';').filter(Boolean).map((c) => {
+  const [id, vals] = c.split('=')
+  return { id, values: vals.split('|') }
+})
+const cascade = (process.env.FAKE_AGENT_CASCADE ?? '').split('>')
 const file = (id) => join(dir, `session-${id}.json`)
 const load = (id) => (existsSync(file(id)) ? JSON.parse(readFileSync(file(id), 'utf8')) : null)
 const save = (s) => writeFileSync(file(s.id), JSON.stringify(s))
@@ -34,8 +43,14 @@ let nextAsk = 100
 const update = (u) => out({ method: 'session/update', params: { sessionId: session.id, update: u } })
 const say = (text) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
 
+const configOptions = () => configs.map((c) => ({
+  id: c.id, name: c.id.toUpperCase(), type: 'select', currentValue: session.config?.[c.id] ?? c.values[0],
+  options: c.values.map((v) => ({ value: v, name: v })),
+}))
+
 function opened() {
   return {
+    ...(configs.length ? { configOptions: configOptions() } : {}),
     ...(modes.length ? { modes: { currentModeId: session.mode ?? modes.at(-1), availableModes: modes.map((id) => ({ id, name: id })) } } : {}),
     ...(models.length ? { models: { currentModelId: models[0], availableModels: models.map((m) => ({ modelId: m, name: m.toUpperCase() })) } } : {}),
   }
@@ -64,7 +79,8 @@ async function prompt(msg) {
     }
   }
   if (text.includes('env')) extra += ` secret=${process.env.FAKE_AGENT_SECRET ?? 'unset'}`
-  say(`${session.mode ?? 'nomode'}${session.model ? `/${session.model}` : ''}: ${text.split('\n').at(-1)} (#${session.turns})${extra}`)
+  const cfg = configs.length ? `{${configOptions().map((c) => `${c.id}=${c.currentValue}`).join(',')}}` : ''
+  say(`${session.mode ?? 'nomode'}${session.model ? `/${session.model}` : ''}${cfg}: ${text.split('\n').at(-1)} (#${session.turns})${extra}`)
   out({ id: msg.id, result: { stopReason: 'end_turn' } })
 }
 
@@ -106,6 +122,17 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       session.model = msg.params.modelId
       save(session)
       return out({ id: msg.id, result: {} })
+    case 'session/set_config_option': {
+      const c = configs.find((x) => x.id === msg.params.configId)
+      if (!c || !c.values.includes(msg.params.value)) return out({ id: msg.id, error: { code: -32602, message: 'no such option or value' } })
+      session.config = { ...session.config, [c.id]: msg.params.value }
+      if (cascade[1] && `${c.id}=${msg.params.value}` === cascade[0]) {
+        const [k, v] = cascade[1].split('=')
+        session.config[k] = v
+      }
+      save(session)
+      return out({ id: msg.id, result: process.env.FAKE_AGENT_BARE_SET === '1' ? {} : { configOptions: configOptions() } })
+    }
     case 'session/cancel':
       cancelled = true
       return

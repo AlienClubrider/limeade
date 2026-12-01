@@ -49,6 +49,34 @@ test('agents settings: the form round-trips a definition and keeps what it does 
   assert.deepEqual(checkDefinition(back), [])
 })
 
+test('agents settings: per-mode settings round-trip through the mode editor; a mode without settings stays a plain id', () => {
+  const def = {
+    id: 'gemini', name: 'Gemini CLI', transport: 'acp', command: 'gemini',
+    modes: {
+      ask: { mode: 'default', config: { approval: 'manual', sandbox: 'read-only' } },
+      auto: { mode: 'yolo', config: { approval: 'never', sandbox: 'full access' } },
+    },
+  }
+  const form = ar.formFrom(def)
+  assert.deepEqual(form.modes, { ask: 'default', acceptEdits: '', auto: 'yolo', plan: '' })
+  assert.deepEqual(form.modeConfig, { ask: 'approval=manual sandbox=read-only', acceptEdits: '', auto: 'approval=never "sandbox=full access"', plan: '' })
+  assert.deepEqual(ar.applyForm(def, form), def)
+  form.modes.plan = 'default'
+  form.modeConfig.plan = 'approval=manual sandbox=read-only'
+  form.modeConfig.auto = ''
+  const back = ar.applyForm(def, form)
+  assert.deepEqual(back.modes.plan, { mode: 'default', config: { approval: 'manual', sandbox: 'read-only' } })
+  assert.equal(back.modes.auto, 'yolo')
+  // Auto's settings taken out while Ask and Plan set them: Auto would run on whatever the session had.
+  assert.match(checkDefinition(back).map((p) => p.message).join('\n'), /Auto doesn't set 'approval', 'sandbox'/)
+  form.modeConfig.auto = 'approval=never sandbox=full'
+  assert.deepEqual(checkDefinition(ar.applyForm(def, form)), [])
+  form.modeConfig.plan = 'approval=manual'
+  assert.match(checkDefinition(ar.applyForm(def, form)).map((p) => p.message).join('\n'), /Plan doesn't set 'sandbox'/)
+  assert.deepEqual(ar.textToConfig('a=1 junk b='), { config: { a: '1', b: '' }, bad: ['junk'] })
+  assert.deepEqual(ar.optionLines([{ id: 'approval', values: ['manual', 'never'] }, { id: 'x', values: null }]), ['approval: manual, never', 'x: any value'])
+})
+
 test('agents settings: a new agent from the form is a valid definition; empty fields are left out', () => {
   const form = ar.formFrom(null)
   Object.assign(form, { name: 'OpenCode', id: 'opencode', command: 'opencode', args: 'acp' })

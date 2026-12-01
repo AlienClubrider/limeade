@@ -149,7 +149,7 @@ agent's docs). Optional fields:
 | `cwd` | `"chat"` (default): the chat's folder. Or a fixed folder under your home (`"~/code"`) |
 | `env` | Extra environment: `"${NAME}"` references (see Keys) or harmless literals like `"1"` |
 | `models` | `[{ "id": "<its model id>", "label": "Short name", "hint": "…" }]`; none = its own default |
-| `modes` | Limeade's modes (`ask`, `acceptEdits`, `auto`, `plan`) to the agent's own mode ids |
+| `modes` | Limeade's modes (`ask`, `acceptEdits`, `auto`, `plan`) to the agent's own mode id, or to `{ "mode": "<its mode id>", "config": { "<option>": "<value>" } }` with its settings for that mode (below) |
 | `instructions` | How the Assistant's instructions reach it: `"prompt"` (default), `"session"` or `"none"` |
 | `sessionMeta`, `config`, `effortConfig` | Agent-specific session controls, config options and the effort chip |
 | `capabilities` | `{ "images": false }` turns photos off; `{ "steering": true }` sends mid-turn messages at once |
@@ -171,7 +171,33 @@ A Gemini CLI that needs a key and has its own modes:
 }
 ```
 
-### Keys
+### Settings per mode
+
+Some agents keep the kind of work (their mode) and what they may do without asking (approval, file or
+network access) as separate session settings. Give each Limeade mode all of its settings, and Limeade sets
+the whole lot at the start of every turn, on a new session, a resumed one or after you change the mode,
+before the agent does anything. The connection test lists the settings the agent offers and the values each
+takes (`limeade agents show <id>`, or the agent's page in Settings); the mode editor in Settings has a
+settings line for each mode.
+
+```json
+"modes": {
+  "ask":         { "mode": "default", "config": { "approval": "manual",  "sandbox": "read-only" } },
+  "acceptEdits": { "mode": "default", "config": { "approval": "on-request", "sandbox": "workspace" } },
+  "auto":        { "mode": "default", "config": { "approval": "never",   "sandbox": "workspace" } },
+  "plan":        { "mode": "plan",    "config": { "approval": "manual",  "sandbox": "read-only" } }
+}
+```
+
+The option names and values are the agent's own (these are examples). The rules keep a mode from running
+with more access than you set for it:
+
+- A setting one mode sets must be set in every mode, so a broader value (Auto's, say) can't stay in the
+  session when you go back to Ask or Plan. The definition check says which mode is missing what.
+- A setting or value the agent doesn't offer, one it refuses, or one that another setting changed back
+  stops the turn with a message that says what to fix. Limeade never picks a different value for you.
+- A plain string (`"ask": "default"`) still works and means the mode alone.
+
 
 A definition never holds a key. It names one, `"${GEMINI_API_KEY}"`, and Limeade fills it in when it starts
 the agent, from its key store, `~/.config/limeade/limeade.env` (`GEMINI_API_KEY=…`, then `limeade restart`)
@@ -208,7 +234,7 @@ and a definition that names it, with any settings it takes in `options` (never k
 
 A full, working example ships with Limeade: `~/.local/share/limeade/app/defaults/agent-adapters/echo-cli/`
 (copy the folder into `~/.config/limeade/agent-adapters/`). A plugin must not grant more than the chat's mode
-(`req.mode`) allows; it streams text with `{ type: 'text' }`, shows tool calls with
+(`req.mode`) allows, and applies that mode's settings from its definition (`def.modes[req.mode]`) itself; it streams text with `{ type: 'text' }`, shows tool calls with
 `{ type: 'step', step: { tool, text } }`, asks for approval with
 `{ type: 'approval', request, answer(decision) }`, and stops when `req.signal` aborts.
 

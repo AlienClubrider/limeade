@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
-import { modeFor, pickMode, withHistory, type AgentDefinition, type Discovered } from '../domain/agent-registry.ts'
+import { modeConfig, modeFor, pickMode, withHistory, type AgentDefinition, type Discovered } from '../domain/agent-registry.ts'
 import type { Mode } from '../domain/chat.ts'
 import type { TurnRequest, TurnResult } from '../ports.ts'
 import { discoveredFrom } from './acp-discovery.ts'
@@ -73,6 +73,9 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
     turn: async (req) => {
       const instructions = (req as TurnRequest & { instructions?: string }).instructions
       const d = o.discovered()
+      // Every option any mode sets, at this mode's values: nothing from an earlier mode stays in the session.
+      const settings = modeConfig(def, req.mode)
+      if ('error' in settings) throw new Error(settings.error)
       return {
         env: o.agentEnv(),
         spec: {
@@ -86,6 +89,8 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
           ...(def.config?.length ? { config: def.config } : {}),
           generic: {
             appMode: req.mode,
+            name: def.name,
+            ...(settings.config.length ? { modeConfig: settings.config } : {}),
             ...(req.model && req.model !== 'default' ? { model: req.model } : {}),
             ...(def.effortConfig ? { effort: { configId: def.effortConfig, value: req.effort } } : {}),
           },
@@ -230,7 +235,8 @@ export async function probeAcp(o: {
       throw null
     }
     discovered = { ...discoveredFrom(init, opened), at: new Date().toISOString() }
-    step('session', true, `opened a session${discovered.modes?.length ? `; its modes: ${discovered.modes.join(', ')}` : '; no modes'}`)
+    const settings = discovered.configOptions?.length ? `; its settings: ${discovered.configOptions.map((c) => c.id).join(', ')}` : ''
+    step('session', true, `opened a session${discovered.modes?.length ? `; its modes: ${discovered.modes.join(', ')}` : '; no modes'}${settings}`)
     if (o.prompt) {
       try {
         const r = await request('session/prompt', { sessionId: opened.sessionId, prompt: [{ type: 'text', text: 'Reply with the word ok.' }] }, Math.max(limit, 60_000))

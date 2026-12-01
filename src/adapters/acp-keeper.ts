@@ -24,7 +24,8 @@ import { appendFileSync, existsSync, openSync, readFileSync, rmSync, unlinkSync,
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { KEEPER_FILES } from './turn-files.ts'
-import { discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
+import { configOptionsOf, currentValues, discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
+import { configProblem } from '../domain/agent-registry.ts'
 
 /** The turn the hub hands the keeper in first.json. */
 export interface AcpTurnSpec {
@@ -43,7 +44,17 @@ export interface AcpTurnSpec {
    * session (resume, else load), whether to set a mode (modeId is then the mapped mode, or '' for none) and
    * how to pick the model. Out of it come {keeper:true, discovered} and, for a load, {keeper:true, loading:true}.
    */
-  generic?: { model?: string; effort?: { configId: string; value: string }; appMode?: string }
+  generic?: {
+    model?: string; effort?: { configId: string; value: string }; appMode?: string
+    /** The agent's name, for failures. */
+    name?: string
+    /**
+     * The app mode's own session options (approval, access…), set after everything else on every turn, new or
+     * resumed, and read back before the prompt: an option the agent doesn't offer, a value it doesn't take or
+     * one that didn't stick stops the turn.
+     */
+    modeConfig?: { configId: string; value: string }[]
+  }
 }
 
 const [dir, maxMsArg, bin, ...args] = process.argv.slice(2)
@@ -88,6 +99,9 @@ const request = (method: string, params: unknown): Promise<any> =>
     send({ jsonrpc: '2.0', id, method, params })
   })
 
+// The session's config options as the agent last reported them (session/new, set_config_option, updates).
+let current = new Map<string, string>()
+
 createInterface({ input: child.stdout }).on('line', (line) => {
   writeSync(out, line + '\n')
   let msg: any
@@ -96,6 +110,8 @@ createInterface({ input: child.stdout }).on('line', (line) => {
   } catch {
     return
   }
+  const u = msg?.method === 'session/update' ? msg.params?.update : null
+  if (u?.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions)) current = currentValues(u.configOptions)
   const w = typeof msg?.id === 'string' && !msg.method ? waiting.get(msg.id) : undefined
   if (!w) return
   waiting.delete(msg.id)
@@ -138,6 +154,8 @@ async function runTurn(spec: AcpTurnSpec) {
       opened = await request('session/load', { ...spec.session, sessionId: spec.sessionId })
     } else throw { code: -32002, message: "this agent can't reopen sessions" }
     sessionId = spec.sessionId ?? String(opened?.sessionId ?? '')
+    // Where its options stand now; set_mode and the rest may move them (their results and updates say so).
+    if (Array.isArray(opened?.configOptions)) current = currentValues(opened.configOptions)
     note({ sessionId })
     if (g) note({ discovered: discoveredFrom(init, opened) })
     // Never run in a mode the hub didn't ask for (the session may remember another): stop if it can't be set.
@@ -160,6 +178,32 @@ async function runTurn(spec: AcpTurnSpec) {
       if (g.effort) await request('session/set_config_option', { sessionId, configId: g.effort.configId, value: g.effort.value })
     }
     for (const c of spec.config ?? []) await request('session/set_config_option', { sessionId, configId: c.configId, value: c.value })
+    if (g?.modeConfig?.length) {
+      stage = 'config'
+      const name = g.name ?? 'The agent'
+      const mode = g.appMode ?? 'ask'
+      // A new session lists every option the agent has; a reopened one may not (then the agent itself refuses).
+      const offered = configOptionsOf(opened?.configOptions) ?? (spec.sessionId ? null : [])
+      const why = offered && configProblem(name, mode, g.modeConfig, offered)
+      if (why) throw { message: why }
+      for (const c of g.modeConfig) {
+        let r: any
+        try {
+          r = await request('session/set_config_option', { sessionId, configId: c.configId, value: c.value })
+        } catch (e) {
+          throw { message: `${name} wouldn't set '${c.configId}' to '${c.value}' (modes.${mode}.config): ${(e as { message?: string }).message ?? e}. Fix its definition, or pick another mode` }
+        }
+        if (Array.isArray(r?.configOptions)) current = currentValues(r.configOptions)
+        else current.set(c.configId, c.value)
+      }
+      // One option can change another: every one this mode sets must still hold before any work starts.
+      for (const c of g.modeConfig) {
+        const now = current.get(c.configId)
+        if (now !== undefined && now !== c.value) {
+          throw { message: `${name}'s '${c.configId}' is '${now}' after setting this mode, not '${c.value}' (modes.${mode}.config): another setting changed it. Stopped so the turn doesn't run with other access than you picked` }
+        }
+      }
+    }
     if (cancelled) return finishTurn({ stopReason: 'cancelled' })
     stage = 'prompt'
     const r = await request('session/prompt', { sessionId, prompt: spec.prompt })

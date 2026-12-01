@@ -95,6 +95,8 @@ export function entryText(e: AgentEntry): string {
   lines.push(`What it can do${when}:`, ...capabilityLines(e))
   if (e.modes?.length && !e.capabilities?.modes?.note?.includes('Its modes')) lines.push(`Its modes: ${e.modes.join(', ')}`)
   if (e.models?.length) lines.push(`Its models: ${e.models.map((m) => m.id).join(', ')}`)
+  // Options a mode can set (modes.<mode>.config), with the values each takes.
+  if (e.configOptions?.length) lines.push('Its settings (set them per mode in modes.<mode>.config):', ...e.configOptions.map((o) => `  ${o.id}: ${o.values?.length ? o.values.join(', ') : 'any value'}`))
   return lines.join('\n')
 }
 

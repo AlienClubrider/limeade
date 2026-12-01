@@ -70,11 +70,29 @@
   }
   const modelsToText = (models) => (models || []).map((m) => (m.label && m.label !== m.id ? `${m.id} | ${m.label}` : m.id)).join('\n')
 
+  /** A mode's settings as one line: `approval=manual sandbox="read only"`. Items without "=" come back in `bad`. */
+  function textToConfig(text) {
+    const config = {}
+    const bad = []
+    for (const item of splitArgs(text)) {
+      const at = item.indexOf('=')
+      if (at < 1) { bad.push(item); continue }
+      config[item.slice(0, at)] = item.slice(at + 1)
+    }
+    return { config, bad }
+  }
+  const configToText = (config) => joinArgs(Object.entries(config || {}).map(([k, v]) => `${k}=${v}`))
+
   /** The form's fields, as text, from a definition (or a blank one for a new agent). */
   function formFrom(def) {
     const d = def || {}
     const modes = {}
-    for (const [k] of APP_MODES) modes[k] = (d.modes && typeof d.modes[k] === 'string') ? d.modes[k] : ''
+    const modeConfig = {}
+    for (const [k] of APP_MODES) {
+      const v = d.modes && d.modes[k]
+      modes[k] = typeof v === 'string' ? v : (v && typeof v.mode === 'string' ? v.mode : '')
+      modeConfig[k] = v && typeof v === 'object' && v.config && typeof v.config === 'object' ? configToText(v.config) : ''
+    }
     return {
       name: typeof d.name === 'string' ? d.name : '',
       id: typeof d.id === 'string' ? d.id : '',
@@ -86,6 +104,7 @@
       env: d.env && typeof d.env === 'object' ? envToText(d.env) : '',
       models: Array.isArray(d.models) ? modelsToText(d.models) : '',
       modes,
+      modeConfig,
     }
   }
 
@@ -123,8 +142,14 @@
       return keep
     })
     set('models', models.length ? models : undefined)
+    // A mode with settings is {mode, config}; with only a mode id it stays the plain string it always was.
     const modes = {}
-    for (const [k] of APP_MODES) if (form.modes[k] && form.modes[k].trim()) modes[k] = form.modes[k].trim()
+    for (const [k] of APP_MODES) {
+      const id = (form.modes[k] || '').trim()
+      const { config } = textToConfig((form.modeConfig && form.modeConfig[k]) || '')
+      if (Object.keys(config).length) modes[k] = id ? { mode: id, config } : { config }
+      else if (id) modes[k] = id
+    }
     set('modes', Object.keys(modes).length ? modes : undefined)
     // Keep a stable, readable key order: the form's fields first, the rest after.
     const ordered = {}
@@ -180,12 +205,15 @@
     })
   }
 
+  /** The settings an agent offers, one a line: "approval: manual, never". */
+  const optionLines = (options) => (options || []).map((o) => `${o.id}: ${o.values && o.values.length ? o.values.join(', ') : 'any value'}`)
+
   const stepLabel = (s) => STEPS[s] || s
   const ms = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.max(0, Math.round(n))} ms`)
 
   const api = {
     CAPS, APP_MODES, idFromName, splitArgs, joinArgs, textToEnv, envToText, textToModels, modelsToText,
-    formFrom, applyForm, fieldOf, problemLine, sentence, errorsIn, entryDot, entryLine, capWord, capRows, stepLabel, ms,
+    textToConfig, configToText, optionLines, formFrom, applyForm, fieldOf, problemLine, sentence, errorsIn, entryDot, entryLine, capWord, capRows, stepLabel, ms,
   }
   if (typeof window !== 'undefined') window.agentRegistryView = api
   if (typeof module !== 'undefined') module.exports = api

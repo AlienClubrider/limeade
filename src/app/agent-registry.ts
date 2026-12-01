@@ -3,8 +3,8 @@
 // the engine each one's turns run on. Settings and `limeade agents` (the Assistant's way in) both use this.
 
 import {
-  acpCapabilities, builtInCapabilities, checkDefinition, definedModels, envRef, hasErrors, pluginCapabilities, registryModelId,
-  type AgentDefinition, type Capabilities, type Discovered, type Problem,
+  APP_MODES, acpCapabilities, builtInCapabilities, checkDefinition, configProblem, definedModels, modeConfig, modeFor, envRef, hasErrors, pluginCapabilities, registryModelId,
+  type AgentDefinition, type Capabilities, type ConfigOption, type Discovered, type Problem,
 } from '../domain/agent-registry.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { HubError } from './conversations.ts'
@@ -23,6 +23,8 @@ export interface AgentEntry {
   discoveredAt: string | null
   modes: string[] | null
   models: { id: string; label: string }[] | null
+  /** The session settings it offers (approval, access…) and their values, when discovered. */
+  configOptions: ConfigOption[] | null
 }
 
 export interface PluginEntry {
@@ -167,6 +169,7 @@ export class AgentRegistry {
       capabilities = pluginCapabilities(p.plugin?.capabilities, def)
     } else if (def) {
       capabilities = acpCapabilities(def, d)
+      if (d && !hasErrors(l.problems)) problems.push(...againstAgent(def, d))
       if (!this.d.which(def.command!)) ready = false
     } else capabilities = acpCapabilities({ id, name: id, transport: 'acp' }, null)
     return {
@@ -183,13 +186,14 @@ export class AgentRegistry {
       discoveredAt: d?.at ?? null,
       modes: d?.modes ?? null,
       models: d?.models ?? null,
+      configOptions: d?.configOptions ?? null,
     }
   }
 
   async list(): Promise<AgentEntry[]> {
     const builtIns = (await this.d.builtIns()).map((b): AgentEntry => ({
       id: b.id, name: b.name, builtIn: true, enabled: true, transport: 'builtin', definition: null, file: null, problems: [],
-      usable: b.installed, capabilities: builtInCapabilities(), discoveredAt: null, modes: null, models: null,
+      usable: b.installed, capabilities: builtInCapabilities(), discoveredAt: null, modes: null, models: null, configOptions: null,
     }))
     return [...builtIns, ...(await Promise.all(this.loaded().map((l) => this.entryOf(l))))]
   }
@@ -392,4 +396,20 @@ export class AgentRegistry {
   nameOf(id: string): string | null {
     return this.loaded().find((x) => x.stem === id)?.def?.name ?? null
   }
+}
+
+/** Mode settings the agent said it doesn't have, as warnings (a turn in that mode fails until fixed). */
+function againstAgent(def: AgentDefinition, d: Discovered): Problem[] {
+  const out: Problem[] = []
+  for (const mode of APP_MODES) {
+    if (def.modes?.[mode] === undefined) continue
+    const id = modeFor(def, mode)
+    if (id && d.modes?.length && !d.modes.includes(id)) {
+      out.push({ path: `modes.${mode}`, level: 'warning', message: `the agent has no mode '${id}': its modes are ${d.modes.join(', ')}` })
+    }
+    const c = modeConfig(def, mode)
+    const why = 'config' in c && c.config.length && d.configOptions ? configProblem(def.name, mode, c.config, d.configOptions) : null
+    if (why) out.push({ path: `modes.${mode}`, level: 'warning', message: why })
+  }
+  return out
 }

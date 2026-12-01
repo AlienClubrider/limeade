@@ -567,7 +567,11 @@ a.cardrow { color: inherit; text-decoration: none }
 .reg-field textarea { resize: vertical; min-height: 70px; font: 16px/1.45 'IBM Plex Mono', ui-monospace, monospace }
 .reg-field input:focus, .reg-field textarea:focus, .reg-json:focus { border-color: var(--accent) }
 .reg-json { display: block; border: 0; border-radius: 0; min-height: 55vh; resize: vertical; font: 13.5px/1.5 'IBM Plex Mono', ui-monospace, monospace }
-.reg-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px }
+.reg-modes { display: grid; grid-template-columns: 1fr; gap: 10px }
 .reg-mode { display: flex; flex-direction: column; gap: 4px }
+@media (min-width: 700px) {
+  .reg-mode { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 8px }
+  .reg-mode > .small { grid-column: 1 / -1 }
+}
 .reg-seg button { height: 42px; padding: 0 }
 .reg-general > * { margin-top: 12px }

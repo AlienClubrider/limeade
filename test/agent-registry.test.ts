@@ -4,13 +4,14 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { acpCapabilities, checkDefinition, pickMode, registryModel, withHistory, type AgentDefinition } from '../src/domain/agent-registry.ts'
+import { acpCapabilities, checkDefinition, configProblem, modeConfig, pickMode, registryModel, withHistory, type AgentDefinition } from '../src/domain/agent-registry.ts'
 import { parseModelId, turnEngine, agentOfEngine } from '../src/domain/models.ts'
 import { approvalFor, optionFor } from '../src/adapters/acp-turns.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from '../src/adapters/agent-definitions.ts'
 import { Bin } from '../src/adapters/agent-shelves.ts'
 import { NO_SESSION, RegistryAcp, genericTool, probeAcp, registryHandlePrefix } from '../src/adapters/registry-acp.ts'
 import { AgentRegistry, PLUGIN_NO_SESSION } from '../src/app/agent-registry.ts'
+import { entryText } from '../src/cli/agents.ts'
 import { Conversations } from '../src/app/conversations.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, EngineEvent, Notice, NoticeLog, TurnRequest } from '../src/ports.ts'
@@ -76,6 +77,46 @@ test('modes: only the mapped one, never a broader one picked for it', () => {
   assert.match((pickMode(def, 'auto', ['careful', 'yolo']) as { error: string }).error, /no mode set for Auto: add modes.auto .*careful, yolo/)
   assert.match((pickMode({ name: 'Fake', modes: { ask: 'gone' } }, 'ask', ['careful']) as { error: string }).error, /has no mode 'gone'/)
   assert.deepEqual(pickMode(def, 'auto', []), { modeId: null }) // no modes at all: its own rules
+})
+
+// ---------- per-mode settings (issue #21) ----------
+
+/** Ask and Plan read-only with manual approval, Accept edits in the workspace, Auto with no approvals. */
+const perMode = (): AgentDefinition['modes'] => ({
+  ask: { mode: 'careful', config: { approval: 'manual', sandbox: 'read-only' } },
+  acceptEdits: { mode: 'edits', config: { approval: 'manual', sandbox: 'workspace' } },
+  auto: { mode: 'yolo', config: { approval: 'never', sandbox: 'full' } },
+  plan: { mode: 'careful', config: { approval: 'manual', sandbox: 'read-only' } },
+})
+const FAKE_CONFIG = { FAKE_AGENT_CONFIG: 'approval=manual|never;sandbox=read-only|workspace|full' }
+
+test('per-mode settings: the string form still works, and every mode must set every option any mode sets', () => {
+  const msgs = (modes: unknown, over = {}) => checkDefinition({ ...fakeDef(), modes, ...over }).map((p) => `${p.level} ${p.path}: ${p.message}`)
+  assert.deepEqual(msgs({ ask: 'careful', auto: 'yolo' }), [])
+  assert.deepEqual(msgs(perMode()), [])
+  assert.deepEqual(msgs({ ask: 'careful', auto: { mode: 'yolo' } }), [])
+  // Auto sets an option Ask leaves out: Ask would inherit Auto's value from the session.
+  const leaky = msgs({ ask: 'careful', auto: { mode: 'yolo', config: { approval: 'never' } } })
+  assert.match(leaky.join('\n'), /error modes.ask: Ask doesn't set 'approval', which another mode sets: give it its own value \(\{"mode": "careful", "config"/)
+  assert.match(msgs({ ask: { mode: 'careful', config: { approval: 'manual' } }, plan: { mode: 'careful', config: { approval: 'manual', sandbox: 'read-only' } } }).join('\n'), /error modes.ask: Ask doesn't set 'sandbox'/)
+  assert.match(msgs({ ask: { mode: 'careful', confg: {} } }).join('\n'), /error modes.ask.confg: unknown field 'confg'/)
+  assert.match(msgs({ ask: {} }).join('\n'), /give "mode", "config" or both/)
+  assert.match(msgs({ ask: { config: { approval: 3 } } }).join('\n'), /modes.ask.config.approval: the option's value, as text/)
+  assert.match(msgs(perMode(), { config: [{ configId: 'approval', value: 'manual' }] }).join('\n'), /error config: 'approval' is set per mode and in config/)
+  assert.match(msgs(perMode(), { effortConfig: 'sandbox' }).join('\n'), /error effortConfig: 'sandbox' is set per mode and by the effort chip/)
+})
+
+test("per-mode settings: a mode gets all of its options, and the agent's offer is checked", () => {
+  const def = { name: 'Fake', modes: perMode() }
+  assert.deepEqual(modeConfig(def, 'ask'), { config: [{ configId: 'approval', value: 'manual' }, { configId: 'sandbox', value: 'read-only' }] })
+  assert.deepEqual(modeConfig({ name: 'Fake', modes: { ask: 'careful' } }, 'ask'), { config: [] })
+  // A mode left out can't run once any mode sets options (even on an agent with no modes of its own).
+  const { plan: _, ...noPlan } = perMode()!
+  assert.match((modeConfig({ name: 'Fake', modes: noPlan }, 'plan') as { error: string }).error, /Fake has no 'approval', 'sandbox' set for Plan, which another mode sets: add it to modes.plan.config/)
+  const offered = [{ id: 'approval', name: 'Approval', values: ['manual', 'never'] }, { id: 'sandbox', name: 'Sandbox', values: null }]
+  assert.equal(configProblem('Fake', 'ask', [{ configId: 'approval', value: 'manual' }, { configId: 'sandbox', value: 'anything' }], offered), null)
+  assert.match(configProblem('Fake', 'auto', [{ configId: 'approval', value: 'yolo' }], offered)!, /Fake's 'approval' can't be 'yolo' \(set for Auto\): it takes manual, never. Fix modes.auto.config/)
+  assert.match(configProblem('Fake', 'ask', [{ configId: 'access', value: 'x' }], offered)!, /Fake has no setting 'access' \(set for Ask\): its settings are approval, sandbox/)
 })
 
 test('permission choices map strictly for added agents: a yes is never stretched into always', () => {
@@ -171,6 +212,76 @@ test("a mode the definition doesn't map fails the turn plainly instead of runnin
   const r = await (await w.registry.engine('fake'))!.run(turn({ mode: 'auto' }))
   assert.match(r.error!, /Fake Agent has no mode set for Auto: add modes.auto to its definition \(its modes: careful, edits, yolo\)/)
   assert.ok(!w.log().some((m) => m.method === 'session/prompt'))
+})
+
+test('per-mode settings: Auto then Ask or Plan on a resumed session puts back every restrictive option before the prompt', async () => {
+  const w = world({ FAKE_AGENT_SESSIONS: 'resume', ...FAKE_CONFIG })
+  await w.registry.create(fakeDef({ modes: perMode() }))
+  const engine = (await w.registry.engine('fake'))!
+  const auto = await engine.run(turn({ mode: 'auto', prompt: 'go' }))
+  assert.equal(auto.error, undefined)
+  assert.equal(auto.text, 'yolo{approval=never,sandbox=full}: go (#1)')
+  for (const [mode, prefix] of [['ask', 'careful'], ['auto', 'yolo'], ['plan', 'careful'], ['acceptEdits', 'edits']] as const) {
+    const before = w.log().length
+    const r = await engine.run(turn({ mode, prompt: mode, sessionId: auto.sessionId }))
+    assert.equal(r.error, undefined, r.error)
+    const cfg = perMode()![mode] as { config: Record<string, string> }
+    assert.equal(r.text, `${prefix}{approval=${cfg.config.approval},sandbox=${cfg.config.sandbox}}: ${mode} (#${(r.text.match(/#(\d+)/) ?? [])[1]})`)
+    // On the resumed session, everything is set again before any work.
+    const sent = w.log().slice(before).map((m) => m.method === 'session/set_config_option' ? `${m.params.configId}=${m.params.value}` : m.method)
+    assert.deepEqual(sent, ['initialize', 'session/resume', 'session/set_mode', `approval=${cfg.config.approval}`, `sandbox=${cfg.config.sandbox}`, 'session/prompt'])
+  }
+  // The settings it offers are kept and shown.
+  assert.deepEqual((await w.registry.get('fake')).configOptions?.map((c) => `${c.id}:${c.values?.join('|')}`), ['approval:manual|never', 'sandbox:read-only|workspace|full'])
+  assert.match(entryText(await w.registry.get('fake')), /Its settings \(set them per mode in modes.<mode>.config\):\n  approval: manual, never\n  sandbox: read-only, workspace, full/)
+})
+
+test("per-mode settings: an agent whose set_config_option answers without the option list still runs", async () => {
+  const w = world({ FAKE_AGENT_SESSIONS: 'resume', FAKE_AGENT_BARE_SET: '1', ...FAKE_CONFIG })
+  await w.registry.create(fakeDef({ modes: perMode() }))
+  const engine = (await w.registry.engine('fake'))!
+  const auto = await engine.run(turn({ mode: 'auto' }))
+  assert.equal(auto.error, undefined, auto.error)
+  const ask = await engine.run(turn({ mode: 'ask', sessionId: auto.sessionId }))
+  assert.equal(ask.text, 'careful{approval=manual,sandbox=read-only}: hello (#2)')
+})
+
+test('per-mode settings: a loaded session also gets its mode settings again before the first prompt', async () => {
+  const w = world({ FAKE_AGENT_SESSIONS: 'load', ...FAKE_CONFIG })
+  await w.registry.create(fakeDef({ modes: perMode() }))
+  const engine = (await w.registry.engine('fake'))!
+  const first = await engine.run(turn({ mode: 'auto' }))
+  const before = w.log().length
+  const r = await engine.run(turn({ mode: 'plan', prompt: 'look', sessionId: first.sessionId }))
+  assert.equal(r.text, 'careful{approval=manual,sandbox=read-only}: look (#2)')
+  const sent = w.log().slice(before).map((m) => m.method)
+  assert.deepEqual(sent.slice(1), ['session/load', 'session/set_mode', 'session/set_config_option', 'session/set_config_option', 'session/prompt'])
+})
+
+test("per-mode settings: an option or value the agent doesn't have, or one that doesn't stick, stops the turn before any work", async () => {
+  const bad = world(FAKE_CONFIG)
+  const modes = perMode()!
+  await bad.registry.create(fakeDef({ modes: { ...modes, auto: { mode: 'yolo', config: { approval: 'always', sandbox: 'full' } } } }))
+  const r = await (await bad.registry.engine('fake'))!.run(turn({ mode: 'auto' }))
+  assert.match(r.error!, /Fake Agent's 'approval' can't be 'always' \(set for Auto\): it takes manual, never/)
+  assert.ok(!bad.log().some((m) => m.method === 'session/prompt' || m.method === 'session/set_config_option'))
+  // After a test, the agent page warns about it too.
+  await bad.registry.test('fake')
+  assert.match((await bad.registry.get('fake')).problems.map((p) => `${p.level} ${p.path}: ${p.message}`).join('\n'), /warning modes.auto: .*can't be 'always'/)
+
+  // Setting one option quietly widens another: caught on read-back, no prompt.
+  const sticky = world({ ...FAKE_CONFIG, FAKE_AGENT_CASCADE: 'sandbox=workspace>approval=never' })
+  await sticky.registry.create(fakeDef({ modes: perMode() }))
+  const r2 = await (await sticky.registry.engine('fake'))!.run(turn({ mode: 'acceptEdits' }))
+  assert.match(r2.error!, /Fake Agent's 'approval' is 'never' after setting this mode, not 'manual'/)
+  assert.ok(!sticky.log().some((m) => m.method === 'session/prompt'))
+
+  // An agent with no such options at all.
+  const none = world()
+  await none.registry.create(fakeDef({ modes: perMode() }))
+  const r3 = await (await none.registry.engine('fake'))!.run(turn({ mode: 'ask' }))
+  assert.match(r3.error!, /Fake Agent has no setting 'approval' \(set for Ask\): its settings are none/)
+  assert.ok(!none.log().some((m) => m.method === 'session/prompt'))
 })
 
 test("an agent that can't reopen sessions is told the conversation each turn", async () => {
