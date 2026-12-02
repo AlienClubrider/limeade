@@ -117,6 +117,54 @@ export function afterCut(text: string, steps: readonly Step[], cut: TurnCut | un
   }
 }
 
+/**
+ * Where Markdown still open at the end of streamed text starts (a code block, link, inline code, bold or
+ * strikethrough, or a bare link still being written), or the text's length when nothing is open. A reply
+ * split here by a message he sent into the turn reads whole above it, and the open piece finishes below.
+ */
+export function openMarkdownFrom(text: string): number {
+  let fence = -1
+  let line = 0
+  for (const l of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(l)) fence = fence < 0 ? line : -1
+    line += l.length + 1
+  }
+  if (fence >= 0) return fence
+  // Inline Markdown never runs past a blank line.
+  const from = Math.max(0, text.lastIndexOf('\n\n') + 2)
+  const open: number[] = []
+  let code = -1
+  let link = -1
+  const pairs: Record<string, number> = { '**': -1, __: -1, '~~': -1 }
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '`') {
+      code = code < 0 ? i : -1
+      continue
+    }
+    if (code >= 0) continue
+    if (ch === '[' && link < 0) link = i
+    else if (ch === ']' && link >= 0) {
+      const close = text[i + 1] === '(' ? text.indexOf(')', i + 2) : -1
+      if (close > 0) i = close
+      // "[a]" with nothing after it yet may still become a link.
+      if (close > 0 || (i + 1 < text.length && text[i + 1] !== '(')) link = -1
+      else break
+    } else {
+      const two = text.slice(i, i + 2)
+      if (two in pairs) {
+        pairs[two] = pairs[two]! < 0 ? i : -1
+        i++
+      }
+    }
+  }
+  open.push(code, link, ...Object.values(pairs))
+  const bare = /(?:<?https?:\/\/|<?www\.)\S*$/.exec(text)
+  if (bare) open.push(bare.index)
+  const starts = open.filter((n) => n >= from)
+  return starts.length ? Math.min(...starts) : text.length
+}
+
 /** Words the agent wrote on the way, before the step (by index) it led into: an update, not the reply. */
 export interface Note {
   text: string

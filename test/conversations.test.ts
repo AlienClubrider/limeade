@@ -990,6 +990,40 @@ test('a message sent while a reply streams goes into that turn at once, in place
   assert.deepEqual([lastDelta.messageId, lastDelta.at], [msgs[3]!.id, 0])
 })
 
+test('a message sent mid-link, mid-code-block or mid-bold leaves both replies readable Markdown', async () => {
+  const cases: [string, string, string, string][] = [
+    ['See the [documentation](https://example', '.com/guide) for more.', 'See the', '[documentation](https://example.com/guide) for more.'],
+    ['Run this:\n\n```sh\nnpm i', 'nstall\n```\nThen start it.', 'Run this:', '```sh\nnpm install\n```\nThen start it.'],
+    ['This is **very imp', 'ortant** to know.', 'This is', '**very important** to know.'],
+  ]
+  for (const [before, after, part, rest] of cases) {
+    const claude = new SteerEngine()
+    const { c } = setup({ claude })
+    const events: [string, any][] = []
+    for (const name of ['message', 'delta', 'live']) c.on(name, (e) => events.push([name, e]))
+    await c.send('assistant', 'look into it')
+    await turnStarted(claude)
+    claude.turn.onEvent({ type: 'text', text: before })
+    await c.send('assistant', 'and?')
+    // A page reloaded now shows the carried piece as the start of the reply below his message.
+    assert.equal(c.get('assistant').live?.text, rest.slice(0, rest.length - after.length))
+    claude.turn.onEvent({ type: 'text', text: after })
+    claude.finish({ text: before + after, sessionId: 's' })
+    await idle(c, 'assistant')
+    const msgs = c.get('assistant').messages
+    assert.deepEqual(msgs.map((m) => [m.role, m.text]), [['user', 'look into it'], ['assistant', part], ['user', 'and?'], ['assistant', rest]])
+    // Live: the app is handed the carried piece for the new reply, and the next piece lines up after it.
+    const below = msgs[3]!.id
+    let shown = ''
+    for (const [n, e] of events) {
+      if (e.messageId !== below) continue
+      if (n === 'live') shown = e.text
+      if (n === 'delta') shown = shown.slice(0, e.at) + e.text
+    }
+    assert.equal(shown, before.slice(before.length - (rest.length - after.length)) + after)
+  }
+})
+
 test('several messages in a row all go into the running turn, in the order sent', async () => {
   const claude = new SteerEngine()
   const { c } = setup({ claude })

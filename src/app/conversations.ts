@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import {
-  ASSISTANT_ID, afterCut, dropTags, handoverPrompt, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
+  ASSISTANT_ID, afterCut, openMarkdownFrom, dropTags, handoverPrompt, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
 import { eventMarker, eventsToWake, noticeKindFor, noticeTitle, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
@@ -465,11 +465,16 @@ export class Conversations extends EventEmitter {
     const took = steer({ id: message.id, prompt: message.text, ...(files.length ? { attachments: files } : {}) })
     const live = this.live.get(id)
     let part: Message | null = null
+    let carried = ''
     if (live) {
-      const cut: TurnCut = { text: (live.cut?.text ?? 0) + live.text.length, steps: (live.cut?.steps ?? 0) + live.steps.length }
-      if (live.text.trim() || live.steps.length) part = this.partReply(id, live)
+      // Markdown still open (a link, code block, bold…) goes below with the rest, so both replies read whole.
+      const open = openMarkdownFrom(live.text)
+      const at = live.steps.some((s) => (s.at ?? 0) > open) ? live.text.length : open
+      carried = live.text.slice(at)
+      const cut: TurnCut = { text: (live.cut?.text ?? 0) + at, steps: (live.cut?.steps ?? 0) + live.steps.length }
+      if (live.text.slice(0, at).trim() || live.steps.length) part = this.partReply(id, { ...live, text: live.text.slice(0, at) })
       // From here the turn's words and steps go to a new reply, below his message.
-      this.live.set(id, { ...live, messageId: part ? randomUUID() : live.messageId, text: '', steps: [], cut })
+      this.live.set(id, { ...live, messageId: part ? randomUUID() : live.messageId, text: carried, steps: [], cut })
     }
     const next = this.live.get(id)
     await this.save(id, (c) => ({
@@ -480,6 +485,7 @@ export class Conversations extends EventEmitter {
     // `before`: wherever his message already is on screen (the app adds it when the send returns).
     if (part) this.emit('message', { chatId: id, message: part, before: message.id })
     this.emit('message', { chatId: id, message })
+    if (part && carried) this.emit('live', { chatId: id, messageId: next!.messageId, text: carried, steps: [] })
     void took.then((ok) => {
       if (!ok) void this.enqueue(id, 'chat', message.text, [], message.id, [...files])
     })

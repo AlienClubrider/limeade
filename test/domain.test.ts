@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { afterCut, turnParts, cliPermissionMode, dropTags, notificationText, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
+import { afterCut, openMarkdownFrom, turnParts, cliPermissionMode, dropTags, notificationText, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
 import { eventMarker, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, parseFleetMode, workerName } from '../src/domain/fleet.ts'
 import { claudeGroup, claudeLabel, historyFor, LOCAL_HISTORY, localGroups, localLabel, parseModelId } from '../src/domain/models.ts'
 import { alwaysLabel, claudeArgs, endpointEnv } from '../src/adapters/claude-cli.ts'
@@ -302,4 +302,20 @@ test('turn parts: updates between steps stay apart from the reply, in order, nev
   // Steps without a place (older hubs) and turns with no steps: all of it is the reply, as before.
   assert.deepEqual(turnParts('One.\n\nTwo.', [{ tool: 'Read', text: 'a' }]), { notes: [], reply: 'One.\n\nTwo.' })
   assert.deepEqual(turnParts('', [], 'Hi'), { notes: [], reply: 'Hi' })
+})
+
+test('open Markdown at the end of streamed text: where it starts, or the end when all is closed', () => {
+  const at = (t: string) => t.slice(openMarkdownFrom(t))
+  assert.equal(at('See the [documentation](https://example'), '[documentation](https://example')
+  assert.equal(at('See the [docs]'), '[docs]')
+  assert.equal(at('See the [docs](https://a.b/c) and more'), '')
+  assert.equal(at('Pick [one] of them'), '')
+  assert.equal(at('Run:\n\n```sh\nnpm i'), '```sh\nnpm i')
+  assert.equal(at('Run:\n\n```sh\nnpm i\n```\nDone.'), '')
+  assert.equal(at('This is **very imp'), '**very imp')
+  assert.equal(at('This is **very** important'), '')
+  assert.equal(at('Use `npm [i'), '`npm [i')
+  assert.equal(at('Open https://exam'), 'https://exam')
+  assert.equal(at('First **para\n\nSecond one.'), '')
+  assert.equal(at('All done.'), '')
 })
