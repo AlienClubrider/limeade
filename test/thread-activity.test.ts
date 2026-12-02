@@ -77,3 +77,16 @@ test('thread activity: replies with text, and the stored messages, are left as t
   assert.deepEqual(shown[0], r1)
   assert.deepEqual(msgs, copy, 'the thread itself is untouched')
 })
+
+test('unread badge: only replies with something to read count, not tool-only turns', () => {
+  const before = new Date(2026, 11, 2, 8).getTime()
+  const msgs = [
+    msg('event', 'Recipes · done'), toolOnly(codex('ls')), toolOnly(cli('git status')),
+    msg('assistant', '', { steps: [] }),
+    msg('assistant', '', { steps: [cli('x')], notes: [{ before: 0, text: 'Checking the log first.' }] }),
+    msg('assistant', 'Recipes needs you.', { steps: [claude('cat a')] }),
+    msg('error', "That didn't finish: boom"),
+  ]
+  assert.equal(liveTurn.unread(msgs, before), 2, 'the update and the reply')
+  assert.equal(liveTurn.unread(msgs, Date.now()), 0, 'nothing since he last looked')
+})

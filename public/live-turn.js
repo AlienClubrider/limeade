@@ -151,7 +151,15 @@
     return out
   }
 
-  const api = { settle, addPiece, split, slot, elapsed, liveUpdates, liveView, foldActivity }
+  /**
+   * Replies since `since` (ms) with something for him to read: text, or updates on the way. Turns that
+   * only used tools are routine background work and don't count (#24).
+   */
+  function unread(messages, since) {
+    return (messages || []).filter((m) => m.role === 'assistant' && (m.text?.trim() || m.notes?.length) && new Date(m.at).getTime() > since).length
+  }
+
+  const api = { settle, addPiece, split, slot, elapsed, liveUpdates, liveView, foldActivity, unread }
   if (typeof window !== 'undefined') window.liveTurn = api
   if (typeof module !== 'undefined') module.exports = api
 })()

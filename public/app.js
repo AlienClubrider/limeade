@@ -502,7 +502,7 @@ function paintBadges() {
   const A = S.assistant
   // Replies that land while the Assistant is on screen count as read straight away.
   if (S.tab === 'assistant' && document.visibilityState === 'visible') { S.seenAt = Date.now(); localStorage.setItem('assistantSeen', String(S.seenAt)) }
-  const unread = (A.chat?.messages || []).filter((m) => m.role === 'assistant' && new Date(m.at).getTime() > S.seenAt).length + A.approvals.length
+  const unread = liveTurn.unread(A.chat?.messages, S.seenAt) + A.approvals.length
   const set = (id, n) => { const b = $(id); if (b) { b.hidden = !n; b.textContent = n } }
   set('#badge-assistant', S.tab === 'assistant' && document.visibilityState === 'visible' ? 0 : unread)
   set('#bell-count', S.inbox.length)
