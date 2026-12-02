@@ -117,7 +117,41 @@
     return { notes, reply: busy ? '' : now, writing: !!(busy && now) }
   }
 
-  const api = { settle, addPiece, split, slot, elapsed, liveUpdates, liveView }
+  /**
+   * The thread as it shows (#24): turns that only used tools, with no text for him to read (routine
+   * background work), make one activity row per run instead of a "Ran 1 command" row and an empty bubble
+   * each. Background event lines in between stay, in order, and the row sits where the run's last turn
+   * was; a reply with text that ends the run takes the run's steps into its own activity line. His
+   * messages, errors and replies with updates on the way end a run. A turn that did and said nothing
+   * shows nothing. Every step stays, for the steps sheet. The messages themselves are not changed.
+   */
+  function foldActivity(messages) {
+    const out = []
+    let run = null // { at: index of its row in out, steps }
+    const said = (m) => !!(m.text && m.text.trim())
+    for (const m of messages || []) {
+      const reply = m.role === 'assistant'
+      if (reply && !said(m) && !m.notes?.length) {
+        if (!m.steps?.length) continue
+        if (run) out.splice(run.at, 1)
+        const steps = [...(run ? run.steps : []), ...m.steps]
+        out.push({ ...m, steps })
+        run = { at: out.length - 1, steps }
+      } else if (m.role === 'event') {
+        out.push(m)
+      } else if (reply && said(m) && run) {
+        out.splice(run.at, 1)
+        out.push({ ...m, steps: [...run.steps, ...(m.steps || [])] })
+        run = null
+      } else {
+        out.push(m)
+        run = null
+      }
+    }
+    return out
+  }
+
+  const api = { settle, addPiece, split, slot, elapsed, liveUpdates, liveView, foldActivity }
   if (typeof window !== 'undefined') window.liveTurn = api
   if (typeof module !== 'undefined') module.exports = api
 })()

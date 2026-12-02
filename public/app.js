@@ -573,7 +573,8 @@ function paintConvo(V) {
     box.append(h('div', { class: 'empty' }, A.error || 'Connecting…'))
     return V.after?.()
   }
-  const msgs = A.chat.messages
+  // Tool-only turns in a row show as one activity row (#24); the chat's own messages stay as they are.
+  const msgs = liveTurn.foldActivity(A.chat.messages)
   if (!msgs.length && !A.chat.busy && !A.approvals.length && V.empty) {
     box.append(h('div', { class: 'empty' }, typeof V.empty === 'function' ? V.empty() : V.empty))
   }
@@ -680,10 +681,11 @@ function reply(m) {
     updatesFold(m.id, m.notes || []),
     m.steps?.length ? statusLine(m.steps, false) : null,
     m.text ? h('div', { class: 'md reply-card', html: window.md.render(m.text) }) : null,
-    h('div', { class: 'reply-actions' },
+    // Nothing to copy or read aloud without text: no buttons and no blank space under the activity line.
+    m.text ? h('div', { class: 'reply-actions' },
       h('button', { 'aria-label': 'Copy', onclick: () => navigator.clipboard?.writeText(m.text).then(() => toast('Copied')) }, svg(ICON.copy)),
       h('button', { 'aria-label': 'Read aloud', class: speaking === m.id ? 'on' : '', onclick: () => speak(m) }, svg(speaking === m.id ? ICON.stop : ICON.speak)),
-    ),
+    ) : null,
   )
 }
 
