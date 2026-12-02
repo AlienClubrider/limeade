@@ -8,6 +8,8 @@ import {
 } from '../domain/agent-registry.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { HubError } from './conversations.ts'
+import type { AgentMcp, AgentMcpView } from './agent-mcp.ts'
+import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 
 export interface AgentEntry {
   id: string
@@ -84,7 +86,10 @@ export interface RegistryDeps {
   /** A fixed cwd from a definition, expanded; null when it's outside home or missing. */
   folder(path: string): string | null
   /** Turns for an ACP definition. */
-  acp(o: { def: AgentDefinition; bin: string; env: () => Record<string, string>; fixedCwd?: string; discovered: () => Discovered | null; remember: (d: Discovered) => void }): TurnEngine
+  acp(o: {
+    def: AgentDefinition; bin: string; env: () => Record<string, string>; fixedCwd?: string; discovered: () => Discovered | null; remember: (d: Discovered) => void
+    mcp: () => Promise<{ servers: AcpMcpServer[]; env: Record<string, string> } | { error: string }>
+  }): TurnEngine
   /** The connection test for an ACP definition. */
   probe(o: { bin: string; args: readonly string[]; env: Record<string, string>; prompt: boolean; sessionMeta?: unknown }): Promise<{ ok: boolean; steps: TestResult['steps']; discovered: Discovered | null }>
   /** A private folder for a plugin agent. */
@@ -92,6 +97,8 @@ export interface RegistryDeps {
   turnTimeoutMs: number
   /** The built-in agents as the hub knows them now. */
   builtIns(): Promise<{ id: string; name: string; installed: boolean }[]>
+  /** MCP servers from Limeade's list for added agents (issue #23). Absent: agents get none. */
+  mcp?: AgentMcp
   log?(line: string): void
 }
 
@@ -170,6 +177,7 @@ export class AgentRegistry {
     } else if (def) {
       capabilities = acpCapabilities(def, d)
       if (d && !hasErrors(l.problems)) problems.push(...againstAgent(def, d))
+      if (this.d.mcp) problems.push(...(await this.d.mcp.warnings(def, d)))
       if (!this.d.which(def.command!)) ready = false
     } else capabilities = acpCapabilities({ id, name: id, transport: 'acp' }, null)
     return {
@@ -355,6 +363,7 @@ export class AgentRegistry {
         def, bin: this.d.which(def.command!)!, env, ...(fixedCwd ? { fixedCwd } : {}),
         discovered: () => this.d.discovery.get(def.id),
         remember: (d) => this.d.discovery.set(def.id, d),
+        mcp: async () => (this.d.mcp ? this.d.mcp.forTurn(def, this.d.discovery.get(def.id)) : { servers: [], env: {} }),
       })
     }
     const engine = make()
@@ -390,6 +399,50 @@ export class AgentRegistry {
       out[l.def.id] = { installed: await this.usable(l.def.id), signedIn: true, name: l.def.name, custom: true }
     }
     return out
+  }
+
+  // ---------- MCP servers (issue #23) ----------
+
+  /** An added ACP agent's definition, for its MCP servers; built-ins, plugin agents and broken files can't take them. */
+  private async mcpDef(id: string): Promise<AgentDefinition> {
+    if (!this.d.mcp) throw new HubError(503, 'MCP servers for added agents are not on this hub')
+    if ((await this.builtInIds()).includes(id)) throw new HubError(403, `${id} is built into Limeade: its MCP servers are set up on the MCP page`)
+    const l = this.loaded().find((x) => x.stem === id)
+    if (!l) throw new HubError(404, `There's no agent '${id}'`)
+    if (!l.def) throw new HubError(400, `Fix ${id}'s definition first: ${l.problems.filter((p) => p.level === 'error').map((p) => p.message).join('; ')}`)
+    if (l.def.transport === 'adapter') throw new HubError(400, `${l.def.name} runs through a plugin: plugin agents don't take MCP servers from Limeade`)
+    return l.def
+  }
+
+  /** Its MCP servers and every server it could have, each in its state for this agent. */
+  async mcp(id: string): Promise<AgentMcpView> {
+    const def = await this.mcpDef(id)
+    return this.d.mcp!.view(def, this.d.discovery.get(def.id))
+  }
+
+  /** Picks exactly these servers (by id from the MCP list); none takes the field out. */
+  async setMcp(id: string, servers: unknown): Promise<AgentMcpView> {
+    const def = await this.mcpDef(id)
+    if (!Array.isArray(servers) || servers.some((s) => typeof s !== 'string')) throw new HubError(400, 'servers is a list of MCP server ids, like ["github"]')
+    const known = new Set((await this.d.mcp!.list()).map((s) => s.id))
+    const unknown = (servers as string[]).filter((s) => !known.has(s))
+    if (unknown.length) {
+      throw Object.assign(new HubError(400, `${unknown.join(', ')} ${unknown.length > 1 ? "aren't" : "isn't"} on Limeade's MCP list: add ${unknown.length > 1 ? 'them' : 'it'} on the MCP page first`), {
+        problems: unknown.map((s) => ({ path: `mcpServers.${(servers as string[]).indexOf(s)}`, message: `there's no MCP server '${s}'`, level: 'error' })),
+      })
+    }
+    const { mcpServers: _, ...rest } = def
+    const next = (servers as string[]).length ? { ...rest, mcpServers: [...new Set(servers as string[])] } : rest
+    this.checked(next, id)
+    this.d.files.write(next)
+    this.engines.delete(id)
+    return this.mcp(id)
+  }
+
+  /** Connects to each of its servers and says how it went. */
+  async checkMcp(id: string): Promise<AgentMcpView> {
+    const def = await this.mcpDef(id)
+    return this.d.mcp!.check(def, this.d.discovery.get(def.id))
   }
 
   /** A registry agent's name, for messages. */

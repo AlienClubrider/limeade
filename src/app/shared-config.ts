@@ -102,6 +102,14 @@ export class SharedConfig {
     }
   }
 
+  /** Every MCP server on the list (Claude Code's version where both have one), for added agents to pick from. */
+  async mcpServers(): Promise<{ id: string; server: McpServer; from: 'claude' | 'codex' | 'both'; description: string }[]> {
+    return (await this.mcpPairs()).filter((p) => validId(p.id)).map((p) => {
+      const f = (p.claude ?? p.codex)!
+      return { id: p.id, server: f.server, from: whoHas(p), description: f.description }
+    })
+  }
+
   /** The item in the shared form (SKILL.md, a Claude agent file, MCP JSON), and an MCP server's keys. */
   async read(kind: Kind, id: string): Promise<{ content: string; keys?: { name: string; set: boolean }[]; inConfig?: string[]; codexCannot?: string | null }> {
     if (kind === 'skill') {

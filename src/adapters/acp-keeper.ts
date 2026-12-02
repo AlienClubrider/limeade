@@ -26,6 +26,7 @@ import { join } from 'node:path'
 import { KEEPER_FILES } from './turn-files.ts'
 import { configOptionsOf, currentValues, discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
 import { configProblem } from '../domain/agent-registry.ts'
+import { fillKeys, unsupportedFor } from '../domain/agent-mcp.ts'
 
 /** The turn the hub hands the keeper in first.json. */
 export interface AcpTurnSpec {
@@ -142,16 +143,26 @@ async function runTurn(spec: AcpTurnSpec) {
         session: { notices: {} },
       },
     })
-    stage = spec.sessionId ? 'resume' : 'new'
     const g = spec.generic
     const caps = init?.agentCapabilities ?? {}
+    // MCP servers picked for the agent: only transports it says it takes, keys filled in here (never in a file).
+    let session = spec.session
+    if (spec.session.mcpServers?.length) {
+      stage = 'mcp'
+      const why = g ? unsupportedFor(g.name ?? 'The agent', spec.session.mcpServers, caps) : null
+      if (why) throw { message: why }
+      const filled = fillKeys(spec.session.mcpServers, process.env)
+      if (filled.missing.length) throw { message: `the key${filled.missing.length > 1 ? 's' : ''} ${filled.missing.join(', ')} for its MCP servers ${filled.missing.length > 1 ? "aren't" : "isn't"} saved: save on the MCP page (keys)` }
+      session = { ...spec.session, mcpServers: filled.servers }
+    }
+    stage = spec.sessionId ? 'resume' : 'new'
     let opened: any
-    if (!spec.sessionId) opened = await request('session/new', spec.session)
-    else if (!g || caps.sessionCapabilities?.resume) opened = await request('session/resume', { ...spec.session, sessionId: spec.sessionId })
+    if (!spec.sessionId) opened = await request('session/new', session)
+    else if (!g || caps.sessionCapabilities?.resume) opened = await request('session/resume', { ...session, sessionId: spec.sessionId })
     else if (caps.loadSession) {
       // A load replays the conversation as updates first: the hub skips them (they aren't this turn's reply).
       note({ loading: true })
-      opened = await request('session/load', { ...spec.session, sessionId: spec.sessionId })
+      opened = await request('session/load', { ...session, sessionId: spec.sessionId })
     } else throw { code: -32002, message: "this agent can't reopen sessions" }
     sessionId = spec.sessionId ?? String(opened?.sessionId ?? '')
     // Where its options stand now; set_mode and the rest may move them (their results and updates say so).

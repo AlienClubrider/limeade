@@ -155,3 +155,71 @@ test('agents settings: the page loads the helpers, and the hub serves them', () 
   for (const path of ["'/registry/agents'", "'/registry/agents/validate'", '/test`', "'PATCH'", "'DELETE', `/registry/agents/"]) assert.ok(app.includes(path), path)
   assert.ok(!/sparkle|✨/i.test(app))
 })
+
+const server = (o: Record<string, unknown>) => ({
+  id: 'x', selected: false, exists: true, transport: 'stdio', description: 'npx -y x', from: 'claude', keys: [], state: 'ready', problems: [], check: null, ...o,
+})
+
+test('agents settings: MCP rows say what stops a picked server, and keep unpicked ones quiet unless unusable', () => {
+  const rows = ar.mcpRows({
+    agent: 'gemini', name: 'Gemini', transports: { stdio: true, http: false, sse: null }, selected: ['gh', 'gone', 'jira'],
+    servers: [
+      server({ id: 'docs', transport: 'http', description: 'http · https://example.test/mcp', state: 'unsupported', problems: ['gemini takes no HTTP servers'] }),
+      server({ id: 'files' }),
+      server({ id: 'gh', selected: true, state: 'ready', check: { ok: true, detail: 'ok', ms: 240, at: '2026-12-02T00:00:00Z' } }),
+      server({ id: 'gone', selected: true, exists: false, transport: null, description: '', from: null, state: 'missing', problems: ["it's no longer on the MCP page"] }),
+      server({ id: 'jira', selected: true, state: 'failed', problems: [], check: { ok: false, detail: 'the server refused the key', ms: 900, at: '2026-12-02T00:00:00Z' } }),
+      server({ id: 'slack', state: 'needs-key', problems: ['save SLACK_TOKEN on the MCP page'] }),
+    ],
+  })
+  const by = Object.fromEntries(rows.map((r: { id: string }) => [r.id, r]))
+  assert.deepEqual(rows.map((r: { id: string }) => r.id), ['docs', 'files', 'gh', 'gone', 'jira', 'slack'])
+  // Not picked and can't be used: marked before it's ticked, and can't be ticked.
+  assert.equal(by.docs.word, 'Can’t use')
+  assert.equal(by.docs.canPick, false)
+  assert.deepEqual(by.docs.notes, ['gemini takes no HTTP servers']) // the hub's sentence as it is: ids keep their case
+  assert.equal(by.docs.line, 'http · https://example.test/mcp')
+  assert.equal(by.files.line, 'local · npx -y x')
+  // Not picked and fine: nothing to say.
+  assert.equal(by.files.word, '')
+  assert.equal(by.files.canPick, true)
+  assert.equal(by.gh.word, 'Ready')
+  assert.equal(by.gh.checked, 'Connected in 240 ms')
+  assert.equal(by.gone.word, 'Not on the list')
+  assert.equal(by.gone.tone, 'bad')
+  assert.equal(by.gone.exists, false)
+  assert.equal(by.gone.canPick, true) // can still be turned off
+  assert.equal(by.gone.line, 'Removed from the MCP page')
+  assert.equal(by.jira.word, 'Can’t connect')
+  assert.deepEqual(by.jira.notes, ['The server refused the key'])
+  assert.equal(by.jira.checked, '')
+  // Needs a key but not picked: the word shows, the how-to waits until it's picked.
+  assert.equal(by.slack.word, 'Needs a key')
+  assert.deepEqual(by.slack.notes, [])
+  assert.deepEqual(ar.mcpRows(null), [])
+})
+
+test('agents settings: ticking a server keeps the order, and the turn-stopping ones are counted', () => {
+  assert.deepEqual(ar.mcpToggle(['a', 'b'], 'c', true), ['a', 'b', 'c'])
+  assert.deepEqual(ar.mcpToggle(['a', 'b', 'c'], 'b', false), ['a', 'c'])
+  assert.deepEqual(ar.mcpToggle(['a'], 'a', true), ['a'])
+  assert.deepEqual(ar.mcpToggle(undefined, 'a', true), ['a'])
+  const m = { servers: [server({ id: 'a', selected: true, state: 'needs-key' }), server({ id: 'b', selected: true, state: 'failed' }), server({ id: 'c', state: 'missing' }), server({ id: 'd', selected: true, state: 'unsupported' })] }
+  assert.deepEqual(ar.mcpBlocking(m).map((s: { id: string }) => s.id), ['a', 'd'])
+})
+
+test('agents settings: the kinds of MCP server an agent takes, in one line', () => {
+  assert.equal(ar.mcpTransportsLine({ stdio: true, http: true, sse: true }), 'Takes local (stdio), HTTP and SSE servers.')
+  assert.equal(ar.mcpTransportsLine({ stdio: true, http: false, sse: false }), 'Takes local (stdio) servers. Not HTTP or SSE.')
+  assert.equal(ar.mcpTransportsLine({ stdio: true, http: true, sse: null }), 'Takes local (stdio) and HTTP servers. SSE: not known yet, run the connection test to find out.')
+  assert.equal(ar.mcpTransportsLine({ stdio: true, http: null, sse: null }), 'Takes local (stdio) servers. HTTP and SSE: not known yet, run the connection test to find out.')
+})
+
+test('agents settings: the form keeps an agent\'s MCP servers, and the page uses the MCP endpoints', () => {
+  const def = { id: 'gemini', name: 'Gemini CLI', transport: 'acp', command: 'gemini', mcpServers: ['github', 'datadog'] }
+  assert.deepEqual(ar.applyForm(def, ar.formFrom(def)), def)
+  const app = read('app.js')
+  for (const path of ['/mcp`', '`${mcpPath()}/check`', "'PUT', mcpPath()"]) assert.ok(app.includes(path), path)
+  assert.match(app, /These are added to \$\{e\.name\}'s own MCP setup/)
+  assert.match(app, /Plugin agents don't take MCP servers from Limeade/)
+})

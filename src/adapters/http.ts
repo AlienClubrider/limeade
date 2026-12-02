@@ -368,7 +368,7 @@ export function createHub(o: HttpOptions): Server {
     }
   })
 
-  /** The agent registry (schema.md §6): list, check, add, change, turn on or off, remove, test. */
+  /** The agent registry (schema.md §6): list, check, add, change, turn on or off, remove, test, and its MCP servers. */
   async function registryRoute(p: string[], m: string, req: IncomingMessage, res: ServerResponse) {
     const r = o.registry
     if (!r) throw new HubError(503, 'The agent registry is not on this hub')
@@ -393,6 +393,10 @@ export function createHub(o: HttpOptions): Server {
       await r.remove(id)
       return json(res, 200, { removed: true })
     }
+    // Its MCP servers from Limeade's list (issue #23).
+    if (p.length === 2 && p[1] === 'mcp' && m === 'GET') return json(res, 200, await r.mcp(id))
+    if (p.length === 2 && p[1] === 'mcp' && m === 'PUT') return json(res, 200, await r.setMcp(id, (await readJson(req, SMALL))?.servers))
+    if (p.length === 3 && p[1] === 'mcp' && p[2] === 'check' && m === 'POST') return json(res, 200, await r.checkMcp(id))
     if (p.length === 2 && p[1] === 'test' && m === 'POST') {
       const t = await r.test(id, { prompt: (await readJson(req, SMALL).catch(() => ({})))?.prompt })
       return json(res, 200, { ...t, entry: shown(t.entry) })

@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { modeConfig, modeFor, pickMode, withHistory, type AgentDefinition, type Discovered } from '../domain/agent-registry.ts'
 import type { Mode } from '../domain/chat.ts'
 import type { TurnRequest, TurnResult } from '../ports.ts'
+import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 import { discoveredFrom } from './acp-discovery.ts'
 import { AcpTurns, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
 
@@ -34,6 +35,8 @@ export interface RegistryAcpOptions extends Omit<AcpTurnsOptions, 'adapter'> {
   remember: (d: Discovered) => void
   /** A persona's instructions (the Assistant's), for a turn that runs as one. */
   persona?: (id: string) => Promise<string | null>
+  /** The MCP servers picked for it (keys as references) and the keys they use; an error stops the turn. */
+  mcp?: () => Promise<{ servers: AcpMcpServer[]; env: Record<string, string> } | { error: string }>
 }
 
 /** A tool call as the app's step: ACP's kind says what it is, the title says the rest. */
@@ -76,12 +79,14 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
       // Every option any mode sets, at this mode's values: nothing from an earlier mode stays in the session.
       const settings = modeConfig(def, req.mode)
       if ('error' in settings) throw new Error(settings.error)
+      const mcp = (await o.mcp?.()) ?? { servers: [], env: {} }
+      if ('error' in mcp) throw new Error(mcp.error)
       return {
-        env: o.agentEnv(),
+        env: { ...mcp.env, ...o.agentEnv() },
         spec: {
           session: {
             cwd: o.fixedCwd ?? req.cwd ?? o.cwd,
-            mcpServers: [],
+            mcpServers: mcp.servers,
             ...(def.instructions === 'session' && instructions ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions }] } } : {}),
             ...(def.sessionMeta ? { _meta: def.sessionMeta } : {}),
           },
@@ -104,6 +109,11 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
       if (e.stage === 'mode' && Array.isArray(e.modes)) {
         const r = pickMode(def, (e.mode ?? 'ask') as Mode, e.modes)
         if ('error' in r) return r.error
+      }
+      if (e.stage === 'mcp') return e.error?.startsWith(def.name) ? e.error : `${def.name} can't start with its MCP servers: ${e.error}`
+      const lost = e.stage === 'resume' && (e.code === -32002 || /not found|no conversation/i.test(e.error ?? ''))
+      if ((e.stage === 'new' || e.stage === 'resume') && def.mcpServers?.length && !lost) {
+        return `${def.name} couldn't open a session with its MCP servers (${def.mcpServers.join(', ')}): ${e.error}. Check them in its MCP servers (Settings › Coding agents)`
       }
       if (e.stage === 'model') return `${def.name} couldn't switch model (${e.error})`
       if (e.stage === 'exit' && /ENOENT/.test(e.error ?? '')) return `${def.name}'s command (${def.command}) isn't installed`

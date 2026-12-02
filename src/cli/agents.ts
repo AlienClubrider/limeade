@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs'
 import type { AgentEntry, PluginEntry, TestResult } from '../app/agent-registry.ts'
 import { CAPABILITY_NAMES, type CapabilityName, type Problem } from '../domain/agent-registry.ts'
 import { hub } from './monitor.ts'
+import type { AgentMcpView } from '../app/agent-mcp.ts'
+import type { McpServerStatus } from '../domain/agent-mcp.ts'
 
 const USAGE = `limeade agents: coding agents added by configuration
   limeade agents list [--json]
@@ -16,6 +18,10 @@ const USAGE = `limeade agents: coding agents added by configuration
   limeade agents test <id> [--prompt]                start it and ask what it supports (--prompt: also send one message)
   limeade agents enable <id> | disable <id>
   limeade agents remove <id>                         the file goes to Limeade's bin
+  limeade agents mcp <id> [--json]                   its MCP servers, and every server on Limeade's MCP list it could use
+  limeade agents mcp <id> set [<server>...]          exactly these (no names: none)
+  limeade agents mcp <id> add|remove <server>...
+  limeade agents mcp <id> check                      connect to each of its servers and say how it went
 --file - reads the definition from stdin. Built-in agents (Claude Code, Codex) are set up in Settings › Agents.`
 
 const BOOLEAN = new Set(['test', 'replace', 'prompt'])
@@ -96,8 +102,32 @@ export function entryText(e: AgentEntry): string {
   if (e.modes?.length && !e.capabilities?.modes?.note?.includes('Its modes')) lines.push(`Its modes: ${e.modes.join(', ')}`)
   if (e.models?.length) lines.push(`Its models: ${e.models.map((m) => m.id).join(', ')}`)
   // Options a mode can set (modes.<mode>.config), with the values each takes.
+  if (e.definition?.mcpServers?.length) lines.push(`Its MCP servers: ${e.definition.mcpServers.join(', ')} (limeade agents mcp ${e.id})`)
   if (e.configOptions?.length) lines.push('Its settings (set them per mode in modes.<mode>.config):', ...e.configOptions.map((o) => `  ${o.id}: ${o.values?.length ? o.values.join(', ') : 'any value'}`))
   return lines.join('\n')
+}
+
+const MCP_STATE: Record<McpServerStatus['state'], string> = {
+  ready: 'ready', unknown: 'not known yet', unsupported: 'NOT SUPPORTED', 'needs-key': 'NEEDS A KEY', missing: 'GONE', failed: 'FAILED',
+}
+
+/** An agent's MCP servers: the ones it has first, then the rest of the list it could take. */
+export function mcpText(v: AgentMcpView): string {
+  const t = v.transports
+  const yes = (b: boolean | null) => (b === null ? 'unknown' : b ? 'yes' : 'no')
+  const line = (s: McpServerStatus) => {
+    const check = s.check ? ` · last check ${s.check.ok ? 'ok' : 'FAILED'}: ${s.check.detail}` : ''
+    return [`  ${s.selected ? '[x]' : '[ ]'} ${s.id.padEnd(16)} ${(s.transport ?? '-').padEnd(5)} ${MCP_STATE[s.state]}${s.description ? ` · ${s.description}` : ''}${check}`,
+      ...(s.selected || s.state === 'unsupported' ? s.problems.map((p) => `        ${p}`) : [])].join('\n')
+  }
+  const picked = v.servers.filter((s) => s.selected)
+  const rest = v.servers.filter((s) => !s.selected)
+  return [
+    `${v.name} (${v.agent}) · MCP transports it takes: stdio yes, http ${yes(t.http)}, sse ${yes(t.sse)}`,
+    picked.length ? 'Its MCP servers (added to its own MCP setup each turn):' : 'It has no MCP servers from Limeade (its own MCP setup still applies).',
+    ...picked.map(line),
+    ...(rest.length ? ['On Limeade\'s MCP list (the MCP page), not given to it:', ...rest.map(line)] : []),
+  ].join('\n')
 }
 
 /** A connection test, step by step. */
@@ -190,6 +220,23 @@ async function main(argv: string[]): Promise<number> {
       await hub('DELETE', path(id))
       say(`Removed ${id}. Its file is in Limeade's bin if you want it back.`)
       return 0
+    }
+    case 'mcp': {
+      const id = needId()
+      const [verb, ...names] = words.slice(1)
+      let v: AgentMcpView
+      if (!verb || verb === 'show') v = (await hub('GET', `${path(id)}/mcp`)) as AgentMcpView
+      else if (verb === 'check') v = (await hub('POST', `${path(id)}/mcp/check`)) as AgentMcpView
+      else if (verb === 'set' || verb === 'add' || verb === 'remove' || verb === 'rm') {
+        if (verb !== 'set' && !names.length) throw new UsageError(`limeade agents mcp ${id} ${verb} <server>...`)
+        const now = verb === 'set' ? [] : ((await hub('GET', `${path(id)}/mcp`)) as AgentMcpView).selected
+        const servers = verb === 'set' ? names : verb === 'add' ? [...now, ...names.filter((n) => !now.includes(n))] : now.filter((n) => !names.includes(n))
+        v = (await hub('PUT', `${path(id)}/mcp`, { servers })) as AgentMcpView
+      } else throw new UsageError(USAGE)
+      if (asJson) return say(JSON.stringify(v, null, 2)), 0
+      say(mcpText(v))
+      // Something picked that a turn can't hand over (or that didn't connect): say so in the exit code.
+      return v.servers.some((s) => s.selected && ['unsupported', 'needs-key', 'missing', 'failed'].includes(s.state)) ? 1 : 0
     }
     default:
       say(USAGE)

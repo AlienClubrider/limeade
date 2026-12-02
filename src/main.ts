@@ -15,6 +15,8 @@ import { CodexAcp, codexAdapterEntry } from './adapters/codex-acp.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from './adapters/agent-definitions.ts'
 import { RegistryAcp, probeAcp } from './adapters/registry-acp.ts'
 import { AgentRegistry } from './app/agent-registry.ts'
+import { AgentMcp } from './app/agent-mcp.ts'
+import { checkMcpServer } from './adapters/mcp-check.ts'
 import { AgentCli, findAgentBin } from './adapters/agent-cli.ts'
 import { NpmInstall, quietCodex } from './adapters/agent-install.ts'
 import { CliSignIn } from './adapters/agent-sign-in.ts'
@@ -264,20 +266,29 @@ const trash = new Bin(join(stateDir, 'bin'))
 // <config>/agent-adapters/. Built-in Claude Code and Codex stay as they are and are listed alongside.
 const registryEnv: Record<string, string | undefined> = { ...quiet, ...fleetEnv }
 const registryPath = () => `${fleetEnv.PATH ?? env.PATH ?? ''}`
+const whichCommand = (command: string) => {
+  const p = findAgentBin(expandHome(command, home), agentsPrefix, registryPath())
+  try {
+    if (p) accessSync(p, fsConstants.X_OK)
+    return p
+  } catch {
+    return null
+  }
+}
+const keyValue = (name: string) => keys()[name] ?? process.env[name]
 const registry = new AgentRegistry({
   files: new AgentDefinitionFiles({ dir: join(configDir, 'agents'), trash }),
   discovery: new DiscoveryFiles(join(stateDir, 'agent-registry')),
   plugins: new AgentPlugins(join(configDir, 'agent-adapters')),
-  which: (command) => {
-    const p = findAgentBin(expandHome(command, home), agentsPrefix, registryPath())
-    try {
-      if (p) accessSync(p, fsConstants.X_OK)
-      return p
-    } catch {
-      return null
-    }
-  },
-  envValue: (name) => keys()[name] ?? process.env[name],
+  which: whichCommand,
+  envValue: keyValue,
+  // Servers from the MCP list (the MCP page) picked per agent (issue #23).
+  mcp: new AgentMcp({
+    servers: () => shared.mcpServers(),
+    keyValue,
+    which: whichCommand,
+    probe: (s) => checkMcpServer(s, { baseEnv: { ...process.env, ...registryEnv } }),
+  }),
   folder: (path) => {
     const p = resolve(expandHome(path, home))
     try {
@@ -287,7 +298,7 @@ const registry = new AgentRegistry({
     }
   },
   acp: (o) => new RegistryAcp({
-    def: o.def, bin: o.bin, agentEnv: o.env, ...(o.fixedCwd ? { fixedCwd: o.fixedCwd } : {}), discovered: o.discovered, remember: o.remember,
+    def: o.def, bin: o.bin, agentEnv: o.env, ...(o.fixedCwd ? { fixedCwd: o.fixedCwd } : {}), discovered: o.discovered, remember: o.remember, mcp: o.mcp,
     cwd: workDir, turnsDir, turnTimeoutMs: cfg.turnTimeoutMs, env: registryEnv, keys, addDirs: agentDirs,
     persona: (id: string) => shared.instructions(id),
   }),

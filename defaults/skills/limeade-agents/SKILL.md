@@ -1,6 +1,6 @@
 ---
 name: limeade-agents
-description: Add, test, turn on or off and remove the coding agents Limeade can run besides Claude Code and Codex (Gemini CLI, OpenCode or any agent that speaks ACP, the Agent Client Protocol, or one connected through an adapter plugin). Use when the user asks to add, connect, set up, register, check, test, fix, disable, enable or remove a coding agent in Limeade, or asks which agents Limeade has and what they can do.
+description: Add, test, turn on or off, give MCP servers to and remove the coding agents Limeade can run besides Claude Code and Codex (Gemini CLI, OpenCode or any agent that speaks ACP, the Agent Client Protocol, or one connected through an adapter plugin). Use when the user asks to add, connect, set up, register, check, test, fix, disable, enable or remove a coding agent in Limeade, or asks which agents Limeade has and what they can do, or wants an added agent to use MCP servers (tools such as GitHub) from the MCP page.
 ---
 <!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
 
@@ -29,6 +29,10 @@ If it says Limeade isn't answering, Limeade isn't running: tell the user.
 {{limeade}} agents test <id> [--prompt]            # start it and ask what it supports (--prompt also sends one short message)
 {{limeade}} agents enable <id>  |  disable <id>
 {{limeade}} agents remove <id>                     # its file goes to Limeade's bin
+{{limeade}} agents mcp <id>                        # its MCP servers, and the others on the MCP page it could use
+{{limeade}} agents mcp <id> add|remove <server>... # give it servers from the MCP page, or take them away
+{{limeade}} agents mcp <id> set [<server>...]      # exactly these (no names: none)
+{{limeade}} agents mcp <id> check                  # connect to each of its servers and say how it went
 ```
 
 `--file -` reads the definition from stdin, so a heredoc works: `--file - <<'DEF' … DEF`. Exit code 2 means the definition has errors: each is printed as `<path>: <message>` with how to fix it. Fix and run again. Exit code 1 means Limeade or the agent failed.
@@ -61,6 +65,16 @@ Only run `agents test <id> --prompt` if the user wants proof it answers: it send
 An agent that only has its own API, CLI or SDK needs an **adapter plugin**: a folder `agent-adapters/<name>/index.mjs` in Limeade's config folder (next to `limeade.env`) whose code turns Limeade's turns into the agent's calls. The definition then says `"transport": "adapter", "adapter": "<name>"` (and `options` for the plugin, never keys) instead of `command` and `args`. Limeade ships an example, `defaults/agent-adapters/echo-cli/`, in its app folder; its README explains the plugin interface.
 
 A plugin runs inside Limeade with all its access. Only install one the user asked for and whose source they trust; say so when you do. If you write one for them, tell them it's code you wrote and that they should read it.
+
+## MCP servers ("give Gemini my GitHub tools")
+
+An added ACP agent can use the MCP servers on Limeade's MCP page (the ones Claude Code and Codex share), picked by name. The servers and their keys stay on the MCP page; the agent's definition only lists names (`"mcpServers": ["github"]`), so never copy a server's command, URL or key into a definition.
+
+1. `agents mcp <id>` shows which servers it has and which others it could take, each with a state: `ready`, `not known yet` (run `agents test <id>` so Limeade learns which kinds of server the agent takes), `NOT SUPPORTED` (the agent can't take that kind of server, such as HTTP or SSE, or the server gets its headers from a command), `NEEDS A KEY` (the user saves it on the MCP page; never ask for it in chat), `GONE` (no longer on the MCP page) or `FAILED` (the last check couldn't connect).
+2. `agents mcp <id> add <server>`, then `agents mcp <id> check`. Tell the user plainly about every server that isn't ready and what to do. A chat turn on that agent stops with the same message until it's fixed or the server is taken away; Limeade never drops a server quietly.
+3. A server that isn't on the MCP page yet is added there first (by the user, or by you only if they asked).
+4. These servers are added to the agent's own MCP setup (its own config file still counts). If both have a server with the same name, the agent decides which wins, so tell the user to keep only one. Tool approvals don't change: the agent's MCP tools ask through the same approval cards, by the chat's mode.
+5. Built-in Claude Code and Codex get their MCP servers from the MCP page directly; plugin agents don't take them.
 
 ## Changing, turning off, removing
 

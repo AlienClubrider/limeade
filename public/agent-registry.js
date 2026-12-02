@@ -211,9 +211,70 @@
   const stepLabel = (s) => STEPS[s] || s
   const ms = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.max(0, Math.round(n))} ms`)
 
+  // ---- An agent's MCP servers (picked from the MCP page's list) ----
+
+  /** Each server state in words, and its tone: on (green), warn (amber), bad (red), '' (grey). */
+  const MCP_STATES = {
+    ready: ['Ready', 'on'],
+    unknown: ['Not checked', ''],
+    unsupported: ['Can’t use', 'warn'],
+    'needs-key': ['Needs a key', 'bad'],
+    missing: ['Not on the list', 'bad'],
+    failed: ['Can’t connect', 'bad'],
+  }
+  const TRANSPORT_WORDS = { stdio: 'local', http: 'HTTP', sse: 'SSE' }
+
+  /**
+   * The rows of an agent's MCP block, in the hub's order: { id, selected, exists, canPick, word, tone, line, notes, checked }.
+   * A server that isn't picked shows a state only when it would be a problem; one that can't be used can't be picked.
+   */
+  function mcpRows(m) {
+    return ((m && m.servers) || []).map((s) => {
+      const [word, tone] = MCP_STATES[s.state] || [s.state, '']
+      const quiet = !s.selected && (s.state === 'ready' || s.state === 'unknown')
+      const c = s.check
+      const checked = c && s.selected ? (c.ok ? `Connected in ${ms(c.ms)}` : '') : ''
+      const notes = [...(s.problems || [])] // already sentences, often starting with the server's id: left as they are
+      if (c && !c.ok && s.selected && c.detail && !notes.some((n) => n.includes(c.detail))) notes.push(sentence(c.detail))
+      return {
+        id: s.id,
+        selected: !!s.selected,
+        exists: s.exists !== false,
+        canPick: s.selected || (s.exists !== false && s.state !== 'unsupported'),
+        word: quiet ? '' : word,
+        tone: quiet ? '' : tone,
+        line: s.exists === false ? 'Removed from the MCP page' : s.transport === 'stdio' ? `local · ${s.description}` : s.description || '', // http/sse ones already start "http · …"
+        notes: s.selected || s.state === 'unsupported' ? notes : [],
+        checked,
+      }
+    })
+  }
+
+  /** The picked ids with one turned on (added at the end) or off; the order of the rest is kept. */
+  function mcpToggle(selected, id, on) {
+    const rest = (selected || []).filter((x) => x !== id)
+    return on ? [...rest, id] : rest
+  }
+
+  /** What kinds of server the agent takes, in one line. */
+  function mcpTransportsLine(t) {
+    const yes = ['local (stdio)']
+    const no = []
+    const unknown = []
+    for (const k of ['http', 'sse']) (t && t[k] === true ? yes : t && t[k] === false ? no : unknown).push(TRANSPORT_WORDS[k])
+    let line = `Takes ${yes.join(', ').replace(/, ([^,]*)$/, ' and $1')} servers.`
+    if (no.length) line += ` Not ${no.join(' or ')}.`
+    if (unknown.length) line += ` ${unknown.join(' and ')}: not known yet, run the connection test to find out.`
+    return line
+  }
+
+  /** The selected servers that will stop a turn, for the line above the list. */
+  const mcpBlocking = (m) => ((m && m.servers) || []).filter((s) => s.selected && ['unsupported', 'needs-key', 'missing'].includes(s.state))
+
   const api = {
     CAPS, APP_MODES, idFromName, splitArgs, joinArgs, textToEnv, envToText, textToModels, modelsToText,
     textToConfig, configToText, optionLines, formFrom, applyForm, fieldOf, problemLine, sentence, errorsIn, entryDot, entryLine, capWord, capRows, stepLabel, ms,
+    mcpRows, mcpToggle, mcpTransportsLine, mcpBlocking,
   }
   if (typeof window !== 'undefined') window.agentRegistryView = api
   if (typeof module !== 'undefined') module.exports = api

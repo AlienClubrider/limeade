@@ -2604,7 +2604,10 @@ function openAgentSetup(agentId) {
       const focused = document.activeElement && body.contains(document.activeElement) ? document.activeElement.type : null
       put(body,
         error ? h('div', { class: 'hint', style: 'color:var(--danger)' }, error) : null,
-        installCard(), signInCard(), tokenCard(), keyCard())
+        installCard(), signInCard(), tokenCard(), keyCard(),
+        h('div', { class: 'section' }, 'MCP servers'),
+        h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: () => { closeAllPages(); setTab('mcp') } },
+          h('span', { class: 'grow' }, h('div', {}, 'Uses the MCP page'), h('div', { class: 'small' }, `${v.name} gets every server there, with its keys`)), svg(ICON.chevR))))
       if (focused) body.querySelector(`input[type=${focused}]`)?.focus()
     }
     const refresh = async () => {
@@ -2668,6 +2671,9 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
     let error = null
     let testing = null // 'plain' | 'prompt' while a test runs
     let result = null
+    let mcp = null // GET /registry/agents/:id/mcp (ACP agents only)
+    let mcpError = null
+    let mcpBusy = null // 'save' | 'check'
 
     const row = (...kids) => h('div', { class: 'cardrow' }, ...kids)
     const actionRow = (title, small, onclick) => h('button', { class: 'cardrow', onclick, disabled: !!testing },
@@ -2686,6 +2692,7 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
         result = await api('POST', `/registry/agents/${encodeURIComponent(id)}/test`, { prompt })
         e = result.entry
         loadModels()
+        await loadMcp() // the test finds which kinds of MCP server it takes
       } catch (x) { result = { ok: false, steps: [], error: x.message } }
       testing = null
       paint()
@@ -2717,6 +2724,62 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
       rows.push(actionRow(result ? 'Test again' : 'Test the connection', e.transport === 'adapter' ? "Runs the plugin's own check. Spends nothing." : 'Starts it, opens a session and stops it. Spends nothing.', () => runTest(false)))
       rows.push(actionRow('Test with a short reply', 'Also asks it to reply "ok". Spends a little.', () => runTest(true)))
       return [h('div', { class: 'section' }, 'Connection test'), h('div', { class: 'card' }, rows)]
+    }
+
+    const mcpPath = () => `/registry/agents/${encodeURIComponent(id)}/mcp`
+    async function loadMcp() {
+      if (e?.transport !== 'acp') { mcp = null; return }
+      try { mcp = await api('GET', mcpPath()); mcpError = null } catch (x) { mcpError = x.message }
+    }
+    async function pickMcp(serverId, on) {
+      if (mcpBusy || !mcp) return
+      mcpBusy = 'save'
+      const servers = AR.mcpToggle(mcp.selected, serverId, on)
+      mcp = { ...mcp, servers: mcp.servers.map((s) => (s.id === serverId ? { ...s, selected: on } : s)) }
+      paint()
+      try { mcp = await api('PUT', mcpPath(), { servers }); mcpError = null; onAgentsEvent() } catch (x) { toast(x.message); await loadMcp() }
+      mcpBusy = null
+      paint()
+    }
+    async function checkMcp() {
+      if (mcpBusy) return
+      mcpBusy = 'check'
+      paint()
+      try { mcp = await api('POST', `${mcpPath()}/check`); mcpError = null } catch (x) { toast(x.message) }
+      mcpBusy = null
+      paint()
+    }
+    const toMcpPage = () => { closeAllPages(); setTab('mcp') }
+
+    /** Which of Limeade's MCP servers it gets, each with what stands in the way. */
+    function mcpCard() {
+      if (e.transport === 'adapter') return [h('div', { class: 'section' }, 'MCP servers'), h('div', { class: 'hint', style: 'padding-top:0' }, "Plugin agents don't take MCP servers from Limeade.")]
+      if (!mcp) return [h('div', { class: 'section' }, 'MCP servers'), mcpError ? h('div', { class: 'hint', style: 'padding-top:0;color:var(--danger)' }, mcpError) : h('div', { class: 'hint', style: 'padding-top:0' }, '…')]
+      const blocking = AR.mcpBlocking(mcp)
+      const rows = AR.mcpRows(mcp).map((r) => h('button', {
+        class: `cardrow reg-mcp${r.canPick ? '' : ' fixed'}`, role: 'switch', 'aria-checked': String(r.selected), 'aria-disabled': String(!r.canPick), disabled: !!mcpBusy,
+        onclick: () => r.canPick && pickMcp(r.id, !r.selected),
+      },
+        h('span', { class: 'grow' },
+          h('div', { class: 'reg-mcp-name' }, h('span', { class: 'mono' }, r.id), r.word ? h('span', { class: `reg-cap ${r.tone || 'unknown'}` }, r.word) : null),
+          r.line ? h('div', { class: 'small mono one' }, r.line) : null,
+          r.notes.map((n) => h('div', { class: `reg-problem${r.selected && (r.tone === 'bad' || r.tone === 'warn') ? '' : ' warn'}` }, n)),
+          r.checked ? h('div', { class: 'small', style: 'color:var(--good)' }, r.checked) : null),
+        h('span', { class: 'switch' + (r.selected ? ' on' : '') })))
+      const picked = mcp.selected.length
+      return [
+        h('div', { class: 'section' }, 'MCP servers'),
+        blocking.length ? h('div', { class: 'hint reg-problem', style: 'padding-top:0' }, `Chats with ${e.name} won't start until ${blocking.length === 1 ? `${blocking[0].id} is fixed or turned off` : `${blocking.length} servers are fixed or turned off`}.`) : null,
+        h('div', { class: 'card' },
+          rows.length ? rows : h('div', { class: 'cardrow' }, h('span', { class: 'grow small' }, 'No MCP servers yet.')),
+          mcpBusy === 'check'
+            ? h('div', { class: 'cardrow' }, h('span', { class: 'spin' }), h('span', { class: 'grow' }, h('div', {}, 'Checking…'), h('div', { class: 'small' }, 'Up to 15 seconds')))
+            : h('button', { class: 'cardrow', disabled: !!mcpBusy || !picked, onclick: checkMcp },
+              h('span', { class: 'grow' }, h('div', { class: 'linkbtn' }, 'Check connections'), h('div', { class: 'small' }, picked ? `Connects to ${picked === 1 ? 'the server' : `each of the ${picked}`} it gets. Spends nothing.` : 'Turn a server on first.'))),
+          h('button', { class: 'cardrow', onclick: toMcpPage },
+            h('span', { class: 'grow' }, h('div', {}, 'Add servers or keys'), h('div', { class: 'small' }, 'On the MCP page, shared with Claude Code and Codex')), svg(ICON.chevR))),
+        h('div', { class: 'hint' }, `${AR.mcpTransportsLine(mcp.transports)} These are added to ${e.name}'s own MCP setup; if a name is in both, ${e.name} decides which wins. Tool approvals work as before.`),
+      ]
     }
 
     function capsCard() {
@@ -2751,6 +2814,7 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
             h('span', { class: 'grow' }, h('div', {}, 'On'), h('div', { class: 'small' }, e.enabled ? (e.usable ? 'In the model picker' : "In the picker, but it can't start yet") : 'Listed here only: not in the picker, never started')),
             h('span', { class: 'switch' + (e.enabled ? ' on' : '') }))),
         testCard(),
+        mcpCard(),
         capsCard(),
         h('div', { class: 'section' }, 'Definition'),
         h('div', { class: 'card' },
@@ -2769,6 +2833,7 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
         if (!e) error = 'This agent was removed.'
       } catch (x) { error = x.message }
       paint()
+      if (e && !mcpBusy) { await loadMcp(); paint() }
     }
     watchAgents(page, refresh)
     paint()

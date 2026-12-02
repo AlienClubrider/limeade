@@ -3,10 +3,11 @@
 // them) and what an agent can do once it's known. Pure: no I/O.
 
 import type { Mode } from './chat.ts'
+import { mcpSelectionProblems } from './agent-mcp.ts'
 
 export const DEFINITION_KEYS = [
   'id', 'name', 'enabled', 'transport', 'command', 'args', 'adapter', 'options', 'cwd', 'env', 'models', 'modes',
-  'instructions', 'sessionMeta', 'config', 'effortConfig', 'capabilities',
+  'instructions', 'sessionMeta', 'config', 'effortConfig', 'capabilities', 'mcpServers',
 ] as const
 
 /** Ids a definition can't take: the built-in agents and words the app already uses. */
@@ -41,6 +42,8 @@ export interface AgentDefinition {
   config?: { configId: string; value: string }[]
   effortConfig?: string
   capabilities?: { images?: boolean; steering?: boolean }
+  /** Ids of servers on Limeade's MCP list handed to the agent each turn (issue #23). Never their settings or keys. */
+  mcpServers?: string[]
 }
 
 /** One app mode's complete settings on the agent: its ACP mode and the config options set with it. */
@@ -270,6 +273,7 @@ export function checkDefinition(raw: unknown, o: { file?: string; commandFound?:
       }
     }
   }
+  if (raw.mcpServers !== undefined) for (const [path, message] of mcpSelectionProblems(raw.mcpServers, transport)) err(path, message)
   return out
 }
 

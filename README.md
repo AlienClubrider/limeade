@@ -204,6 +204,30 @@ the agent, from its key store, `~/.config/limeade/limeade.env` (`GEMINI_API_KEY=
 or the environment it started with. A key written straight into a definition is refused with how to fix it.
 An agent with its own sign-in (its own login command) needs no `env` at all.
 
+### MCP servers for added agents
+
+An added ACP agent can use the MCP servers on the **MCP page** (the ones Claude Code and Codex share), so
+you set each server and its key up once. Pick them per agent in Settings › Coding agents, ask the Assistant
+("give Gemini the GitHub server"), or:
+
+```
+limeade agents mcp <id>                         its servers, and the others it could use, with their state
+limeade agents mcp <id> add|remove <server>...  set [<server>...] for exactly these
+limeade agents mcp <id> check                   connect to each and say how it went
+```
+
+The definition only names them, `"mcpServers": ["github"]`; commands, URLs and keys stay on the MCP page, and
+keys are filled in only when the agent starts. Every new, resumed or reopened session gets them.
+
+- An agent takes local (stdio) servers; HTTP and SSE ones only if it says so when Limeade connects to it (run
+  its connection test to find out). A server it can't take, one whose key isn't saved, one that gets its
+  headers from a command (`headersHelper`) or one no longer on the MCP page stops the turn with a message that
+  says what to fix. Nothing is dropped quietly.
+- They're added to the agent's own MCP setup, which keeps working. If both have a server with the same name,
+  the agent decides which wins: keep one.
+- Tool approvals are unchanged: the agent's MCP tools ask through the same approval cards, by the chat's mode.
+- Built-in Claude Code and Codex keep getting their servers from the MCP page; plugin agents don't take them.
+
 ### An agent without ACP (adapter plugins)
 
 An agent with only its own API, CLI or SDK is connected by a plugin: a folder

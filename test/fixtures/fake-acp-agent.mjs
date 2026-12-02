@@ -7,6 +7,7 @@
 //   FAKE_AGENT_MODELS    model ids it can switch to by session/set_model ("" for none)
 //   FAKE_AGENT_OPTIONS   permission option kinds it offers (default allow_once,allow_always,reject_once)
 //   FAKE_AGENT_IMAGES    1: says it takes images
+//   FAKE_AGENT_MCP       MCP transports it says it takes besides stdio, comma separated ("http,sse")
 //   FAKE_AGENT_CONFIG    session config options, "id=v1|v2;id2=…" (the first value is where a session starts;
 //                        values are kept in the session, so one turn's settings stay unless set again)
 //   FAKE_AGENT_BARE_SET  1: set_config_option answers {} (no configOptions)
@@ -97,6 +98,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
           loadSession: sessionsMode === 'load',
           ...(sessionsMode === 'resume' ? { sessionCapabilities: { resume: {} } } : {}),
           promptCapabilities: { image: process.env.FAKE_AGENT_IMAGES === '1' },
+          mcpCapabilities: Object.fromEntries((process.env.FAKE_AGENT_MCP ?? '').split(',').filter(Boolean).map((t) => [t, true])),
         },
       } })
     case 'session/new':

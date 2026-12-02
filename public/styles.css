@@ -577,3 +577,7 @@ a.cardrow { color: inherit; text-decoration: none }
 }
 .reg-seg button { height: 42px; padding: 0 }
 .reg-general > * { margin-top: 12px }
+.reg-cap.bad { color: var(--danger) } .reg-cap.on { color: var(--good) } .reg-cap.warn { color: var(--warn) }
+.reg-mcp-name { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap } .reg-mcp-name .reg-cap { font-size: 13px }
+.reg-mcp .reg-problem { margin-top: 3px }
+.reg-mcp.fixed { cursor: default } .reg-mcp.fixed .switch { opacity: .4 }
