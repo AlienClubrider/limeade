@@ -1,8 +1,13 @@
-// Claude runs through the Claude Code CLI or through ACP, picked per turn by a setting (Settings › Claude).
-// A kept turn is picked up by the engine that started it, whatever the setting says now.
+// Claude runs through ACP, or through the Claude Code CLI where the hub's settings say `claudeAcp: off`,
+// picked per turn. A kept turn is picked up by the engine that started it, whatever the setting says now.
 
 import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { ACP_HANDLE_PREFIX } from './claude-acp.ts'
+
+/** ACP unless the settings turn it off: an unset value (a fresh install, or one from before ACP was the default) is on. */
+export function claudeOnAcp(settings: { claudeAcp?: string }): boolean {
+  return settings.claudeAcp !== 'off'
+}
 
 export class ChosenEngine implements TurnEngine {
   private o: { cli: TurnEngine; acp: TurnEngine; useAcp: () => boolean }

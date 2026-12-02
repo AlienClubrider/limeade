@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AcpReplyReader, ClaudeAcp, acpMode, acpPrompt, approvalFor, optionFor, sessionParams } from '../src/adapters/claude-acp.ts'
-import { ChosenEngine } from '../src/adapters/engine-choice.ts'
+import { ChosenEngine, claudeOnAcp } from '../src/adapters/engine-choice.ts'
 import type { EngineEvent, Steer, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
@@ -240,6 +240,12 @@ test('a permission prompt open when the hub died is asked again, and the answer 
   }))
   assert.equal(events.filter((e) => e.type === 'approval').length, 1)
   assert.equal(r?.text, 'one two three four five six (allow-once)')
+})
+
+test('Claude runs through ACP by default: a fresh install, an install from before, and one turned on; off only when set off', () => {
+  assert.equal(claudeOnAcp({}), true)
+  assert.equal(claudeOnAcp({ claudeAcp: 'on' }), true)
+  assert.equal(claudeOnAcp({ claudeAcp: 'off' }), false)
 })
 
 test('a kept turn is picked up by the engine that started it, whatever the setting says now', async () => {

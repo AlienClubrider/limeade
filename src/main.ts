@@ -10,7 +10,7 @@ import { applyEnvFiles, expandHome, hubConfig } from './config.ts'
 import { Conversations } from './app/conversations.ts'
 import { ClaudeCli, type LocalEndpoint } from './adapters/claude-cli.ts'
 import { ClaudeAcp, adapterEntry } from './adapters/claude-acp.ts'
-import { ChosenEngine } from './adapters/engine-choice.ts'
+import { ChosenEngine, claudeOnAcp } from './adapters/engine-choice.ts'
 import { CodexAcp, codexAdapterEntry } from './adapters/codex-acp.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from './adapters/agent-definitions.ts'
 import { RegistryAcp, probeAcp } from './adapters/registry-acp.ts'
@@ -202,8 +202,9 @@ const localCli = new ClaudeCli({
 
 claudeCli.sweep()
 
-// The same turns through ACP (the Claude ACP adapter driving the same Claude Code), when Settings says so.
-// Off by default; the sessions are the same either way.
+// The same turns through ACP (the Claude ACP adapter driving the same Claude Code): the default. The CLI path
+// stays for turns a keeper started on it and for an install that set `claudeAcp: off` (PUT /settings); the
+// sessions are the same either way.
 const acpOptions = {
   adapter: { bin: process.execPath, args: [adapterEntry()] },
   claudeBin,
@@ -214,7 +215,7 @@ const acpOptions = {
   keys,
   addDirs: agentDirs,
 }
-const useAcp = () => settings.get().claudeAcp === 'on'
+const useAcp = () => claudeOnAcp(settings.get())
 const claudeTurns = new ChosenEngine({ cli: claudeCli, acp: new ClaudeAcp(acpOptions), useAcp })
 // Local models never get a saved Anthropic key: their own environment, not Claude's.
 const localWithTools = new ChosenEngine({ cli: localCli, acp: new ClaudeAcp({ ...acpOptions, env: { ...quiet, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...fleetEnv }, endpoint: localEndpoint }), useAcp })

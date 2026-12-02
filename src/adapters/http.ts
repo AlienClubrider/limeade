@@ -30,6 +30,7 @@ import { homedir } from 'node:os'
 import type { ClaudeHealth } from '../app/claude-health.ts'
 import type { SharedConfig } from '../app/shared-config.ts'
 import type { Monitors } from '../app/monitors.ts'
+import { claudeOnAcp } from './engine-choice.ts'
 
 export interface HttpOptions {
   key: string
@@ -48,7 +49,7 @@ export interface HttpOptions {
   agents?: Agents | null
   /** Agents added by configuration (issue #20). */
   registry?: AgentRegistry | null
-  /** Hub settings the user changes in Settings (claudeAcp: 'on' runs Claude through ACP). */
+  /** Hub settings (claudeAcp: 'off' runs Claude through the CLI instead of ACP; no longer in the app). */
   settings?: KeyValue | null
   toolbox: { url: string; key: string } | null
   /** Skills, agents and MCP servers for Claude Code and Codex together; served here instead of by Toolbox. */
@@ -116,7 +117,7 @@ export function createHub(o: HttpOptions): Server {
   /** What Settings shows besides notifications: this computer's name, the Ollama address (when it's used directly). */
   function hubSettings() {
     return {
-      claudeAcp: o.settings?.get().claudeAcp === 'on',
+      claudeAcp: claudeOnAcp(o.settings?.get() ?? {}),
       machine: o.machineName ?? 'This computer',
       // No Cloudflare Access: Limeade is only on this computer, and phone access is the user's own setup.
       localOnly: !o.access,

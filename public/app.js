@@ -1171,7 +1171,13 @@ function openLocalModels() {
     page.append(pageBar('Local Models', 'Ollama on your machines'), body)
     loadLocalMachines()
     return () => {
-      if (S.local.error && !S.local.machines) return put(body, h('div', { class: 'note' }, S.local.error))
+      // Where Limeade finds Ollama, when it talks to one directly (no LiteLLM): fixable even when it isn't answering.
+      const address = S.hub?.ollamaUrl !== undefined ? [
+        h('div', { class: 'section' }, 'Ollama address'),
+        h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: () => editOllama(S.hub.ollamaUrl, (r) => { S.hub = r; loadLocalMachines() }) },
+          h('span', { class: 'grow' }, h('div', { class: 'mono' }, S.hub.ollamaUrl), h('div', { class: 'small' }, 'Where Limeade finds Ollama')), svg(ICON.chevR))),
+      ] : null
+      if (S.local.error && !S.local.machines) return put(body, h('div', { class: 'note' }, S.local.error), address)
       if (!S.local.machines) return put(body, h('div', { class: 'working' }, h('span', { class: 'spin' })))
       put(body, S.local.machines.map((m) => [
         h('div', { class: 'section machine-head' }, h('span', { class: 'dot' + (m.online ? ' on' : '') }),
@@ -1190,7 +1196,7 @@ function openLocalModels() {
           m.online && !m.models.length ? h('div', { class: 'cardrow' }, h('div', { class: 'grow small' }, 'No chat models yet.')) : null,
           m.online ? h('button', { class: 'cardrow', disabled: m.pull?.state === 'pulling', onclick: () => openAddModel(m.id) },
             svg(ICON.plus), h('div', { class: 'grow' }, 'Add a model'), svg(ICON.chevR)) : null),
-      ]), h('div', { class: 'hint' }, 'Models that can use tools work in Claude Code with your files; the rest are marked Chat only. Embedding models power search tools and stay out of the model picker.'))
+      ]), h('div', { class: 'hint' }, 'Models that can use tools work in Claude Code with your files; the rest are marked Chat only. Embedding models power search tools and stay out of the model picker.'), address)
     }
   })
 }
@@ -2277,55 +2283,46 @@ function openSettings() {
       } catch (e) { toast(e.message) }
     }
 
-    /** A fresh install's first steps, until they're done or put away. */
-    function gettingStarted() {
-      if (!hubSettings?.localOnly || !agentList || localStorage.getItem('setupDone')) return null
-      const agentReady = agentList.some((v) => v.status.installed && v.status.signedIn)
-      const localReady = S.models.some((g) => g.engine === 'local' && g.online && g.models.length)
-      const steps = [
-        [agentReady, 'Set up Claude Code or Codex', 'Install and sign in, in one tap each', () => openAgentSetup(agentList.find((v) => !v.status.signedIn)?.agent || 'claude')],
-        ...(hubSettings.ollamaUrl !== undefined ? [[localReady, 'Connect Ollama', localReady ? 'Local models are ready' : 'For local models; skip if you don\'t use them', () => openLocalModels()]] : []),
-        [false, 'Add your MCP servers and keys', 'Optional: tools like Jira or GitHub, shared by both agents', () => { closePage(); setTab('mcp') }],
-        [!!push.sub, 'Turn on notifications', 'Worker news and approvals on this device', () => push.supported && !push.sub && turnOn()],
-      ]
+    const toggle = (label, on, onChange, small) => h('button', { class: 'cardrow', role: 'switch', 'aria-checked': String(!!on), onclick: () => onChange(!on) },
+      h('span', { class: 'grow' }, h('div', {}, label), small ? h('div', { class: 'small' }, small) : null), h('span', { class: 'switch' + (on ? ' on' : '') }))
+
+    /** Claude Code and Codex once they're installed, then the agents added by configuration, then "Add an agent". */
+    function agentsCard() {
+      if (!agentList) return h('div', { class: 'hint', style: 'padding-top:0' }, '…')
+      const here = agentList.filter((v) => v.status.installed || v.install?.running)
       return [
-        h('div', { class: 'section' }, 'Get started'),
-        h('div', { class: 'card' }, steps.map(([done, label, small, go]) =>
-          h('button', { class: 'cardrow', onclick: go }, h('span', { class: `dot${done ? ' on' : ''}` }),
-            h('span', { class: 'grow' }, h('div', {}, label), h('div', { class: 'small' }, small)), svg(ICON.chevR))),
-          h('button', { class: 'cardrow', onclick: () => { localStorage.setItem('setupDone', '1'); paint() } }, h('span', { class: 'grow', style: 'color:var(--muted)' }, 'Hide these steps'))),
-        h('div', { class: 'hint' }, 'Your Assistant works once one agent is signed in, or with a local model that uses tools.'),
+        h('div', { class: 'card' },
+          here.map((v) => {
+            const state = builtInState(v, v.agent === 'claude' ? health : null)
+            return h('button', { class: 'cardrow', onclick: () => openAgentSetup(v.agent) },
+              h('span', { class: `dot${state.dot ? ` ${state.dot}` : ''}` }),
+              h('span', { class: 'grow' }, h('div', {}, v.name), h('div', { class: 'small one' }, state.line)),
+              svg(ICON.chevR))
+          }),
+          registryRows(registry),
+          h('button', { class: 'cardrow', onclick: () => openAddAgent(agentList, registry) },
+            h('span', { class: 'grow linkbtn' }, 'Add an agent'), svg(ICON.plus))),
+        h('div', { class: 'hint' }, 'Green is on and in use, grey is off or not signed in yet, red needs fixing. Tap one for its sign-in, models and MCP servers. Your Assistant can add, test and remove agents for you too: just ask it.'),
+        registryPlugins(registry),
       ]
     }
 
-    const toggle = (label, on, onChange) => h('button', { class: 'cardrow', onclick: () => onChange(!on) }, h('span', { class: 'grow' }, label), h('span', { class: 'switch' + (on ? ' on' : '') }))
-
-    function paint() {
-      const dark = document.documentElement.dataset.theme !== 'light'
-      put(body,
-        gettingStarted(),
-        // Claude first: its sign-in lines turn red when something needs you.
-        h('div', { class: 'section' }, 'Claude'),
-        health || hubSettings ? h('div', { class: 'card' },
-          claudeSignInLines(health),
-          hubSettings ? toggle('Run Claude through ACP', hubSettings.claudeAcp, async (v) => {
-            try { hubSettings = await api('PUT', '/settings', { claudeAcp: v }); paint() } catch (e) { toast(e.message) }
-          }) : null) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
-        hubSettings ? h('div', { class: 'hint' }, 'Run Claude through ACP is a preview. The next message in any chat uses it; chats and their history stay the same either way.') : null,
-        h('div', { class: 'section' }, 'Notifications'),
-        !push.supported
-          ? h('div', { class: 'hint', style: 'padding-top:0' }, isApple && !standalone
-            ? 'On iPhone, notifications work once Limeade is on your Home Screen: Share › Add to Home Screen, then open it from there.'
-            : "This browser can't show notifications.")
-          : h('div', { class: 'card' },
-            push.sub ? [
-              toggle('Work is done', push.kinds.done, (v) => setKind('done', v)),
-              toggle('A worker needs me', push.kinds.needs, (v) => setKind('needs', v)),
-              toggle('A command needs approval', push.kinds.approval, (v) => setKind('approval', v)),
-              h('button', { class: 'cardrow', onclick: test }, h('span', { class: 'grow linkbtn' }, 'Send a test')),
-              h('button', { class: 'cardrow', onclick: turnOff }, h('span', { class: 'grow', style: 'color:var(--muted)' }, 'Turn off on this device')),
-            ] : h('button', { class: 'cardrow', onclick: turnOn }, h('span', { class: 'grow' }, h('div', { class: 'linkbtn' }, 'Turn on notifications'), h('div', { class: 'small' }, 'For this device. Approvals can be answered from the notification.')))),
-        push.supported && !push.sub && isApple && !standalone ? h('div', { class: 'hint' }, 'On iPhone, add Limeade to your Home Screen first (Share › Add to Home Screen).') : null,
+    /** On or off for this device; while on, what to be told about and a test. */
+    function notificationsCard() {
+      if (!push.supported) {
+        return h('div', { class: 'hint', style: 'padding-top:0' }, isApple && !standalone
+          ? 'On iPhone, notifications work once Limeade is on your Home Screen: Share › Add to Home Screen, then open it from there.'
+          : "This browser can't show notifications.")
+      }
+      return [
+        h('div', { class: 'card' },
+          toggle('On this device', !!push.sub, (v) => (v ? turnOn() : turnOff()), push.sub ? null : 'Worker news and approvals, answered from the notification'),
+          push.sub ? [
+            toggle('Work is done', push.kinds.done, (v) => setKind('done', v)),
+            toggle('A worker needs me', push.kinds.needs, (v) => setKind('needs', v)),
+            toggle('A command needs approval', push.kinds.approval, (v) => setKind('approval', v)),
+            h('button', { class: 'cardrow', onclick: test }, h('span', { class: 'grow linkbtn' }, 'Send a test')),
+          ] : null),
         // Only where there's another assistant to choose (a server with its own fleet scripts).
         fleetFixed ? null : [
           h('div', { class: 'subsection' }, 'Worker updates go to'),
@@ -2335,28 +2332,17 @@ function openSettings() {
             } }, label))) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
           h('div', { class: 'hint' }, 'One assistant handles worker news at a time.'),
         ],
+      ]
+    }
+
+    function paint() {
+      const dark = document.documentElement.dataset.theme !== 'light'
+      put(body,
         // "Coding agents", not "Agents": the drawer's Agents page is the Assistant's own agents.
         h('div', { class: 'section' }, 'Coding agents'),
-        agentList ? h('div', { class: 'card' }, agentList.map((v) =>
-          h('button', { class: 'cardrow', onclick: () => openAgentSetup(v.agent) },
-            h('span', { class: `dot${v.status.installed && v.status.signedIn ? ' on' : ''}` }),
-            h('span', { class: 'grow' }, h('div', {}, v.name), h('div', { class: 'small' }, agentLine(v))),
-            svg(ICON.chevR))),
-          registryRows(registry)) : h('div', { class: 'hint', style: 'padding-top:0' }, '…'),
-        registry ? h('div', { class: 'hint' }, 'Add any agent that speaks ACP, or one through a plugin. Your Assistant can add, test and remove them for you too: just ask it.') : null,
-        registryPlugins(registry),
-        h('div', { class: 'section' }, 'Assistant'),
-        h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: async () => {
-          try { await api('POST', '/chats/assistant/new-session'); await loadAssistant(); toast('The next message starts a fresh conversation') } catch (e) { toast(e.message) }
-        } }, h('span', { class: 'grow' }, 'Start a fresh conversation'))),
-        hubSettings?.ollamaUrl !== undefined ? [
-          h('div', { class: 'section' }, 'Local models'),
-          h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: () => editOllama(hubSettings.ollamaUrl, (r) => { hubSettings = r; S.hub = r; paint() }) },
-            h('span', { class: 'grow' }, h('div', {}, 'Ollama address'), h('div', { class: 'small' }, hubSettings.ollamaUrl)), svg(ICON.chevR)),
-            h('button', { class: 'cardrow', onclick: () => openLocalModels() },
-              h('span', { class: 'grow' }, h('div', {}, 'Models'), h('div', { class: 'small' }, 'Add and remove them on the Local models page')), svg(ICON.chevR))),
-          h('div', { class: 'hint' }, 'Where Limeade finds Ollama.'),
-        ] : null,
+        agentsCard(),
+        h('div', { class: 'section' }, 'Notifications'),
+        notificationsCard(),
         h('div', { class: 'section' }, 'Appearance'),
         h('div', { class: 'card' }, toggle('Dark theme', dark, (v) => {
           document.documentElement.dataset.theme = v ? 'dark' : 'light'
@@ -2392,7 +2378,7 @@ function openSettings() {
   }, { fromList: true })
 }
 
-/** Settings › Local models: where Ollama is (this computer's by default). */
+/** Local models › Ollama address: where Ollama is (this computer's by default). */
 function editOllama(current, done) {
   const input = h('input', { value: current, maxlength: 300, inputmode: 'url', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Ollama address' })
   const save = async () => {
@@ -2463,20 +2449,19 @@ function tokenWord(t) {
   return t.endsOn ? `OK until about ${longDate(t.endsOn)}` : HEALTH_WORD[t.state]
 }
 
-/** Settings › Claude: its sign-in and background token, one row each; a tap opens Claude's page to fix them. */
-function claudeSignInLines(health) {
-  if (!health) return null
-  const line = (on, title, small) => h('button', { class: 'cardrow', onclick: () => openAgentSetup('claude') },
-    h('span', { class: `dot${on ? ' on' : on === false ? ' bad' : ''}` }),
-    h('span', { class: 'grow' }, h('div', {}, title), small ? h('div', { class: 'small' }, small) : null), svg(ICON.chevR))
-  const l = health.login
-  const t = health.token
-  const loginOn = l.state === 'ok' ? true : l.state === 'needs-you' ? false : null
-  const tokenOn = t.state === 'ok' && !(t.daysLeft !== null && t.daysLeft <= 30) ? true : t.state === 'none' ? null : t.state === 'unknown' ? null : false
-  return [
-      line(loginOn, `Claude sign-in: ${HEALTH_WORD[l.state]}`, l.state === 'needs-you' ? 'Tap to sign in again' : health.checking ? 'Checking…' : l.checkedAt ? `Checked ${ago(l.checkedAt)}` : null),
-      line(tokenOn, `Background token: ${tokenWord(t)}`, t.state === 'needs-you' || tokenOn === false ? 'Tap to renew it' : 'For monitors and other unattended runs'),
-  ]
+/**
+ * Claude Code's or Codex's row in Settings, by the same rule as added agents: green when it's in use (installed
+ * and signed in), red when something's wrong (Claude's sign-in or background token stopped working), grey when
+ * it isn't in use yet (installing, or never signed in).
+ */
+function builtInState(v, health) {
+  const st = v.status
+  if (v.install?.running || !st.installed) return { dot: '', line: agentLine(v) }
+  if (!st.signedIn) return { dot: '', line: `${st.version ? `${st.version} · ` : ''}Not in use: sign in to turn it on` }
+  if (health?.login.state === 'needs-you') return { dot: 'bad', line: 'Sign-in stopped working · tap to sign in again' }
+  const t = health?.token
+  if (t && (t.state === 'needs-you' || (t.daysLeft !== null && t.daysLeft <= 30))) return { dot: 'bad', line: `Background token: ${tokenWord(t)} · tap to renew` }
+  return { dot: 'on', line: agentLine(v) }
 }
 
 function openAgentSetup(agentId) {
@@ -2627,7 +2612,7 @@ function openAgentSetup(agentId) {
 
 const AR = window.agentRegistryView
 
-/** Settings: one row per added agent (the built-ins have their own rows above), then "Add an agent". */
+/** Settings: one row per added agent (the built-ins have their own rows above). */
 function registryRows(registry) {
   if (!registry) return null
   return [
@@ -2636,9 +2621,27 @@ function registryRows(registry) {
         h('span', { class: `dot${AR.entryDot(e) ? ` ${AR.entryDot(e)}` : ''}` }),
         h('span', { class: 'grow' }, h('div', {}, e.name), h('div', { class: 'small one' }, AR.entryLine(e))),
         svg(ICON.chevR))),
-    h('button', { class: 'cardrow', onclick: () => openAgentEditor(null, registry.adapters) },
-      h('span', { class: 'grow linkbtn' }, 'Add an agent'), svg(ICON.plus)),
   ]
+}
+
+/** Agents Limeade knows how to add in one step: its definition, filled into the form. */
+const AGENT_PRESETS = [
+  { id: 'gemini', name: 'Gemini CLI', hint: 'Google\'s coding agent. Install it and sign in to it first.', definition: { id: 'gemini', name: 'Gemini CLI', transport: 'acp', command: 'gemini', args: ['--acp'] } },
+]
+
+/** Settings › Add an agent: Claude Code or Codex while they aren't installed, a known agent, or any other. */
+function openAddAgent(agentList, registry) {
+  const added = new Set((registry?.agents || []).map((e) => e.id))
+  const go = (fn) => () => { el.close(); setTimeout(fn, 0) }
+  const option = (name, hint, onclick) => h('button', { class: 'pick', onclick },
+    h('span', {}, h('div', { class: 'name' }, name), h('div', { class: 'hint2' }, hint)))
+  const el = sheet('Add an agent', 'Limeade runs each one the same way: chats, approvals, models and MCP servers.',
+    // One that's installed is already a row in Settings, signed in or not.
+    (agentList || []).filter((v) => !v.status.installed && !v.install?.running).map((v) =>
+      option(v.name, 'Install and sign in, in one tap each', go(() => openAgentSetup(v.agent)))),
+    AGENT_PRESETS.filter((p) => !added.has(p.id)).map((p) => option(p.name, p.hint, go(() => openAgentEditor(null, registry?.adapters || [], p.definition)))),
+    option('Another agent', 'Any agent that speaks ACP, or one through a plugin', go(() => openAgentEditor(null, registry?.adapters || []))),
+    h('div', { class: 'hint picker-foot' }, 'Or ask your Assistant: "add Gemini to Limeade".'))
 }
 
 /** Settings: the adapter plugins found in agent-adapters/, with any that failed to load and why. */
@@ -2844,13 +2847,13 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
 }
 
 /** Add or change an agent: a form for the common fields, or the whole definition as JSON. Checked as you type. */
-function openAgentEditor(entry, adapters = []) {
+function openAgentEditor(entry, adapters = [], preset = null) {
   openPage((page) => {
     page.classList.add('full-page', 'settings-page')
     const isNew = !entry
-    let def = entry?.definition ? structuredClone(entry.definition) : { transport: 'acp' }
+    let def = structuredClone(entry?.definition || preset || { transport: 'acp' })
     let mode = 'form'
-    let idTouched = !isNew
+    let idTouched = !isNew || !!preset
     let problems = []
     let jsonError = null
     let saving = false

@@ -47,16 +47,16 @@ with its telemetry off (a Codex you already set up keeps your config).
 
 ## First run
 
-Open **Settings** (the gear). **Get started** lists what's left:
+Open **Settings** (the gear):
 
-1. **Set up Claude Code or Codex**: Settings › Coding agents finds them if they're installed, installs a missing
-   one in one tap, and signs in with a link (your subscription) or an API key. Limeade never copies their
-   sign-ins; each agent keeps its own.
-2. **Connect Ollama** (optional): Limeade looks for Ollama at `http://localhost:11434`. Change the address
-   in Settings › Local models if it runs elsewhere. The **Local models** page lists what's installed and adds
-   models from the Ollama library.
-3. **Add your MCP servers and keys** (optional): on the **MCP** page. Keys go to the Keychain.
-4. **Turn on notifications** for this browser.
+1. **Coding agents**: Claude Code and Codex show here once they're installed, green when they're ready.
+   **Add an agent** installs a missing one in one tap (or adds another, such as Gemini CLI), and its page signs
+   in with a link (your subscription) or an API key. Limeade never copies their sign-ins; each agent keeps its own.
+2. **Notifications**: turn them on for this browser.
+
+Optional: Limeade looks for Ollama at `http://localhost:11434`; change the address on the **Local models** page
+if it runs elsewhere. That page also lists what's installed and adds models from the Ollama library. MCP
+servers and their keys go on the **MCP** page (keys go to the Keychain).
 
 A new install also gets a default **Assistant** persona in both agents (`~/.claude/agents/assistant.md` and
 `~/.codex/agents/assistant.toml`), unless you already have one. Pick its model with the chip under the message

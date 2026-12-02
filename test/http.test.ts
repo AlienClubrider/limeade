@@ -437,15 +437,17 @@ test('local models: list, pull, cancel and remove go to the right machine; bad n
   }
 })
 
-test('the Claude-through-ACP setting is off until turned on, and only takes true or false', async () => {
+test('Claude runs through ACP until the setting is turned off, and the setting only takes true or false', async () => {
   let data: Record<string, string> = {}
   const settings = { get: () => data, set: async (k: string, v: string) => { data = { ...data, [k]: v } } }
   const h = await start({ settings })
   try {
-    assert.equal((await (await h.call('/settings')).json()).claudeAcp, false)
+    assert.equal((await (await h.call('/settings')).json()).claudeAcp, true)
     assert.equal((await h.call('/settings', { method: 'PUT', body: JSON.stringify({ claudeAcp: 'yes' }) })).status, 400)
-    assert.equal((await (await h.call('/settings', { method: 'PUT', body: JSON.stringify({ claudeAcp: true }) })).json()).claudeAcp, true)
-    assert.equal(data.claudeAcp, 'on')
+    assert.equal((await (await h.call('/settings', { method: 'PUT', body: JSON.stringify({ claudeAcp: false }) })).json()).claudeAcp, false)
+    assert.equal(data.claudeAcp, 'off')
+    assert.equal((await (await h.call('/settings')).json()).claudeAcp, false)
+    await h.call('/settings', { method: 'PUT', body: JSON.stringify({ claudeAcp: true }) })
     assert.equal((await (await h.call('/settings')).json()).claudeAcp, true)
   } finally {
     h.close()

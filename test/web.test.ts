@@ -167,24 +167,24 @@ test('a whole-width page like Settings scrolls with the pointer over its side ma
   assert.doesNotMatch(app, /class: 'pagebody[^']*', style: '[^']*padding:/)
 })
 
-test('Settings keeps every control, in its groups: Claude, Notifications, Coding agents, Assistant, Local models, Appearance, Connection', () => {
+test('Settings is one card per group: coding agents, notifications, appearance, connection, and keeps every control', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
-  const start = app.indexOf('function openSettings()')
-  const settings = app.slice(start, app.indexOf('\n}\n', start))
+  const fn = (name: string) => { const at = app.indexOf(`function ${name}(`); assert.ok(at >= 0, name); return app.slice(at, app.indexOf('\n}\n', at)) }
+  const settings = fn('openSettings')
   const sections = [...settings.matchAll(/class: 'section' \}, '([^']+)'/g)].map((m) => m[1])
-  assert.deepEqual(sections, ['Get started', 'Claude', 'Notifications', 'Coding agents', 'Assistant', 'Local models', 'Appearance', 'Connection'])
-  // each control sits under its group's heading (and after the one before it)
-  const under = (section: string, ...needles: string[]) => {
-    const from = settings.indexOf(`class: 'section' }, '${section}'`)
-    for (const n of needles) assert.ok(settings.indexOf(n, from) > from, `${n} under ${section}`)
-  }
-  under('Claude', 'claudeSignInLines(health)', "'Run Claude through ACP'")
-  under('Notifications', "'Work is done'", "'A worker needs me'", "'A command needs approval'", "'Send a test'", "'Turn off on this device'", "'Turn on notifications'", "'Worker updates go to'", "'/fleet-mode'")
-  under('Coding agents', 'openAgentSetup(v.agent)', 'registryRows(registry)', 'registryPlugins(registry)')
-  under('Assistant', "'/chats/assistant/new-session'")
-  under('Local models', 'editOllama(', 'openLocalModels()')
-  under('Appearance', "'Dark theme'")
-  under('Connection', 'hubName()', 'phoneHowTo')
-  // the Claude rows and the plugins come without a heading of their own now
+  assert.deepEqual(sections, ['Coding agents', 'Notifications', 'Appearance', 'Connection'])
+  const has = (where: string, label: string, ...needles: string[]) => { for (const n of needles) assert.ok(where.includes(n), `${n} in ${label}`) }
+  // one row per agent (Claude Code, Codex, added ones), each opening its own page; adding goes through one sheet
+  has(settings, 'Settings', 'openAgentSetup(v.agent)', 'builtInState(v,', 'registryRows(registry)', 'registryPlugins(registry)', "'Add an agent'", 'openAddAgent(')
+  has(fn('openAddAgent'), 'Add an agent', 'openAgentSetup(v.agent)', 'AGENT_PRESETS', "'Another agent'", 'openAgentEditor(null')
+  // Claude's sign-in, background token, API key and MCP servers are on its own page
+  has(fn('openAgentSetup'), "Claude's page", 'signInCard()', 'tokenCard()', 'keyCard()', "'MCP servers'")
+  // notifications: one switch for this device, and while it's on, the kinds and a test
+  has(settings, 'Settings', "'On this device'", 'turnOn()', 'turnOff()', "'Work is done'", "'A worker needs me'", "'A command needs approval'", "'Send a test'", "'Worker updates go to'", "'/fleet-mode'")
+  has(settings, 'Settings', "'Dark theme'", 'hubName()', 'phoneHowTo')
+  // gone from Settings, still where they live
+  for (const gone of ["'Get started'", "'Run Claude through ACP'", 'new-session', 'editOllama(', "'Turn on notifications'", "setTab('mcp')"]) assert.ok(!settings.includes(gone), `${gone} left Settings`)
+  has(fn('openLocalModels'), 'Local models', 'editOllama(')
+  assert.match(app, /text === '\/new'\) \{ await api\('POST', '\/chats\/assistant\/new-session'\)/)
   assert.doesNotMatch(app, /class: 'section' \}, '(Claude sign-in|Agent plugins|Notify me when|Look|Hub|Agents)'/)
 })

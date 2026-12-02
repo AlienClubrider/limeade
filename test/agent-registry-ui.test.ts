@@ -112,20 +112,29 @@ test('agents settings: a problem lands on its form field, or in the general list
   assert.equal(ar.problemLine({ path: '', message: 'not valid JSON' }, true), 'Not valid JSON')
 })
 
-test('agents settings: a row says whether the agent can run, and why not in plain words', () => {
-  const base = { transport: 'acp', enabled: true, usable: true, problems: [], discoveredAt: '2026-12-01T00:00:00Z', definition: { command: 'gemini', args: ['--acp'] } }
-  assert.equal(ar.entryLine(base), 'ACP gemini --acp')
+test('agents settings: the dot says whether the agent is enabled (green on, grey off, red when something is wrong), and the line says why', () => {
+  const base = { transport: 'acp', enabled: true, usable: true, problems: [], testFailed: null, discoveredAt: '2026-12-01T00:00:00Z', definition: { command: 'gemini', args: ['--acp'] } }
+  assert.equal(ar.entryLine(base), 'On · ACP gemini --acp')
   assert.equal(ar.entryDot(base), 'on')
-  assert.equal(ar.entryLine({ ...base, discoveredAt: null }), 'ACP gemini --acp · not tested yet')
-  assert.equal(ar.entryLine({ ...base, enabled: false, usable: false }), 'Off')
+  // on but never tested: still green
+  assert.equal(ar.entryLine({ ...base, discoveredAt: null }), 'On · ACP gemini --acp · not tested yet')
+  assert.equal(ar.entryDot({ ...base, discoveredAt: null }), 'on')
+  // turned off: grey, even with problems
+  assert.equal(ar.entryLine({ ...base, enabled: false, usable: false }), 'Turned off')
   assert.equal(ar.entryDot({ ...base, enabled: false, usable: false }), '')
   const err = { ...base, usable: false, problems: [{ path: 'command', message: 'command is required', level: 'error' }] }
   assert.equal(ar.entryLine(err), 'Needs fixing: command is required')
   assert.equal(ar.entryDot(err), 'bad')
+  assert.equal(ar.entryDot({ ...err, enabled: false }), '')
+  // on but can't start
   const warn = { ...base, usable: false, problems: [{ path: 'command', message: "'gemini' isn't installed", level: 'warning' }] }
   assert.equal(ar.entryLine(warn), "ACP gemini --acp · 'gemini' isn't installed")
-  assert.equal(ar.entryDot(warn), '')
-  assert.equal(ar.entryLine({ ...base, transport: 'adapter', definition: { adapter: 'echo-cli' } }), 'Plugin echo-cli')
+  assert.equal(ar.entryDot(warn), 'bad')
+  // its last test failed
+  const failed = { ...base, testFailed: 'the handshake timed out' }
+  assert.equal(ar.entryLine(failed), 'Last test failed: the handshake timed out')
+  assert.equal(ar.entryDot(failed), 'bad')
+  assert.equal(ar.entryLine({ ...base, transport: 'adapter', definition: { adapter: 'echo-cli' } }), 'On · Plugin echo-cli')
 })
 
 test('agents settings: every capability shows, unsupported and unknown ones marked as such', () => {

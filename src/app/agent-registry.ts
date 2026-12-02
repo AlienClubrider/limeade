@@ -27,6 +27,8 @@ export interface AgentEntry {
   models: { id: string; label: string }[] | null
   /** The session settings it offers (approval, access…) and their values, when discovered. */
   configOptions: ConfigOption[] | null
+  /** Why its last connection test failed, until a test passes (kept while Limeade runs). */
+  testFailed: string | null
 }
 
 export interface PluginEntry {
@@ -129,6 +131,8 @@ interface Loaded {
 export class AgentRegistry {
   private d: RegistryDeps
   private engines = new Map<string, { key: string; engine: Promise<TurnEngine> }>()
+  /** Each added agent's last failed test, by id: what failed. A passing test clears it. */
+  private failedTests = new Map<string, string>()
   constructor(d: RegistryDeps) {
     this.d = d
   }
@@ -195,13 +199,14 @@ export class AgentRegistry {
       modes: d?.modes ?? null,
       models: d?.models ?? null,
       configOptions: d?.configOptions ?? null,
+      testFailed: this.failedTests.get(id) ?? null,
     }
   }
 
   async list(): Promise<AgentEntry[]> {
     const builtIns = (await this.d.builtIns()).map((b): AgentEntry => ({
       id: b.id, name: b.name, builtIn: true, enabled: true, transport: 'builtin', definition: null, file: null, problems: [],
-      usable: b.installed, capabilities: builtInCapabilities(), discoveredAt: null, modes: null, models: null, configOptions: null,
+      usable: b.installed, capabilities: builtInCapabilities(), discoveredAt: null, modes: null, models: null, configOptions: null, testFailed: null,
     }))
     return [...builtIns, ...(await Promise.all(this.loaded().map((l) => this.entryOf(l))))]
   }
@@ -250,6 +255,7 @@ export class AgentRegistry {
     const def = this.checked(raw, id)
     this.d.files.write(def)
     this.engines.delete(id)
+    this.failedTests.delete(id) // a changed definition hasn't been tested yet
     return this.get(id)
   }
 
@@ -269,6 +275,7 @@ export class AgentRegistry {
     if (!this.d.files.has(id)) throw new HubError(404, `There's no agent '${id}'`)
     await this.d.files.remove(id)
     this.engines.delete(id)
+    this.failedTests.delete(id)
   }
 
   /** The env a definition's agent starts with: its own entries, references filled in. Missing ones are left out. */
@@ -288,6 +295,15 @@ export class AgentRegistry {
   }
 
   async test(id: string, o: { prompt?: unknown } = {}): Promise<TestResult> {
+    const r = await this.runTest(id, o)
+    if (r.entry.builtIn) return r
+    const failed = r.steps.find((s) => !s.ok)
+    if (r.ok) this.failedTests.delete(id)
+    else this.failedTests.set(id, failed?.detail || 'the test failed')
+    return { ...r, entry: await this.get(id) }
+  }
+
+  private async runTest(id: string, o: { prompt?: unknown }): Promise<TestResult> {
     const builtIns = await this.d.builtIns()
     const b = builtIns.find((x) => x.id === id)
     if (b) {

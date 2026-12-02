@@ -172,23 +172,27 @@
 
   const errorsIn = (problems) => (problems || []).filter((p) => p.level !== 'warning')
 
-  /** The dot by an agent's row: green when it can run, red when its definition has errors, grey otherwise. */
+  /**
+   * The dot by an agent's row says whether it's enabled: green when it's on, red when it's on but something's
+   * wrong (its definition, it can't start, or its last test failed), grey when it's turned off.
+   */
   function entryDot(e) {
-    if (e.usable) return 'on'
-    return errorsIn(e.problems).length ? 'bad' : ''
+    if (!e.enabled) return ''
+    return e.usable && !e.testFailed ? 'on' : 'bad'
   }
 
   /** The line under an agent's name in Settings. */
   function entryLine(e) {
+    if (!e.enabled) return 'Turned off'
     const errs = errorsIn(e.problems)
     if (errs.length) return errs.length === 1 ? `Needs fixing: ${errs[0].message}` : `${errs.length} things need fixing`
-    if (!e.enabled) return 'Off'
+    if (e.testFailed) return `Last test failed: ${e.testFailed}`
     const how = e.transport === 'adapter' ? `Plugin ${e.definition?.adapter || ''}`.trim()
       : e.transport === 'acp' ? ['ACP', e.definition?.command, ...(e.definition?.args || [])].filter(Boolean).join(' ') : 'Built in'
     const warns = (e.problems || []).length
     if (warns) return `${how} · ${warns === 1 ? e.problems[0].message : `${warns} warnings`}`
     if (!e.usable) return `${how} · can't start`
-    return e.discoveredAt ? how : `${how} · not tested yet`
+    return e.discoveredAt ? `On · ${how}` : `On · ${how} · not tested yet`
   }
 
   /** A capability in words: "Yes", "Not supported", "Unknown". */

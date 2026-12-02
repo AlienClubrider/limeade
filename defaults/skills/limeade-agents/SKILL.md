@@ -6,7 +6,7 @@ description: Add, test, turn on or off, give MCP servers to and remove the codin
 
 # Limeade's coding agents
 
-Limeade runs Claude Code and Codex itself (built in, set up in Settings › Agents). Any other coding agent is added by a small JSON **definition**. Once added and working, the user picks it in the chat's model picker like any other.
+Limeade runs Claude Code and Codex itself (built in, set up in Settings › Coding agents). Any other coding agent is added by a small JSON **definition**. Once added and working, the user picks it in the chat's model picker like any other.
 
 You manage definitions with Limeade's command. It goes through the same checks as Settings › Coding agents, so never write the files by hand.
 
@@ -81,4 +81,4 @@ An added ACP agent can use the MCP servers on Limeade's MCP page (the ones Claud
 - Change: `agents show <id> --json` gives the current definition (`definition`); edit it and `agents add --file … --replace --test`.
 - Turn off (keeps it, out of the picker): `agents disable <id>`; back on: `agents enable <id>`.
 - Remove: **ask the user first** unless they just asked for exactly that. `agents remove <id>` moves the file to Limeade's bin, so it can be got back.
-- Built-in Claude Code and Codex can't be changed here: send the user to Settings › Agents.
+- Built-in Claude Code and Codex can't be changed here: send the user to Settings › Coding agents.

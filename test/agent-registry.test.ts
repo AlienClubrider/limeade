@@ -363,6 +363,23 @@ test('the connection test finds what the agent can do; a broken command says so'
   assert.match((await w.registry.test('unset')).steps[0]!.detail, /\$\{NOT_SAVED\} isn't set/)
 })
 
+test('a failed connection test shows on the agent until it passes or the definition changes', async () => {
+  const w = world()
+  await w.registry.create(fakeDef({ id: 'flaky', env: { K: '${NOT_SAVED}' } }))
+  assert.equal((await w.registry.get('flaky')).testFailed, null)
+  const t = await w.registry.test('flaky')
+  assert.equal(t.ok, false)
+  assert.match(t.entry.testFailed ?? '', /\$\{NOT_SAVED\} isn't set/)
+  assert.match((await w.registry.list()).find((e) => e.id === 'flaky')!.testFailed ?? '', /isn't set/)
+  await w.registry.replace('flaky', fakeDef({ id: 'flaky' }))
+  assert.equal((await w.registry.get('flaky')).testFailed, null)
+  w.registry['failedTests'].set('flaky', 'stale') // as if an earlier test of this definition failed
+  assert.equal((await w.registry.get('flaky')).testFailed, 'stale')
+  const ok = await w.registry.test('flaky')
+  assert.equal(ok.ok, true, JSON.stringify(ok.steps))
+  assert.equal(ok.entry.testFailed, null)
+})
+
 test('disable, edit, remove; built-ins are listed but left alone; a broken file never stops the rest', async () => {
   const w = world()
   await w.registry.create(fakeDef())
