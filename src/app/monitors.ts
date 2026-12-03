@@ -1,24 +1,26 @@
 // Monitors: recurring, unattended agent jobs the Assistant sets up. Each firing runs one agent turn (no
-// chat, nobody to approve anything) and keeps its outcome, a one-line summary and the full log. Runs that
-// fail or need the user become fleet events, the same news the Assistant gets about its workers; runs that
-// went fine stay quiet. The schedule lives in the monitor's file, so a restarted hub carries on from it.
+// chat, nobody to approve anything) and keeps its outcome, a one-line summary, the brief it got and the full
+// log, which the Monitors page shows as a conversation. Runs that fail or need the user put one item in the
+// bell (with a notification) that opens the run there; runs that went fine stay quiet. Nothing goes to the
+// Assistant's chat. The schedule lives in the monitor's file, so a restarted hub carries on from it.
 
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import {
-  addRun, lastRun, monitorId, monitorNote, nextDue, runOutcome, triggerFrom,
+  addRun, lastRun, monitorId, monitorNote, nextDue, runConversation, runOutcome, triggerFrom,
   type Monitor, type MonitorRun, type Trigger,
 } from '../domain/monitors.ts'
-import type { CheckRunner, EngineEvent, FleetRecords, MonitorStore, MonitorTurn, MonitorTurns, TurnResult } from '../ports.ts'
+import type { CheckRunner, EngineEvent, MonitorStore, MonitorTurn, MonitorTurns, TurnResult } from '../ports.ts'
 import { HubError } from './conversations.ts'
 import { isAuthFailure } from '../domain/claude-health.ts'
+import type { Message } from '../domain/chat.ts'
 
 interface Deps {
   store: MonitorStore
   turns: MonitorTurns
   checks: CheckRunner
-  /** Where failed and needs-you runs are reported (the fleet events the Assistant reads). */
-  news: Pick<FleetRecords, 'addEvent'>
+  /** The bell: a failed or needs-you run of a monitor (null clears its item, when it is deleted). */
+  alert: (monitorId: string, a: { runId: string; title: string; body: string } | null) => Promise<void>
   /** The real path of a folder under home, or null. */
   resolveFolder: (path: string) => Promise<string | null>
   defaultFolder: string
@@ -164,7 +166,10 @@ export class Monitors extends EventEmitter {
     }
     const run: MonitorRun = { id: randomUUID().slice(0, 8), status: 'running', startedAt: this.iso(), endedAt: null, summary: 'Running', reason }
     await this.keep(m, run)
-    this.execute(m, run, context ? `${m.instructions}\n\n${context}` : m.instructions)
+    const prompt = context ? `${m.instructions}\n\n${context}` : m.instructions
+    // The brief opens the run's conversation on the Monitors page.
+    await this.d.store.writePrompt(m.id, run.id, prompt).catch((err) => this.say(`monitor ${m.id}: couldn't keep the brief: ${(err as Error).message}`))
+    this.execute(m, run, prompt)
     return run
   }
 
@@ -199,8 +204,9 @@ export class Monitors extends EventEmitter {
       }
       if (!result) result = { text: '', sessionId: null, error: 'The hub restarted during this run and it could not be picked up' }
       if (live.ctl.signal.aborted && !result.error) result.error = 'Stopped'
-      // Engines that don't stream still hand back the reply.
-      if (!live.log.trim() && result.text) live.log = result.text
+      // Engines that don't stream (or not all of it) still hand back the reply: the log ends with it.
+      const reply = result.text.trim()
+      if (reply && !live.log.trimEnd().endsWith(reply)) live.log = live.log.trim() ? `${live.log.trimEnd()}\n\n${reply}` : reply
       const outcome = runOutcome(result.text || live.log, result.error, live.askedApproval)
       const log = result.error ? `${live.log}\n\n${result.error}`.trim() : live.log
       if (this.live.get(m.id) === live) this.live.delete(m.id)
@@ -238,8 +244,8 @@ export class Monitors extends EventEmitter {
     await this.d.store.writeLog(m.id, run.id, log)
     await this.save(m)
     if (run.status === 'failed' || run.status === 'needs-you') {
-      const state = run.status === 'failed' ? 'failed' : 'needs-decision'
-      await this.d.news.addEvent(`monitor-${m.id}`, 'reported', `${state}: monitor "${m.name}": ${run.summary}`).catch((err) => this.say(`monitor ${m.id}: couldn't report: ${(err as Error).message}`))
+      const title = `${m.name}: ${run.status === 'failed' ? 'failed' : 'needs you'}`
+      await this.d.alert(m.id, { runId: run.id, title, body: run.summary }).catch((err) => this.say(`monitor ${m.id}: couldn't alert: ${(err as Error).message}`))
     }
   }
 
@@ -271,13 +277,15 @@ export class Monitors extends EventEmitter {
     return { ...this.summary(m), instructions: m.instructions, cwd: m.cwd, createdAt: m.createdAt, runs: m.runs.map(view) }
   }
 
-  async runLog(id: string, runId: string): Promise<RunView & { log: string }> {
+  /** A run with its log, and the same as a conversation (runs from before briefs were kept open with today's instructions). */
+  async runLog(id: string, runId: string): Promise<RunView & { log: string; messages: Message[] }> {
     const m = this.find(id)
     const run = m.runs.find((r) => r.id === runId)
     if (!run) throw new HubError(404, 'No such run')
     const live = this.live.get(id)
     const log = live?.runId === runId ? live.log : (await this.d.store.readLog(id, runId)) ?? ''
-    return { ...view(run), log }
+    const prompt = run.status === 'skipped' ? null : (await this.d.store.readPrompt(id, runId)) ?? m.instructions
+    return { ...view(run), log, messages: runConversation(run, log, prompt) }
   }
 
   async create(b: Record<string, unknown>): Promise<MonitorDetail> {
@@ -332,6 +340,7 @@ export class Monitors extends EventEmitter {
     this.live.get(id)?.ctl.abort()
     this.live.delete(id)
     await this.d.store.remove(id)
+    await this.d.alert(id, null).catch(() => undefined)
     this.emit('monitors', { id, deleted: true })
   }
 

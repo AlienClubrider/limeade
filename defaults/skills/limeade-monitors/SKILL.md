@@ -59,6 +59,6 @@ Don't make every run "report": a monitor that pings when nothing happened gets i
 
 ## How results reach the user
 
-- Every run, with its summary and log, is on Limeade's Monitors page.
-- Fine runs stay quiet. A FAILED or NEEDS-YOU run reaches the Assistant as news from "monitor-<id>". The Assistant reads its log (`monitor log`) and tells the user or deals with it, like a helper's report.
+- Every run is on Limeade's Monitors page as a conversation: the brief it got, what it did, and its reply.
+- Fine runs stay quiet. A FAILED or NEEDS-YOU run puts one item in the user's bell, with a notification, that opens that run on the Monitors page. It doesn't go to the Assistant's chat. To look at a run yourself, read its log (`monitor log`).
 - Removing a monitor (`rm`) can't be undone: ask the user before removing one you didn't just make. Pausing keeps it.

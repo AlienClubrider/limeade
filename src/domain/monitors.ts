@@ -2,6 +2,8 @@
 // folder and a trigger: a schedule ("every 30 min", "daily 21:00", "weekdays 07:30") or a check (a cheap
 // shell command run every N minutes; the job runs when the check's output changes). Pure rules only.
 
+import { turnParts, type Message, type Note, type Step } from './chat.ts'
+
 /** Every N minutes, or at a time of day on some days of the week (0 = Sunday), in this computer's time zone. */
 export type ScheduleSpec = { every: number } | { at: string; days: number[] }
 
@@ -262,4 +264,53 @@ export function lastRun(m: Monitor): MonitorRun | null {
 export function addRun(m: Monitor, run: MonitorRun): MonitorRun[] {
   m.runs.unshift(run)
   return m.runs.length > MAX_RUNS ? m.runs.splice(MAX_RUNS) : []
+}
+
+/** The log's step lines, as Monitors writes them: "› Running a command". */
+const STEP_LINE = /^› (.+)$/
+
+/**
+ * A run as a conversation, like a worker's chat: the brief it was given (when known), then the agent's
+ * reply with its steps and what it wrote on the way, then the error that cut it short, if one did. Read
+ * from the run's log, so runs from before conversations were kept show the same way. While it runs, the
+ * text after its latest step stays a note on the way (`text` is empty until it ends).
+ */
+export function runConversation(run: Pick<MonitorRun, 'id' | 'status' | 'summary' | 'startedAt' | 'endedAt'>, log: string, prompt: string | null): Message[] {
+  let said = ''
+  const steps: Step[] = []
+  for (const line of log.split('\n')) {
+    const step = STEP_LINE.exec(line)
+    if (step) steps.push({ tool: '', text: '', label: step[1]!.trim(), at: said.length })
+    else said += `${line}\n`
+  }
+  // A turn's own error is added to the log after a blank line; a FAILED: line is the agent's own words.
+  let error = ''
+  const tail = said.trimEnd()
+  if (run.status === 'failed' && run.summary && (tail === run.summary || tail.endsWith(`\n\n${run.summary}`))) {
+    error = run.summary
+    said = tail.slice(0, tail.length - run.summary.length)
+  }
+  const running = run.status === 'running'
+  const parts = running ? { notes: notesOnTheWay(said, steps), reply: '' } : turnParts(said, steps)
+  const notes = parts.notes
+  const at = run.endedAt ?? run.startedAt
+  const out: Message[] = []
+  if (prompt?.trim()) out.push({ id: `${run.id}-brief`, at: run.startedAt, role: 'user', source: 'system', text: prompt.trim() })
+  if (running || steps.length || said.trim()) {
+    out.push({ id: `${run.id}-reply`, at, role: 'assistant', source: 'system', text: parts.reply, steps, ...(notes.length ? { notes } : {}) })
+  }
+  if (error) out.push({ id: `${run.id}-error`, at, role: 'error', source: 'system', text: `That didn't finish: ${error}` })
+  return out
+}
+
+/** A running turn's text, cut at its steps: each piece a note before the step after it (the last before none yet). */
+function notesOnTheWay(text: string, steps: readonly Step[]): Note[] {
+  const notes: Note[] = []
+  let from = 0
+  for (const [i, at] of [...steps.map((s) => s.at ?? from), text.length].entries()) {
+    const note = text.slice(from, Math.max(from, at)).trim()
+    if (note) notes.push({ text: note, before: i })
+    from = Math.max(from, at)
+  }
+  return notes
 }

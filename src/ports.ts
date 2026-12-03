@@ -381,6 +381,10 @@ export interface MonitorStore {
   remove(id: string): Promise<void>
   writeLog(id: string, runId: string, text: string): Promise<void>
   readLog(id: string, runId: string): Promise<string | null>
+  /** The brief a run was given (its instructions, plus what a check saw). */
+  writePrompt(id: string, runId: string, text: string): Promise<void>
+  readPrompt(id: string, runId: string): Promise<string | null>
+  /** Drops a run's log and brief. */
   removeLog(id: string, runId: string): Promise<void>
 }
 

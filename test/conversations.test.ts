@@ -335,6 +335,19 @@ test('bell: a question goes in, buzzes as needs-you, and clears when the user re
   assert.equal(inbox.items.length, 0)
 })
 
+test('bell: a monitor run alert is one item per monitor, opens its run, and stays out of the Assistant chat', async () => {
+  const { c, inbox, notices } = setup()
+  await c.monitorAlert('news', { runId: 'r1', title: 'News: failed', body: 'site down' })
+  await c.monitorAlert('news', { runId: 'r2', title: 'News: needs you', body: 'pick one' })
+  await c.monitorAlert('bible', { runId: 'r9', title: 'Bible: failed', body: 'x' })
+  assert.deepEqual(inbox.items.map((i) => [i.kind, i.monitorId, i.runId, i.title]), [['monitor', 'news', 'r2', 'News: needs you'], ['monitor', 'bible', 'r9', 'Bible: failed']])
+  assert.deepEqual([notices.items.at(-1)!.kind, notices.items.at(-1)!.inboxId], ['needs', inbox.items[1]!.id])
+  assert.deepEqual(c.get('assistant').messages, [])
+  // Talking to the Assistant doesn't clear it (it isn't the Assistant's); deleting the monitor does.
+  await c.monitorAlert('news', null)
+  assert.deepEqual(inbox.items.map((i) => i.monitorId), ['bible'])
+})
+
 test('bell: [needs you] is stripped; dismiss and re-ask', async () => {
   const claude = new FakeEngine(async (r) => ({ text: r.prompt.startsWith('[from the app]') ? 'Quick reminder: the preview is up. Merge?' : '[needs you] Preview is up at https://x', sessionId: 's' }))
   const { c, inbox } = setup({ claude })

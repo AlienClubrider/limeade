@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import {
-  MAX_RUNS, monitorId, nextScheduled, parseSchedule, runOutcome, scheduleText, triggerFrom, type Monitor,
+  MAX_RUNS, monitorId, nextScheduled, parseSchedule, runConversation, runOutcome, scheduleText, triggerFrom, type Monitor,
 } from '../src/domain/monitors.ts'
 import { Monitors } from '../src/app/monitors.ts'
 import { AgentMonitorTurns } from '../src/app/monitor-turns.ts'
@@ -83,20 +83,42 @@ test('a run reads its outcome from the last tagged line, else its last line', ()
   assert.equal(runOutcome('', undefined, false).summary, 'Done')
 })
 
+test('a run’s log reads as a conversation: the brief, then a reply with its steps and updates on the way', () => {
+  const run = { id: 'r', status: 'ok' as const, summary: 'Study ready', startedAt: 'a', endedAt: 'b' }
+  const log = '\n› Running a command\n\n› Editing day.md\nNow update progress.\n› Running a command\n\n\nToday’s study is saved.\n\nSUMMARY: Study ready'
+  const [brief, reply, ...rest] = runConversation(run, log, 'Write today’s study')
+  assert.deepEqual(rest, [])
+  assert.deepEqual([brief!.role, brief!.text, brief!.at], ['user', 'Write today’s study', 'a'])
+  assert.equal(reply!.role, 'assistant')
+  assert.equal(reply!.at, 'b')
+  assert.equal(reply!.text, 'Today’s study is saved.\n\nSUMMARY: Study ready')
+  assert.deepEqual(reply!.steps?.map((s) => s.label), ['Running a command', 'Editing day.md', 'Running a command'])
+  assert.deepEqual(reply!.notes, [{ text: 'Now update progress.', before: 2 }])
+  // No brief kept and no log: nothing to show but nothing made up.
+  assert.deepEqual(runConversation(run, '', null), [])
+  // A FAILED: line is the agent's own reply, not an error from the turn.
+  const own = runConversation({ ...run, status: 'failed', summary: 'site down' }, 'Tried.\nFAILED: site down', null)
+  assert.deepEqual(own.map((m) => [m.role, m.text]), [['assistant', 'Tried.\nFAILED: site down']])
+})
+
 // ---------- the scheduler and runner ----------
 
 function memoryStore() {
   const files = new Map<string, Monitor>()
   const logs = new Map<string, string>()
+  const prompts = new Map<string, string>()
   return {
     files,
     logs,
+    prompts,
     list: async () => [...files.values()].map((m) => structuredClone(m)),
     save: async (m: Monitor) => { files.set(m.id, structuredClone(m)) },
     remove: async (id: string) => { files.delete(id) },
     writeLog: async (id: string, run: string, text: string) => { logs.set(`${id}/${run}`, text) },
     readLog: async (id: string, run: string) => logs.get(`${id}/${run}`) ?? null,
-    removeLog: async (id: string, run: string) => { logs.delete(`${id}/${run}`) },
+    writePrompt: async (id: string, run: string, text: string) => { prompts.set(`${id}/${run}`, text) },
+    readPrompt: async (id: string, run: string) => prompts.get(`${id}/${run}`) ?? null,
+    removeLog: async (id: string, run: string) => { logs.delete(`${id}/${run}`); prompts.delete(`${id}/${run}`) },
   }
 }
 
@@ -127,7 +149,7 @@ function setup(o: { checkOutput?: () => string; agents?: string[]; store?: Retur
     store,
     turns,
     checks: { run: async (cmd) => { checks.push(cmd); return { output: o.checkOutput?.() ?? '', code: 0 } } },
-    news: { addEvent: async (slug, kind, text) => { events.push(`${slug} ${kind}: ${text}`) } },
+    alert: async (id, a) => { events.push(a ? `${id} ${a.runId}: ${a.title}: ${a.body}` : `${id} cleared`) },
     resolveFolder: async (p) => (p.startsWith('/work') ? p : null),
     defaultFolder: '/work/dev',
     hasAgent: async (a) => (o.agents ?? ['apologist']).includes(a),
@@ -179,7 +201,11 @@ test('a due schedule runs once, with its agent, folder and instructions; a fine 
   // Live log while it runs.
   t.onEvent({ type: 'text', text: 'Reading today’s passage.' })
   t.onEvent({ type: 'step', step: { tool: 'Bash', text: 'ls', label: 'Running ls' } })
-  assert.match((await monitors.runLog('bible-study', listed.lastRun!.id)).log, /passage\.\n› Running ls/)
+  const going = await monitors.runLog('bible-study', listed.lastRun!.id)
+  assert.match(going.log, /passage\.\n› Running ls/)
+  // As a conversation while it runs: the brief, then what it did so far (no reply yet).
+  assert.deepEqual(going.messages.map((m) => [m.role, m.text]), [['user', 'Post the reading'], ['assistant', '']])
+  assert.deepEqual(going.messages[1]!.notes, [{ text: 'Reading today’s passage.', before: 0 }])
   end({ text: 'Posted.\nSUMMARY: Posted John 3', sessionId: 's' })
   await flush()
   await flush()
@@ -187,11 +213,14 @@ test('a due schedule runs once, with its agent, folder and instructions; a fine 
   assert.equal(listed.lastRun?.status, 'ok')
   assert.equal(listed.lastRun?.summary, 'Posted John 3')
   assert.ok(listed.lastRun?.endedAt)
-  assert.match((await monitors.runLog('bible-study', listed.lastRun!.id)).log, /Running ls/)
+  const done = await monitors.runLog('bible-study', listed.lastRun!.id)
+  assert.match(done.log, /Running ls/)
+  assert.equal(done.messages[1]!.text, 'Posted.\nSUMMARY: Posted John 3')
+  assert.deepEqual(done.messages[1]!.steps?.map((s) => s.label), ['Running ls'])
   assert.deepEqual(events, [])
 })
 
-test('failed and needs-you runs tell the Assistant like worker news', async () => {
+test('failed and needs-you runs ring the bell for their run, never the Assistant; deleting clears it', async () => {
   const { monitors, turns, events } = setup()
   await monitors.create({ name: 'Bible study', instructions: 'x', trigger: 'hourly' })
   await monitors.runNow('bible-study')
@@ -200,11 +229,17 @@ test('failed and needs-you runs tell the Assistant like worker news', async () =
   await monitors.runNow('bible-study')
   turns.started[1]!.end({ text: '', sessionId: null, error: 'Claude Code exited' })
   await flush(); await flush()
+  const [failed, needs] = monitors.get('bible-study').runs
   assert.deepEqual(events, [
-    'monitor-bible-study reported: needs-decision: monitor "Bible study": which translation?',
-    'monitor-bible-study reported: failed: monitor "Bible study": Claude Code exited',
+    `bible-study ${needs!.id}: Bible study: needs you: which translation?`,
+    `bible-study ${failed!.id}: Bible study: failed: Claude Code exited`,
   ])
   assert.deepEqual(monitors.get('bible-study').runs.map((r) => r.status), ['failed', 'needs-you'])
+  // The failed run reads as a conversation: its brief, then the error, not a reply made of it.
+  const run = await monitors.runLog('bible-study', failed!.id)
+  assert.deepEqual(run.messages.map((m) => [m.role, m.text]), [['user', 'x'], ['error', "That didn't finish: Claude Code exited"]])
+  await monitors.remove('bible-study')
+  assert.equal(events.at(-1), 'bible-study cleared')
 })
 
 test('approvals are declined (nobody to ask) and the run needs the user', async () => {
@@ -429,8 +464,13 @@ test('monitor files and logs round-trip, and ids stay inside the folder', async 
   const m: Monitor = { id: 'm', name: 'M', instructions: 'x', agent: null, cwd: '/', trigger: triggerFrom('hourly'), enabled: true, createdAt: 't', nextRunAt: null, runs: [] }
   await files.save(m)
   await files.writeLog('m', 'r1', 'hello')
+  await files.writePrompt('m', 'r1', 'the brief')
   assert.deepEqual(await files.list(), [m])
   assert.equal(await files.readLog('m', 'r1'), 'hello')
+  assert.equal(await files.readPrompt('m', 'r1'), 'the brief')
+  await files.removeLog('m', 'r1')
+  assert.equal(await files.readPrompt('m', 'r1'), null)
+  assert.equal(await files.readLog('m', 'r1'), null)
   assert.equal(await files.readLog('m', 'nope'), null)
   await assert.rejects(files.writeLog('../x', 'r', 'y'), /Bad monitor id/)
   await assert.rejects(files.writeLog('m', '../r', 'y'), /Bad monitor id/)

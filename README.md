@@ -12,7 +12,7 @@ browser.
 - **Workers**: agent sessions the Assistant starts, each in its own folder. They report back
   (`fleet status …`), and the Assistant hears when one is done, stuck or needs you.
 - **Monitors**: recurring jobs that run on their own, on a schedule or when a check changes. Ask the
-  Assistant for one; the Monitors page shows each one's runs and their logs. Claude Code and Codex get a
+  Assistant for one; the Monitors page shows each one's runs, each as a conversation. Claude Code and Codex get a
   `limeade-monitors` skill (kept up to date by Limeade), so they know how to set one up even outside Limeade.
 - **Chat**: your own chats with any model, each in a folder you pick.
 - **Notifications**: Web Push to this computer's browser (and your phone, if you set that up). Approvals
@@ -141,8 +141,10 @@ in this computer's time zone) or a check: a cheap shell command run every few mi
 when the command's output differs from the last look (the first look only records it; the exit code doesn't
 matter). Each run is one agent turn on the Assistant's agent and model, in auto mode, with nobody to approve
 anything: approvals are declined and the run is marked as needing you. A run that is still going when the
-next one is due makes that one a skipped run. Each monitor keeps its last 50 runs with their logs. Runs
-that fail or need you reach the Assistant like a worker's news; runs that went fine stay quiet. A run
+next one is due makes that one a skipped run. Each monitor keeps its last 50 runs with their logs; the
+Monitors page shows a run as a conversation (its brief, what it did, its reply). A run that fails or needs
+you puts one item in the bell, with a notification, that opens that run; nothing goes to the Assistant's
+chat. Runs that went fine stay quiet. A run
 missed while Limeade was off happens once when it's back.
 
 The Assistant manages them with `limeade monitor` (on the PATH of every agent Limeade runs):

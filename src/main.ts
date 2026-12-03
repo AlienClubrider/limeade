@@ -406,7 +406,7 @@ const workers = fl.kind === 'scripts'
     })
 
 // Monitors: recurring agent jobs, each run one turn on the Assistant's agent and model (like its workers).
-// Failed and needs-you runs become fleet events, the same news the Assistant gets about workers.
+// Failed and needs-you runs become a bell item and notification that open the run on the Monitors page.
 const monitors = new Monitors({
   store: new MonitorFiles(join(stateDir, 'monitors')),
   turns: new AgentMonitorTurns({
@@ -416,7 +416,7 @@ const monitors = new Monitors({
     claudeEnv: () => claudeToken.env(),
   }),
   checks: new ShellCheck({ env: () => ({ ...process.env, ...fleetEnv, ...keys() }) }),
-  news: fleet,
+  alert: (id, a) => conversations.monitorAlert(id, a),
   resolveFolder: (path) => homeFolders.resolve(path),
   defaultFolder: workDir,
   hasAgent: async (id) => (await shared.hasAgent(id, 'claude')) || (await shared.instructions(id)) !== null,

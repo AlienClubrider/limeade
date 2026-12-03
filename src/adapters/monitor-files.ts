@@ -1,4 +1,5 @@
-// Monitors on disk: <dir>/<id>/monitor.json (the monitor with its last runs) and <dir>/<id>/logs/<run>.log.
+// Monitors on disk: <dir>/<id>/monitor.json (the monitor with its last runs), <dir>/<id>/logs/<run>.log and
+// <dir>/<id>/logs/<run>.prompt (the brief it got).
 // Private to the user the hub runs as. Also the check runner: a monitor's shell command, with a time limit.
 
 import { spawn } from 'node:child_process'
@@ -57,15 +58,28 @@ export class MonitorFiles implements MonitorStore {
   }
 
   async readLog(id: string, runId: string): Promise<string | null> {
-    try {
-      return await fs.readFile(this.path(id, 'logs', `${runId}.log`), 'utf8')
-    } catch {
-      return null
-    }
+    return readOrNull(this.path(id, 'logs', `${runId}.log`))
+  }
+
+  async writePrompt(id: string, runId: string, text: string): Promise<void> {
+    await writeAtomic(this.path(id, 'logs', `${runId}.prompt`), text)
+  }
+
+  async readPrompt(id: string, runId: string): Promise<string | null> {
+    return readOrNull(this.path(id, 'logs', `${runId}.prompt`))
   }
 
   async removeLog(id: string, runId: string): Promise<void> {
     await fs.rm(this.path(id, 'logs', `${runId}.log`), { force: true })
+    await fs.rm(this.path(id, 'logs', `${runId}.prompt`), { force: true })
+  }
+}
+
+async function readOrNull(path: string): Promise<string | null> {
+  try {
+    return await fs.readFile(path, 'utf8')
+  } catch {
+    return null
   }
 }
 

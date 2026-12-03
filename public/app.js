@@ -1918,6 +1918,16 @@ function openMonitor(summary, fromList = false) {
   }, { fromList })
 }
 
+/** Straight to one run (from the bell or a notification): the Monitors page, the monitor, then the run over it. */
+async function openMonitorRun(monitorId, runId) {
+  setTab('monitors')
+  let m
+  try { m = await api('GET', `/monitors/${encodeURIComponent(monitorId)}`) } catch (e) { return toast(e.status === 404 ? 'That monitor was deleted' : e.message) }
+  openMonitor(m, true)
+  if (m.runs?.some((r) => r.id === runId)) openRun(m, { id: runId })
+  else toast('That run is no longer kept')
+}
+
 function runRow(m, r) {
   const running = r.status === 'running'
   return h('button', { class: 'cardrow run-row', onclick: () => openRun(m, r) },
@@ -1928,30 +1938,59 @@ function runRow(m, r) {
     svg(ICON.chevR))
 }
 
+/** A run as a conversation, like a worker's chat: the brief it got, what it did on the way, its reply. */
 function openRun(m, summary) {
   openPage(async (page) => {
     page.classList.add('full-page', 'run-page')
     const sub = h('div', { class: 'sub' })
-    const body = h('div', { class: 'pagebody' }, h('div', { class: 'working' }, h('span', { class: 'spin' })))
-    page.append(pageBar(m.name, sub), body)
+    const box = h('div', { class: 'scroll thread' }, h('div', { class: 'working' }, h('span', { class: 'spin' })))
+    page.append(pageBar(m.name, sub), box)
     const path = `/monitors/${encodeURIComponent(m.id)}/runs/${encodeURIComponent(summary.id)}`
     let r = null
     function paint() {
+      const first = !box.querySelector('[data-id]')
+      const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 40
       put(sub, h('span', { class: `dot ${MV.dotClass(r.status)}` }), [MV.statusWord(r.status), timeLabel(r.startedAt), MV.took(r)].filter(Boolean).join(' · '))
-      put(body,
-        r.summary ? h('div', { class: 'job' }, r.summary) : null,
-        h('div', { class: 'section flush' }, 'Log'),
-        r.log ? h('pre', { class: 'codebox run-log' }, r.log) : h('div', { class: 'meta' }, r.status === 'running' ? 'Nothing logged yet.' : 'This run left no log.'))
+      put(box, runThread(r))
+      // Opened: the reply's start in view (the brief is above it). Running: follow it as it goes.
+      const reply = box.querySelector('.reply, .live-turn')
+      if (first && reply && r.status !== 'running') box.scrollTop = Math.max(0, reply.offsetTop - box.offsetTop - 12)
+      else if (r.status === 'running' && (first || atEnd)) box.scrollTop = box.scrollHeight
     }
     page.refresh = async () => {
-      // A finished run's log never changes: only a running one is read again.
+      // A finished run never changes: only a running one is read again.
       if (r && r.status !== 'running') return
-      try { r = await api('GET', path) } catch (e) { if (!r) body.replaceChildren(h('div', { class: 'error-line' }, e.message)); return }
+      try { r = await api('GET', path) } catch (e) { if (!r) box.replaceChildren(h('div', { class: 'error-line' }, e.message)); return }
       paint()
     }
     monitorPages.add(page)
     await page.refresh()
   })
+}
+
+/** The run's messages as the chat shows them; a running reply shows its updates and what it's doing now. */
+function runThread(r) {
+  const msgs = r.messages || []
+  if (!msgs.length) return h('div', { class: 'event-line' }, r.status === 'running' ? 'Starting…' : r.summary || 'This run left nothing to show.')
+  return [h('div', { class: 'divider' }, timeLabel(r.startedAt)), msgs.map((m) => {
+    let el
+    if (m.role === 'user') el = h('div', { class: 'bubble' }, m.text)
+    else if (m.role === 'error') el = h('div', { class: 'error-line' }, m.text)
+    else if (r.status !== 'running') el = reply(m)
+    else {
+      // The text since its latest step may be the reply: held back until it lands, "Writing…" meanwhile (#19).
+      const steps = m.steps || []
+      const all = m.notes || []
+      const writing = all.length > 0 && all[all.length - 1].before >= steps.length
+      const notes = writing ? all.slice(0, -1) : all
+      const { earlier, latest } = liveTurn.liveUpdates(notes)
+      el = h('div', { class: 'live-turn' }, updatesFold(m.id, earlier),
+        latest ? h('div', { class: 'reply' }, h('div', { class: 'md reply-card', html: window.md.render(latest.text) })) : null,
+        progressLine(steps, notes, null, writing))
+    }
+    el.dataset.id = m.id
+    return el
+  })]
 }
 
 // ---------- Toolbox ----------
@@ -3206,7 +3245,7 @@ function openBell() {
   paintBellSheet()
 }
 
-const KIND_WORD = { approval: 'Approval', question: 'Question', look: 'Take a look', 'sign-in': 'Sign in' }
+const KIND_WORD = { approval: 'Approval', question: 'Question', look: 'Take a look', 'sign-in': 'Sign in', monitor: 'Monitor' }
 
 function paintBellSheet() {
   const list = document.getElementById('bell-list')
@@ -3247,6 +3286,8 @@ async function dismissItem(item) {
 async function openItem(item) {
   // Claude's sign-in: its page, where one tap starts the sign-in. The item goes when the sign-in works again.
   if (item.kind === 'sign-in') { closeNotifications(item); bellSheet?.close(); return openAgentSetup('claude') }
+  // A monitor run: its conversation on the Monitors page. Seen once opened.
+  if (item.kind === 'monitor') { bellSheet?.close(); dismissItem(item); return openMonitorRun(item.monitorId, item.runId) }
   setTab('assistant')
   closeNotifications(item)
   const box = $('#thread')

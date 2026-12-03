@@ -593,6 +593,18 @@ export class Conversations extends EventEmitter {
     await this.notify({ kind: 'needs', title, body, chatId: ASSISTANT_ID, inboxId: item?.id })
   }
 
+  /**
+   * A monitor run that failed or needs the user: one bell item per monitor (a newer run replaces it) and a
+   * notification. It opens the run on the Monitors page; nothing goes into the Assistant's chat. A null
+   * run clears the monitor's item (it was deleted).
+   */
+  async monitorAlert(monitorId: string, a: { runId: string; title: string; body: string } | null): Promise<void> {
+    await this.clearInbox((i) => i.kind === 'monitor' && i.monitorId === monitorId)
+    if (!a) return
+    const item = await this.addInbox({ kind: 'monitor', monitorId, ...a })
+    await this.notify({ kind: 'needs', title: a.title, body: a.body, chatId: `monitor:${monitorId}`, inboxId: item?.id })
+  }
+
   private async addInbox(item: Omit<InboxItem, 'id' | 'at'>): Promise<InboxItem | null> {
     if (!this.d.inbox) return null
     const saved: InboxItem = { ...item, id: randomUUID(), at: this.now().toISOString() }
