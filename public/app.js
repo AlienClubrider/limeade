@@ -44,6 +44,9 @@ const ICON = {
   file: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/>',
   folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>',
   chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  term: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/>',
+  person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>',
   more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
 }
 
@@ -720,24 +723,44 @@ function updatesFold(id, notes) {
  */
 function progressLine(steps, notes, running, writing) {
   const last = steps[steps.length - 1]
-  const text = `${writing ? 'Writing' : last ? last.label || statusLabel([last], false) : 'Thinking'}…`
+  const line = !writing && last ? stepLine.line(last, false) : null
+  const text = line?.mono ? line.text : `${line ? line.text : writing ? 'Writing' : 'Thinking'}…`
   // How long the step it's on has run, so a stuck tool shows (Stop stays in the composer).
   const took = running?.since ? liveTurn.elapsed(Date.now() - new Date(running.since).getTime()) : ''
   return h('button', { class: 'status-line live', onclick: steps.length ? () => stepsSheet(steps, true, notes) : null },
-    h('span', { class: 'shimmer' }, text), took ? h('span', { class: 'took' }, took) : null)
+    h('span', { class: `shimmer${line?.mono ? ' mono' : ''}` }, text),
+    line && steps.length > 1 ? h('span', { class: 'more' }, `+${steps.length - 1}`) : null, took ? h('span', { class: 'took' }, took) : null)
 }
 
 function statusLine(steps, running) {
   const text = statusLabel(steps, running)
   if (!text) return null
-  return h('button', { class: 'status-line', onclick: steps.length ? () => stepsSheet(steps, running) : null }, text, steps.length ? svg(ICON.chevR) : null)
+  if (!steps.length) return h('button', { class: 'status-line' }, text)
+  const last = stepLine.line(steps[steps.length - 1], true)
+  return h('button', { class: 'status-line cmdline', 'aria-label': `${text}, latest: ${last.text}`, onclick: () => stepsSheet(steps, running) },
+    h('span', { class: `line${last.mono ? ' mono' : ''}` }, last.text),
+    steps.length > 1 ? h('span', { class: 'more' }, `+${steps.length - 1}`) : null,
+    svg(ICON.chevR))
 }
 
+const STEP_ICON = { cmd: 'term', read: 'file', edit: 'pencil', search: 'search', worker: 'person', web: 'globe', other: 'chip' }
+const stepLine = window.stepLine
+
 function stepsSheet(steps, running, notes = []) {
-  sheet(running ? 'Running' : statusLabel(steps, false), null, h('div', { class: 'steps' },
-    steps.map((s, i) => [
-      notes.filter((n) => n.before === i).map((n) => h('div', { class: 'note' }, n.text)),
-      h('div', { class: 'step' }, s.label || s.tool)])))
+  const n = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`
+  sheet(running ? `Running · ${n}` : n, stepLine.counts(steps), h('div', { class: 'steps' },
+    steps.map((s, i) => {
+      const l = stepLine.line(s, !running)
+      const more = l.full && l.full !== l.text
+      const row = h('button', {
+        class: `step k-${l.kind}`, 'aria-expanded': 'false',
+        onclick: () => row.setAttribute('aria-expanded', String(row.getAttribute('aria-expanded') !== 'true')),
+      }, h('span', { class: 'ico' }, svg(ICON[STEP_ICON[l.kind]])),
+        h('span', { class: 'what' },
+          h('span', { class: l.mono ? 'code' : 'words' }, l.text),
+          more ? h('span', { class: 'code full' }, l.full) : null))
+      return [notes.filter((x) => x.before === i).map((x) => h('div', { class: 'note' }, x.text)), row]
+    })))
 }
 
 function approvalCard(a, V) {

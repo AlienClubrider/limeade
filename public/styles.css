@@ -248,7 +248,17 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .efforts { display: flex; margin: 10px 16px 4px; border: 1px solid var(--line2); border-radius: 14px; overflow: hidden }
 .efforts button { flex: 1; padding: 11px 0; font-weight: 500 } .efforts button.on { background: var(--accent); color: #fff }
 .efforts button:disabled { opacity: .4 }
-.sheet .steps { padding: 0 20px } .sheet .steps .step { font-size: 14px; margin-top: 10px; line-height: 1.4 }
+.sheet .steps { padding: 4px 20px 8px }
+.sheet .steps .step { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer }
+.sheet .steps .step:last-child { border-bottom: 0 }
+.sheet .steps .step .ico { flex: none; display: flex; width: 26px; height: 26px; align-items: center; justify-content: center; color: var(--muted) }
+.sheet .steps .step .ico svg { width: 17px; height: 17px }
+.sheet .steps .step .what { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; padding-top: 3px }
+.sheet .steps .step .words { font-size: 14.5px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.sheet .steps .step .code { align-self: flex-start; max-width: 100%; box-sizing: border-box; font: 400 12.5px/1.5 'IBM Plex Mono', ui-monospace, monospace; color: var(--text); background: var(--surface2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -2px }
+.sheet .steps .step .code.full { display: none; color: var(--muted) }
+.sheet .steps .step[aria-expanded="true"] .code { white-space: pre-wrap; overflow-wrap: anywhere }
+.sheet .steps .step[aria-expanded="true"] .code.full { display: block }
 .sheet .steps .note { color: var(--muted); font-size: 14px; margin-top: 12px; line-height: 1.4 }
 
 #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(90px + env(safe-area-inset-bottom)); z-index: 30; background: var(--surface2); color: var(--text); padding: 10px 16px; border-radius: 12px; font-size: 14.5px; max-width: 90vw; box-shadow: 0 6px 20px rgba(0,0,0,.3) }
@@ -593,3 +603,7 @@ a.cardrow { color: inherit; text-decoration: none }
 .cardrow.combo .iconbtn svg { width: 18px; height: 18px }
 .hint.flush { padding-left: 0; padding-right: 0 }
 .field.plain input { padding-left: 14px }
+.status-line.cmdline { display: flex; max-width: 100%; white-space: nowrap }
+.status-line.cmdline .line { min-width: 0; overflow: hidden; text-overflow: ellipsis } .status-line.cmdline .line.mono { font-size: 13.5px }
+.status-line.cmdline .more { flex: none; color: var(--faint); font-size: 13.5px; margin-left: 6px; font-variant-numeric: tabular-nums } .status-line.cmdline svg { flex: none }
+.status-line.live .shimmer.mono { font-size: 13.5px } .status-line.live .more { flex: none; color: var(--faint); font-size: 13.5px; margin-left: 6px }
