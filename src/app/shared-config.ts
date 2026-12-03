@@ -102,6 +102,14 @@ export class SharedConfig {
     }
   }
 
+  /** Just the agents (roles): no MCP lookup, so a broken MCP config doesn't hide them. */
+  async agents(): Promise<Pick<ListItem, 'id' | 'name' | 'description' | 'has'>[]> {
+    return (await this.agentPairs()).map((p) => {
+      const it = (p.claude ?? p.codex)!
+      return { id: p.id, name: it.name, description: it.description, has: whoHas(p) }
+    })
+  }
+
   /** Every MCP server on the list (Claude Code's version where both have one), for added agents to pick from. */
   async mcpServers(): Promise<{ id: string; server: McpServer; from: 'claude' | 'codex' | 'both'; description: string }[]> {
     return (await this.mcpPairs()).filter((p) => validId(p.id)).map((p) => {

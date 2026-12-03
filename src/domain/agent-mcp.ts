@@ -158,7 +158,7 @@ export function unsupportedFor(agent: string, servers: readonly unknown[], agent
   const t = agentTransports(agentCapabilities ?? {})
   const no = servers.map((raw) => raw as { type?: string; name?: string }).filter((s) => (s.type === 'http' || s.type === 'sse') && t[s.type] !== true)
   if (!no.length) return null
-  return no.map((s) => `${agent} doesn't take ${TRANSPORT_NAME[s.type as McpTransport]} MCP servers, so it can't use ${s.name}: untick it in ${agent}'s MCP servers (Settings › Coding agents)`).join('; ')
+  return no.map((s) => `${agent} doesn't take ${TRANSPORT_NAME[s.type as McpTransport]} MCP servers, so it can't use ${s.name}: untick it in ${agent}'s MCP servers (Settings › Engines)`).join('; ')
 }
 
 /** The shape of a definition's mcpServers: problems as [path, message]. */

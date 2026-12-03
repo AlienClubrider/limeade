@@ -517,3 +517,40 @@ test('Settings › Agents over HTTP: list, install, sign in, code, keys; the mod
     plain.close()
   }
 })
+
+test('engines, a role\'s combos and the run log over HTTP; a hub without roles says why', async () => {
+  const { Roles } = await import('../src/app/roles.ts')
+  const { claudeGroup } = await import('../src/domain/models.ts')
+  let menus: any = null
+  let runs: any = { runs: [{ id: 'w1', title: 'W', role: 'writer', engine: 'claude', engineLabel: 'Claude Code', model: 'claude:opus', modelLabel: 'Opus', startedAt: 'a', endedAt: null, outcome: 'running', pickedBy: 'assistant', escalatedFrom: null, escalatedTo: null }] }
+  const roles = new Roles({
+    models: async () => ({ groups: [claudeGroup({})], agents: { claude: { installed: true, signedIn: true } } }),
+    roles: async () => [{ id: 'writer', name: 'Writer', description: '', has: 'claude' }],
+    menus: { read: () => menus, write: (v) => { menus = v } },
+    runs: { read: () => runs, write: (v) => { runs = v } },
+  })
+  const h = await start({ roles })
+  const none = await start()
+  try {
+    const { engines } = await (await h.call('/engines')).json()
+    assert.deepEqual(engines.map((e: any) => [e.id, e.models.length]), [['claude', 5]])
+    const put = (combos: unknown) => h.call('/roles/writer/combos', { method: 'PUT', body: JSON.stringify({ combos }) })
+    const ok = await (await put([{ engine: 'claude', model: 'claude:sonnet', note: 'quick' }])).json()
+    assert.deepEqual(ok.combos.map((c: any) => [c.model, c.note, c.available]), [['claude:sonnet', 'quick', true]])
+    const bad = await put([{ engine: 'codex', model: 'claude:opus' }])
+    assert.equal(bad.status, 400)
+    assert.match((await bad.json()).error, /no engine 'codex'/)
+    assert.equal((await h.call('/roles/nobody')).status, 404)
+    assert.equal((await (await h.call('/roles')).json()).roles[0].combos.length, 1)
+    const log = await (await h.call('/runs?role=writer')).json()
+    assert.deepEqual([log.runs.length, log.stats[0].running], [1, 1])
+    assert.equal((await (await h.call('/runs/w1', { method: 'PATCH', body: '{"outcome":"failed"}' })).json()).outcome, 'failed')
+    assert.equal((await h.call('/runs/nope', { method: 'PATCH', body: '{"outcome":"failed"}' })).status, 404)
+    const off = await none.call('/roles')
+    assert.equal(off.status, 503)
+    assert.match((await off.json()).error, /built-in workers/)
+  } finally {
+    h.close()
+    none.close()
+  }
+})

@@ -1,0 +1,62 @@
+---
+name: limeade-roles
+description: Pick which engine and model each Limeade worker runs on. A worker = Role (a markdown agent such as Developer or Writer) + Engine (Claude Code, Codex, Gemini CLI, OpenCode, any ACP agent) + Model (Opus, GPT, a local Ollama model). Use when the user asks which models or engines a role may use, wants some work on local models (to be faster or cheaper) and the rest on big ones, asks to set, add or remove a role's combos, to start a worker on a particular engine or model, to re-run a job on a bigger model, or which combos have worked ("how did the local model do?").
+---
+<!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
+
+# Roles, Engines and Models
+
+- **Role**: a markdown agent (the Agents page): who the worker is, its instructions and tools.
+- **Engine**: the program that runs it, by id: `claude` (Claude Code), `codex` (Codex), or an added engine's id.
+- **Model**: the model inside the engine, by the picker's id: `claude:opus`, `codex:gpt-6.1-sol`, `local:<name>` (a local model; Claude Code and Codex both run these through Ollama), `agent:<engine>:<model>`.
+- A **combo** is written `<engine>/<model>`, like `codex/local:llama3.1-8b` or `claude/claude:opus`.
+
+A worker's combo is fixed for the whole job. Each role may list the combos it may use, in order, each with a short "good for" note; the first is the default. A role with no list runs on the Assistant's own engine and model.
+
+## The command
+
+Run every command below exactly like this. It works from any folder:
+
+```
+{{limeade}} roles help
+```
+
+If it says Limeade isn't answering, Limeade isn't running: tell the user.
+
+```
+{{limeade}} engines                       # each engine, whether it's ready, and every model it can run (offline ones marked)
+{{limeade}} roles                         # each role and its combos; a combo that can't run now says why
+{{limeade}} roles show <role>
+{{limeade}} roles set <role> <engine>/<model> [--note "good for…"] [<engine>/<model> [--note …]]…   # the whole list, in order
+{{limeade}} roles add <role> <engine>/<model> [--note "…"] [--first]
+{{limeade}} roles remove <role> <engine>/<model>|<number>
+{{limeade}} roles clear <role>
+{{limeade}} runs [--role r] [--engine e] [--model m] [--outcome o] [--limit n]
+{{limeade}} runs set <worker> done|failed|escalated
+```
+
+Only use engines and models `{{limeade}} engines` lists. Never download or pull a model to make a combo work: if the model the user wants isn't there, say so (they add models on the Local models page).
+
+## Starting a worker on a combo
+
+```
+fleet start <role> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]
+```
+
+- No `--engine`/`--model`: the role's first combo. Name one to pick another; it must be on the role's list.
+- If the combo can't run now (machine asleep, engine not signed in), `fleet start` fails and says why. Don't quietly switch: pick another of the role's combos on purpose, or tell the user.
+- One worker, one combo. If a job needs different models (say a local model for the summary and a big one for the code), split it into separate workers.
+- `--picked-by user` when the user chose the combo; the default is `assistant`.
+
+## Escalating
+
+When a worker on a cheap combo finishes but its result fails your check:
+
+1. `{{limeade}} runs set <worker> failed` (or skip this; escalating marks it).
+2. Start the same job again on a bigger combo from the role's list with `--escalates <worker>`. The first worker stops and its run is marked escalated.
+
+## Which combos work
+
+`{{limeade}} runs` lists recent runs (role · engine · model, outcome, who picked it) and totals per combo. Use it before choosing, and when the user asks how a local model is doing. Runs stay on this computer.
+
+Changing which combos the user's roles use is their call: suggest, then set it when they agree.

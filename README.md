@@ -49,7 +49,7 @@ with its telemetry off (a Codex you already set up keeps your config).
 
 Open **Settings** (the gear):
 
-1. **Coding agents**: Claude Code and Codex show here once they're installed, green when they're ready.
+1. **Engines**: Claude Code and Codex show here once they're installed, green when they're ready.
    **Add an agent** installs a missing one in one tap (or adds another, such as Gemini CLI), and its page signs
    in with a link (your subscription) or an API key. Limeade never copies their sign-ins; each agent keeps its own.
 2. **Notifications**: turn them on for this browser.
@@ -72,7 +72,7 @@ The Assistant starts workers with the bundled `fleet` command, which every agent
 `PATH`:
 
 ```
-fleet start <agent|-> "<Title>" <folder> <brief-file> [--model <id>] [--on claude|codex]
+fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]
 fleet list | show <name> | send <name> "<text>" | stop <name>
 fleet digest | events | ack | task add|set|list
 fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"   (workers)
@@ -82,6 +82,43 @@ A worker is a chat of its own, shown on the Workers page and not in the Chat lis
 **Open conversation** to read along or answer it.
 When a worker reports needs-decision, blocked, done or failed, ends a turn without reporting, fails, or waits
 on an approval, the Assistant gets a message about it and decides what to tell you.
+
+### Roles, Engines and Models
+
+A worker is a **Role** + an **Engine** + a **Model**, fixed for the whole job:
+
+- **Role**: a markdown agent (the Agents page): who the worker is, its instructions and tools.
+- **Engine**: the program that runs it: Claude Code (`claude`), Codex (`codex`), or an engine added in
+  Settings › Engines (Gemini CLI, OpenCode, any ACP agent), by its id.
+- **Model**: the model inside the engine, by the id the model picker uses: `claude:opus`, `codex:gpt-6.1-sol`,
+  `local:<name>` (a local model from Local models; Claude Code and Codex both run these, pointed at Ollama) or
+  `agent:<engine>:<model>`.
+
+Each role can list the engine+model **combos** it may use, in order, with a short "good for" note; the first
+is the default. A worker started with no engine or model gets its role's first combo; one asked for by name
+must be on the role's list. A combo that can't run now (engine not installed, model removed, machine offline)
+is an error that says why, never a quiet switch to another. A role with no list runs on the Assistant's
+engine and model, as before. Limeade keeps the lists in its own state folder (`roles.json`, by role id)
+rather than in the role's files, so one list covers a role whether it lives in Claude Code, Codex or both.
+Limeade only uses models that are already there; it never downloads one for a combo.
+
+```
+limeade engines                                  each engine and the models it can run
+limeade roles [show <role>]                      roles and their combos
+limeade roles set <role> codex/local:llama3.1-8b --note "summaries" claude/claude:opus --note "hard work"
+limeade roles add|remove|clear <role> …
+limeade runs [--role r] [--engine e] [--model m] [--outcome o]
+limeade runs set <worker> done|failed|escalated
+```
+
+Every worker run is logged on this computer (`runs.json`, the newest 2000; nothing leaves the machine): role,
+engine, model, start and end, outcome (running, done, failed, escalated, stopped) and who picked the combo.
+A worker's `fleet status done|failed` sets the outcome, and the Assistant can overrule it (`limeade runs set`)
+when the result fails its check. To re-run a job on a bigger combo, start a new worker with
+`--escalates <worker>`: the first worker stops and its run is marked escalated. `limeade runs` shows which
+combos succeed for which roles. The same is on the API: `GET /engines`, `GET /roles`,
+`PUT /roles/<role>/combos`, `GET /runs`, `PATCH /runs/<worker>`, and `POST /workers` takes `role`, `engine`,
+`model`, `pickedBy` and `escalates`.
 
 The Assistant is told to hand off every job you'd follow to a worker, and to say a job has started only once
 `fleet start` succeeded. Its agent's own subagents (helpers inside one of its turns, which the Workers page can't

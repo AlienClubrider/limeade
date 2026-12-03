@@ -3,25 +3,18 @@
 // read and answered on the Chat page. Workers report with the bundled `fleet status`; the hub turns what
 // needs the Assistant into fleet events, the same lines fleet-watch writes on a server with the scripts.
 
-import { CLAUDE_MODELS, CODEX_MODELS, localLabel, parseModelId } from '../domain/models.ts'
+import { CLAUDE_MODELS, CODEX_MODELS, agentLabel, localLabel, parseModelId } from '../domain/models.ts'
 import { agentOf, jobFor, latestOf, sortWorkers, type StatusLine, type WorkerDetail, type WorkerState, type WorkerSummary } from '../domain/workers.ts'
 import { workerSlug } from '../domain/fleet.ts'
 import type { Chat } from '../domain/chat.ts'
-import type { FleetRecords, WorkerSource } from '../ports.ts'
+import type { FleetRecords, StartWorker, WorkerSource } from '../ports.ts'
 import { HubError, type ChatState, type Conversations, type PendingApproval } from './conversations.ts'
+import { pickedByFrom } from '../domain/roles.ts'
+import type { Roles } from './roles.ts'
 
 /** Status lines the Assistant must hear about. */
 const REPORTED = new Set(['needs-decision', 'blocked', 'done', 'failed'])
 
-export interface StartWorker {
-  /** The persona to run as; '-' or empty for none. */
-  persona: string
-  title: string
-  folder: string
-  brief: string
-  agent?: unknown
-  model?: unknown
-}
 
 interface Deps {
   conversations: Conversations
@@ -30,6 +23,10 @@ interface Deps {
   machine: string
   /** Whether a persona exists in the agent the worker runs on. */
   hasPersona: (persona: string, agent: string) => Promise<boolean>
+  /** Roles' engine+model menus and the run log; without it workers start as before and nothing is logged. */
+  roles?: Roles | null
+  /** An added agent's name ("Gemini CLI"). */
+  engineName?: (id: string) => string | null
 }
 
 export interface WorkerView extends WorkerDetail {
@@ -86,7 +83,10 @@ export class HubWorkers implements WorkerSource {
     if (!chat || chat.busy || chat.worker?.stopped) return
     if ((await this.d.records.statusLines(slug)).length > before) return
     const last = chat.messages.at(-1)
-    if (last?.role === 'error') await this.d.records.addEvent(slug, 'stopped', `the turn failed: ${last.text}`.slice(0, 240))
+    if (last?.role === 'error') {
+      this.d.roles?.reported(slug, 'failed')
+      await this.d.records.addEvent(slug, 'stopped', `the turn failed: ${last.text}`.slice(0, 240))
+    }
     else await this.d.records.addEvent(slug, 'idle', 'finished a turn without a status line')
   }
 
@@ -99,6 +99,7 @@ export class HubWorkers implements WorkerSource {
       if (lines.length === seen) continue
       for (const l of lines.slice(Math.min(seen, lines.length))) {
         if (REPORTED.has(l.state) && !chat.worker!.stopped) await this.d.records.addEvent(slug, 'reported', `${l.state}: ${l.text}`)
+        this.d.roles?.reported(slug, l.state)
       }
       await this.d.records.setSeen(slug, lines.length)
     }
@@ -108,8 +109,25 @@ export class HubWorkers implements WorkerSource {
     const title = typeof o.title === 'string' ? o.title.replace(/\s+/g, ' ').trim().slice(0, 80) : ''
     if (!title) throw new HubError(400, 'Give the worker a title')
     if (typeof o.brief !== 'string' || !o.brief.trim()) throw new HubError(400, 'The brief is empty')
-    const persona = typeof o.persona === 'string' && o.persona.trim() !== '-' ? o.persona.trim() : ''
-    const agent = typeof o.agent === 'string' && o.agent ? o.agent : (this.d.conversations.get('assistant').agent ?? 'claude')
+    const asked = typeof o.role === 'string' && o.role.trim() ? o.role : o.persona
+    const persona = typeof asked === 'string' && asked.trim() !== '-' ? asked.trim() : ''
+    const askEngine = o.engine ?? o.agent
+    const text = (v: unknown, what: string) => {
+      if (v === undefined || v === null || v === '') return undefined
+      if (typeof v !== 'string') throw new HubError(400, `${what} must be text`)
+      return v.trim()
+    }
+    const escalates = text(o.escalates, 'escalates')
+    const old = escalates ? this.bySlug(escalates) : null
+    if (escalates && !old) throw new HubError(404, `There's no worker '${escalates}' to escalate`)
+    const assistant = this.d.conversations.get('assistant')
+    // The role's menu decides the combo when there are roles: its first by default, never a quiet switch.
+    const choice = this.d.roles
+      ? await this.d.roles.choose(persona || null, { engine: text(askEngine, 'engine'), model: text(o.model, 'model') }, { engine: assistant.agent ?? 'claude', model: assistant.model })
+      : null
+    const engineAsk = choice ? (choice.engine ?? undefined) : askEngine
+    const modelAsk = choice ? (choice.model ?? undefined) : o.model
+    const agent = typeof engineAsk === 'string' && engineAsk ? engineAsk : (assistant.agent ?? 'claude')
     if (persona && !(await this.d.hasPersona(persona, agent))) throw new HubError(400, `There's no agent named ${persona}; use one from the Agents page, or - for none`)
     const taken = new Set(this.workers().map((c) => c.worker!.slug))
     const slug = workerSlug(title, taken)
@@ -118,11 +136,24 @@ export class HubWorkers implements WorkerSource {
       worker: { slug, ...(persona ? { persona } : {}) },
       folder: o.folder,
       brief: o.brief,
-      ...(o.agent !== undefined ? { agent: o.agent } : {}),
-      ...(o.model !== undefined ? { model: o.model } : {}),
+      ...(engineAsk !== undefined ? { agent: engineAsk } : {}),
+      ...(modelAsk !== undefined ? { model: modelAsk } : {}),
     })
     // Its reports start counting from now.
     await this.d.records.setSeen(slug, (await this.d.records.statusLines(slug)).length)
+    if (this.d.roles) {
+      await this.d.roles.started({
+        id: slug, title, role: persona || null, engine: chat.agent ?? 'claude', model: chat.model,
+        pickedBy: pickedByFrom(o.pickedBy, !choice?.defaulted ? null : choice.engine ? 'role default' : 'assistant default'), escalatedFrom: old?.worker!.slug ?? null,
+      })
+    }
+    if (old) {
+      this.d.roles?.escalated(old.worker!.slug, slug)
+      if (!old.worker!.stopped) {
+        this.d.conversations.stop(old.id)
+        await this.d.conversations.setWorker(old.id, { ...old.worker!, stopped: true })
+      }
+    }
     return this.view(chat)
   }
 
@@ -152,6 +183,11 @@ export class HubWorkers implements WorkerSource {
       activity: state === 'working' ? chat.live?.steps.at(-1)?.label ?? 'Working' : null,
       activeAt: latestOf(chat.updatedAt, last?.at),
       agent: agentOf(chat.worker!.persona),
+      role: agentOf(chat.worker!.persona),
+      engine: chat.agent ?? 'claude',
+      engineLabel: agentLabel(chat.agent ?? 'claude', (id) => this.d.engineName?.(id) ?? null),
+      modelId: chat.model,
+      modelLabel: modelName(chat),
       lines,
     }
   }
@@ -190,6 +226,7 @@ export class HubWorkers implements WorkerSource {
     if (!chat) throw new Error('No such worker')
     this.d.conversations.stop(chat.id)
     await this.d.conversations.setWorker(chat.id, { ...chat.worker!, stopped: true })
+    this.d.roles?.stopped(id)
   }
 }
 

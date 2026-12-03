@@ -841,7 +841,9 @@ test('with built-in workers the Assistant is told the bundled fleet command, and
   await c.checkFleet()
   await idle(c, 'assistant')
   const call = claude.calls[0]!
-  assert.match(call.appendSystemPrompt!, /fleet start <agent> "<Title>" <folder> <brief-file>/)
+  assert.match(call.appendSystemPrompt!, /fleet start <role> "<Title>" <folder> <brief-file>/)
+  // A worker = role + engine + model: the role's first combo unless it picks one, and it escalates on a failed check.
+  assert.match(call.appendSystemPrompt!, /its role's first combo .* `limeade roles` .* `--escalates <worker>`/)
   // Handed-off work goes to visible workers, not subagents the Workers page can't show (issue #6).
   assert.match(call.appendSystemPrompt!, /You have no subagents of your own here, so any job you hand off goes to a worker/)
   assert.doesNotMatch(call.appendSystemPrompt!, /quick lookups/)

@@ -48,6 +48,8 @@ import { launcherScript, renderSkill, shellWord } from './domain/bundled-skills.
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers } from './app/workers.ts'
+import { Roles } from './app/roles.ts'
+import { modelList } from './app/model-list.ts'
 import { Monitors } from './app/monitors.ts'
 import { AgentMonitorTurns } from './app/monitor-turns.ts'
 import { MonitorFiles, ShellCheck } from './adapters/monitor-files.ts'
@@ -378,6 +380,17 @@ const conversations = new Conversations({
     : { kind: 'scripts', fleet: displayFolder(home, join(fl.binDir, 'fleet')), fleetDir: displayFolder(home, fl.dir), handoff: fl.handoff && displayFolder(home, fl.handoff) },
 })
 
+// Roles (the Agents page's agents), each with a menu of engine+model combos, and the run log of which combo
+// did which job. Built-in workers only: a server's own scripts start their workers themselves.
+const roles = fl.kind === 'builtin'
+  ? new Roles({
+      models: () => modelList({ localModels, claudeVersions, codex: codexSetup, claude: claudeSetup, registry }),
+      roles: () => shared.agents(),
+      menus: new JsonDoc(join(stateDir, 'roles.json')),
+      runs: new JsonDoc(join(stateDir, 'runs.json')),
+    })
+  : null
+
 const workers = fl.kind === 'scripts'
   ? new FleetWorkers({ claudeDir: fl.claudeDir, forgetBin: fl.forgetBin, machine: cfg.machineName })
   : new HubWorkers({
@@ -385,6 +398,8 @@ const workers = fl.kind === 'scripts'
       records: fleet,
       machine: cfg.machineName,
       hasPersona: async (id, agent) => (agent !== 'claude' ? (await shared.instructions(id)) !== null : shared.hasAgent(id, 'claude')),
+      roles,
+      engineName: (id) => registry.nameOf(id),
     })
 
 // Monitors: recurring agent jobs, each run one turn on the Assistant's agent and model (like its workers).
@@ -473,6 +488,7 @@ createHub({
   defaultFolder: workDir,
   oneShot: { claude: claudeCli, local: localModels },
   workers,
+  roles,
   monitors,
   claudeHealth,
   shared,

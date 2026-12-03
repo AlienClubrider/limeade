@@ -172,11 +172,11 @@ test('Settings is one card per group: coding agents, notifications, appearance, 
   const fn = (name: string) => { const at = app.indexOf(`function ${name}(`); assert.ok(at >= 0, name); return app.slice(at, app.indexOf('\n}\n', at)) }
   const settings = fn('openSettings')
   const sections = [...settings.matchAll(/class: 'section' \}, '([^']+)'/g)].map((m) => m[1])
-  assert.deepEqual(sections, ['Coding agents', 'Notifications', 'Appearance', 'Connection'])
+  assert.deepEqual(sections, ['Engines', 'Notifications', 'Appearance', 'Connection'])
   const has = (where: string, label: string, ...needles: string[]) => { for (const n of needles) assert.ok(where.includes(n), `${n} in ${label}`) }
   // one row per agent (Claude Code, Codex, added ones), each opening its own page; adding goes through one sheet
-  has(settings, 'Settings', 'openAgentSetup(v.agent)', 'builtInState(v,', 'registryRows(registry)', 'registryPlugins(registry)', "'Add an agent'", 'openAddAgent(')
-  has(fn('openAddAgent'), 'Add an agent', 'openAgentSetup(v.agent)', 'AGENT_PRESETS', "'Another agent'", 'openAgentEditor(null')
+  has(settings, 'Settings', 'openAgentSetup(v.agent)', 'builtInState(v,', 'registryRows(registry)', 'registryPlugins(registry)', "'Add an engine'", 'openAddAgent(')
+  has(fn('openAddAgent'), 'Add an engine', 'openAgentSetup(v.agent)', 'AGENT_PRESETS', "'Another engine'", 'openAgentEditor(null')
   // Claude's sign-in, background token, API key and MCP servers are on its own page
   has(fn('openAgentSetup'), "Claude's page", 'signInCard()', 'tokenCard()', 'keyCard()', "'MCP servers'")
   // notifications: one switch for this device, and while it's on, the kinds and a test

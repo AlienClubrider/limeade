@@ -391,6 +391,7 @@ function connect() {
     openChatView()?.load()
     if (S.chats) loadChats()
     loadWorkers()
+    loadRoles()
     if (S.monitors || S.tab === 'monitors') monitorsChanged()
   })
   es.onerror = () => {
@@ -410,7 +411,8 @@ function connect() {
 
 function onEvent(name, d) {
   if (name === 'pull' || name === 'local_models') return onLocalEvent(name, d)
-  if (name === 'agents') return onAgentsEvent()
+  if (name === 'agents') { loadRoles(); return onAgentsEvent() }
+  if (name === 'roles') return loadRoles()
   if (name === 'claude_health') { S.claudeHealth = d; for (const refresh of agentWatchers) refresh(); return }
   if (name === 'notice' || name === 'workers') { loadWorkers(); return }
   if (name === 'monitors') return monitorsChanged()
@@ -909,18 +911,20 @@ function chip(label, soft, onclick, icon) {
     soft ? h('span', { class: 'soft' }, soft) : null, svg(ICON.chevD))
 }
 
-/** `agent` (chats and the Assistant): the chat's agent, and the sheet lets him switch it. */
-function modelChip(model, effort, onPick, forAssistant, agent) {
+/**
+ * `agent` (chats and the Assistant): the chat's engine, and the sheet lets him switch it. `role`: the role's
+ * name when the chat runs as one (the Assistant, a worker), so the chip reads "Role · Engine · Model".
+ */
+function modelChip(model, effort, onPick, forAssistant, agent, role) {
   const pick = () => modelSheet(model, effort, onPick, forAssistant, agent)
   if (modelRemoved(model)) {
     const el = chip(byWidth('Model removed — pick another', 'Model removed'), null, pick)
     el.classList.add('warn')
     return el
   }
-  const label = modelLabel(model)
-  const codex = agent && agent !== 'claude' ? `${agentName(agent)} · ` : ''
-  // A phone shows the model's short name only; the agent and effort are in the sheet.
-  const el = chip(byWidth(codex + label, shortModelLabel(label)), takesEffort(model) ? cap(effort) : null, pick)
+  // A phone shows the role and the model's short name; the engine and effort are in the sheet.
+  const line = RV.workerLine({ role, engine: agent ? agentName(agent) : null, model: modelLabel(model) }, shortModelLabel)
+  const el = chip(byWidth(line.wide, line.narrow), takesEffort(model) ? cap(effort) : null, pick)
   el.classList.add('model')
   return el
 }
@@ -934,6 +938,21 @@ function takeModels(r) {
 /** Claude's and Codex's own models take an effort level; local ones don't; an added agent's when it says so. */
 const takesEffort = (id) => /^(claude|codex):/.test(id || '') || (/^agent:/.test(id || '') && !!S.models?.some((g) => g.models.some((m) => m.id === id && m.efforts)))
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex' }
+const RV = window.roleView
+/** A role's name for chips and workers ("developer" -> "Developer"). */
+const roleName = (id) => RV.roleName(id, S.roles)
+const roleWatchers = new Set() // open role pages: each repaints itself when the roles change
+/** The roles and their engine + model menus. A hub without them (older, or its own fleet scripts) leaves S.roles null. */
+function loadRoles() {
+  return api('GET', '/roles').then((r) => {
+    S.roles = r.roles
+    paintComposerChips()
+    S.openChat?.paintChips?.()
+    paintWorkers()
+    if (S.tools && S.toolKind === 'agent') paintToolbox()
+    for (const refresh of roleWatchers) refresh()
+  }).catch(() => {})
+}
 /** Agents added in Settings (by configuration), as /models lists them. */
 const customAgents = () => Object.keys(S.agents || {}).filter((a) => S.agents[a]?.custom)
 /** Under an agent in the picker when it can't run its own models yet. */
@@ -991,7 +1010,7 @@ function paintComposerChips() {
   }).catch((e) => toast(e.message))
   const mode = MODES.find((m) => m[0] === chat.mode) || MODES[2]
   assistantComposer.setChips([
-    modelChip(chat.model, chat.effort, (model, effort, agent) => update({ model, effort, agent }), true, chat.agent || 'claude'),
+    modelChip(chat.model, chat.effort, (model, effort, agent) => update({ model, effort, agent }), true, chat.agent || 'claude', roleName('assistant')),
     modeChip(mode[3], () => modeSheet(chat.mode, (m) => update({ mode: m }))),
   ])
 }
@@ -1051,7 +1070,7 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
     list.replaceChildren()
     if (switchable()) {
       const codex = S.agents.codex || { installed: false, signedIn: false }
-      list.append(h('div', { class: 'section' }, 'Agent'), h('div', { class: 'efforts agents' }, ['claude', ...(S.agents.codex ? ['codex'] : []), ...customAgents()].map((a) =>
+      list.append(h('div', { class: 'section' }, 'Engine'), h('div', { class: 'efforts agents' }, ['claude', ...(S.agents.codex ? ['codex'] : []), ...customAgents()].map((a) =>
         h('button', {
           class: a === ag ? 'on' : '', disabled: a !== ag && !S.agents[a]?.installed,
           onclick: () => {
@@ -1577,11 +1596,12 @@ function openChat(id, fromList = false) {
       const whereChip = chip(folderName(chat.where), tools ? null : 'no files written', () => whereSheet(V, update), ICON.folder)
       whereChip.classList.add('where') // the first to give way when the row is tight
       comp.setChips([
-        modelChip(chat.model, chat.effort, (model, effort, agent) => update({ model, effort, agent }).catch(fail), true, chat.agent || 'claude'),
+        modelChip(chat.model, chat.effort, (model, effort, agent) => update({ model, effort, agent }).catch(fail), true, chat.agent || 'claude', roleName(chat.worker?.persona)),
         whereChip,
         mode,
       ].filter(Boolean))
     }
+    V.paintChips = paintChips
     S.openChat = V
     V.load = async () => {
       try {
@@ -1717,16 +1737,24 @@ function paintWorkers() {
 
 function workerRow(w) {
   const working = w.state === 'working'
+  const combo = workerCombo(w)
+  const rest = [w.state === 'needs' ? 'Needs you' : null, w.now].filter(Boolean).join(' · ')
   return h('button', { class: 'row-item' + (S.panelFor === `w:${w.id}` ? ' on' : ''), onclick: () => openWorker(w, true) },
     h('span', { class: `state-dot st-${w.state}${working ? ' pulse' : ''}` }),
     h('div', { class: 'body' },
       h('div', { class: 'line1' }, h('span', { class: 't' }, w.title), w.at ? h('span', { class: 'ago' }, ago(w.at)) : null),
       w.job ? h('div', { class: 's one' }, w.job) : null,
       // Right now: its latest step while it works (live); otherwise its last report, quietly.
-      // The agent it runs as leads the line, quietly ("developer · …"); plain sessions show none.
+      // What it runs as leads the line, quietly ("Developer · Codex · Llama 3.1 8B · …"; a phone drops the engine).
       working
-        ? h('div', { class: 'now' }, w.agent ? h('span', { class: 'agent' }, `${w.agent} · `) : null, h('span', { class: 'shimmer' }, `${w.activity || 'Working'}…`))
-        : h('div', { class: 'now quiet' }, [w.agent, w.state === 'needs' ? 'Needs you' : null, w.now].filter(Boolean).join(' · '))))
+        ? h('div', { class: 'now' }, combo ? h('span', { class: 'agent' }, byWidth(`${combo.wide} · `, `${combo.narrow} · `)) : null, h('span', { class: 'shimmer' }, `${w.activity || 'Working'}…`))
+        : h('div', { class: 'now quiet' }, combo ? byWidth(combo.wide + (rest ? ' · ' : ''), combo.narrow + (rest ? ' · ' : '')) : null, rest)))
+}
+
+/** A worker's "Role · Engine · Model" (wide and narrow), or null for a plain session on a server that doesn't say. */
+function workerCombo(w) {
+  const line = RV.workerLine({ role: roleName(w.role ?? w.agent), engine: w.engineLabel, model: w.modelLabel }, shortModelLabel)
+  return line.wide ? line : null
 }
 
 function openWorker(summary, fromList = false) {
@@ -1749,7 +1777,7 @@ function openWorker(summary, fromList = false) {
     })
     put(body,
       w.job ? h('div', { class: 'job' }, w.job) : null,
-      h('div', { class: 'meta' }, [w.startedAt && `Started ${timeLabel(w.startedAt)}`, w.machine, w.model].filter(Boolean).join(' · ')),
+      h('div', { class: 'meta' }, [w.startedAt && `Started ${timeLabel(w.startedAt)}`, w.machine, workerCombo({ ...w, modelLabel: w.modelLabel || w.model })?.wide].filter(Boolean).join(' · ')),
       h('div', { style: 'height:22px' }),
       w.lines.length ? [...w.lines].reverse().map((l) => h('div', { class: 'report' },
         h('div', { class: 'when' }, `${{ working: 'Working', paused: 'Paused', 'needs-decision': 'Needs you', blocked: 'Blocked', done: 'Done', failed: 'Failed' }[l.state] || l.state} · ${ago(l.at)}`),
@@ -1976,7 +2004,9 @@ function paintToolbox() {
       h('div', { class: 'body' },
         h('div', { class: 'line1' }, h('span', { class: 't', style: 'flex:initial' }, i.name),
           hasLabel(i) ? h('span', { class: 'plugin-tag' + (i.differs ? ' warn' : '') }, hasLabel(i)) : null),
-        i.description ? h('div', { class: 's', style: '-webkit-line-clamp:1' }, i.description) : null)))
+        i.description ? h('div', { class: 's', style: '-webkit-line-clamp:1' }, i.description) : null,
+        // A role's default engine and model, and how many more it may use.
+        S.toolKind === 'agent' && RV.roleSummary(S.roles?.find((r) => r.id === i.id)) ? h('div', { class: 'now quiet' }, RV.roleSummary(S.roles.find((r) => r.id === i.id))) : null)))
   }
 }
 
@@ -2022,6 +2052,12 @@ function openTool(item, kind = item?.kind, fromList = false) {
     let model = S.assistant.chat?.model || 'claude:opus'
     let effort = S.assistant.chat?.effort || 'medium'
     const readOnly = !!item?.plugin
+    // A role with engines on its list says how many in its subtitle instead of where its file lives.
+    let engineCount = null
+    const menu = kind === 'agent' && item && !readOnly ? roleMenu(page, item.id, (r) => {
+      const next = RV.engineCount(r)
+      if (next !== engineCount) { engineCount = next; paint() }
+    }) : null
     const titleEl = h('h1')
     const subEl = h('div', { class: 'sub' })
     const pencil = h('button', { class: 'hbtn', 'aria-label': 'Edit by hand', onclick: () => handEdit() }, svg(ICON.pencil))
@@ -2063,11 +2099,13 @@ function openTool(item, kind = item?.kind, fromList = false) {
 
     function paint() {
       titleEl.textContent = draft?.id ?? item?.name ?? `New ${KIND[kind][0].toLowerCase()}`
-      subEl.textContent = draft ? `${KIND[kind][0]} · not saved yet` : [KIND[kind][0], item && hasLabel(item)].filter(Boolean).join(' · ')
+      subEl.textContent = draft ? `${KIND[kind][0]} · not saved yet` : [KIND[kind][0], engineCount ?? (item && hasLabel(item))].filter(Boolean).join(' · ')
       pencil.hidden = isNew || readOnly || content == null
       body.replaceChildren()
       const shown = draft?.content ?? content
       if (shown != null) body.append(...[itemView(kind, shown)].flat().filter(Boolean))
+      // A role (agent) the hub has: the engines and models its workers may run on, above its instructions.
+      if (menu && !draft && shown != null) { const d = body.querySelector('.desc'); if (d) d.after(menu); else body.prepend(menu) }
       else if (isNew) body.append(h('div', { class: 'empty' }, `Say what the new ${KIND[kind][0].toLowerCase()} should do, and the model you pick writes it.`))
       else body.append(h('div', { class: 'working' }, h('span', { class: 'spin' })))
       if (!draft && item?.notLoaded) body.append(h('div', { class: 'desc' }, `Codex doesn't load this one: ${item.notLoaded}. Copying it across in the review makes it Codex's own.`))
@@ -2129,6 +2167,102 @@ function openTool(item, kind = item?.kind, fromList = false) {
     paint()
     if (!isNew) await reload()
   }, { fromList: fromList || !item })
+}
+
+// ---------- Agents › a role's engines and models: the menu its workers may run on, first = default ----------
+
+/**
+ * The "Runs on" card on a role's page: each engine + model in order, with its "good for" note and, when it
+ * can't run now, why. Reorder, make default, remove and add save at once. Nothing shows on a hub without roles.
+ */
+function roleMenu(page, roleId, onRole = () => {}) {
+  const el = h('div', { class: 'role-menu' })
+  let role = null
+  let engines = null
+  let busy = false
+  const save = async (combos) => {
+    if (busy) return
+    busy = true
+    try {
+      role = await api('PUT', `/roles/${encodeURIComponent(roleId)}/combos`, RV.toPayload(combos))
+      return true
+    } catch (e) { toast(e.message) } finally { busy = false; paint() }
+  }
+  const iconBtn = (label, icon, onclick, disabled, extra = '') =>
+    h('button', { class: 'iconbtn', 'aria-label': label, title: label, disabled, onclick }, svg(icon, extra))
+  function row(c, i, list) {
+    const dot = RV.comboDot(c, engines)
+    return h('div', { class: 'cardrow combo' },
+      h('span', { class: `dot${dot ? ` ${dot}` : ''}` }),
+      h('span', { class: 'grow' },
+        h('div', { class: 'line1' }, h('span', { class: 'name' }, RV.comboLine(c)), i === 0 ? h('span', { class: 'default-tag' }, 'Default') : null),
+        c.note ? h('div', { class: 'small' }, c.note) : null,
+        c.problem ? h('div', { class: `small problem${dot === 'bad' ? ' bad' : ''}` }, c.problem) : null),
+      h('span', { class: 'acts' },
+        iconBtn(`Move ${RV.comboLine(c)} up`, ICON.up, () => save(RV.move(list, i, -1)), i === 0),
+        iconBtn(`Move ${RV.comboLine(c)} down`, ICON.up, () => save(RV.move(list, i, 1)), i === list.length - 1, 'style="transform:rotate(180deg)"'),
+        iconBtn(`Remove ${RV.comboLine(c)}`, ICON.close, () => save(RV.remove(list, i)))))
+  }
+  function paint() {
+    onRole(role)
+    if (!role) return el.replaceChildren()
+    const list = role.combos || []
+    put(el,
+      h('div', { class: 'section flush' }, 'Engines and models'),
+      h('div', { class: 'card role-menu-card' },
+        list.map((c, i) => row(c, i, list)),
+        list.length < RV.MAX_COMBOS ? h('button', { class: 'cardrow', onclick: () => addComboSheet(role, engines, save) },
+          h('span', { class: 'grow linkbtn' }, 'Add an engine and model'), svg(ICON.plus)) : null),
+      h('div', { class: 'hint flush' }, RV.menuHint(list)))
+  }
+  async function load() {
+    const [r, e] = await Promise.all([api('GET', `/roles/${encodeURIComponent(roleId)}`).catch(() => null), api('GET', '/engines').catch(() => null)])
+    role = r
+    engines = e?.engines || engines
+    paint()
+  }
+  roleWatchers.add(load)
+  new MutationObserver((_, obs) => { if (!page.isConnected) { roleWatchers.delete(load); obs.disconnect() } }).observe($('#pages'), { childList: true })
+  load()
+  return el
+}
+
+/** Pick an engine, one of its models and an optional "good for" note; added at the end of the role's menu. */
+function addComboSheet(role, engines, save) {
+  const choices = RV.engineChoices(engines)
+  let engine = choices.find((c) => !c.note)?.id || choices[0]?.id || null
+  let model = null
+  const list = h('div')
+  const note = h('input', { maxlength: RV.MAX_NOTE, placeholder: 'Good for… (optional), like "Small edits"', 'aria-label': 'Good for' })
+  const add = async () => {
+    const r = RV.add(role.combos || [], { engine, model, note: note.value })
+    if (r.error) return toast(r.error)
+    if (await save(r.list)) el.close()
+  }
+  const paint = () => {
+    list.replaceChildren()
+    if (!choices.length) return list.append(h('div', { class: 'hint picker-foot' }, 'No engines yet: add one in Settings.'))
+    list.append(h('div', { class: 'section' }, 'Engine'), h('div', { class: 'efforts agents' }, choices.map((c) =>
+      h('button', { class: c.id === engine ? 'on' : '', onclick: () => { if (c.id !== engine) { engine = c.id; model = null; paint() } } },
+        c.label, c.note ? h('span', { class: 'agent-note' }, c.note) : null))))
+    const taken = new Set((role.combos || []).filter((c) => c.engine === engine).map((c) => c.model))
+    const groups = RV.modelChoices(engines, engine)
+    if (!groups.length) list.append(h('div', { class: 'hint picker-foot' }, 'This engine has no models to pick yet.'))
+    for (const g of groups) {
+      if (g.title) list.append(h('div', { class: 'section' }, g.title))
+      for (const m of g.models) {
+        const why = taken.has(m.id) ? 'On the list already' : [m.why, m.chatOnly ? 'Chat only: no files or commands' : null, m.ok ? m.hint : null].filter(Boolean).join(' · ')
+        list.append(h('button', { class: 'pick' + (m.id === model ? ' on' : ''), disabled: taken.has(m.id), onclick: () => { model = m.id; paint() } },
+          h('span', { class: 'radio' }), h('span', {}, h('div', { class: 'name' }, m.label), why ? h('div', { class: 'hint2' }, why) : null)))
+      }
+    }
+  }
+  const el = sheet(`Add to ${RV.roleName(role.id, [role])}`, 'Its workers may run on this engine and model. One that\'s offline now can still be added.',
+    list,
+    h('div', { class: 'field plain', style: 'margin:12px 16px' }, note),
+    h('div', { style: 'padding:0 16px' }, h('button', { class: 'btn primary wide', onclick: add }, 'Add')))
+  note.addEventListener('keydown', (e) => e.key === 'Enter' && add())
+  paint()
 }
 
 /** An MCP server's keys: which are set (never their values), and a way to set or replace one. */
@@ -2301,8 +2435,8 @@ function openSettings() {
           }),
           registryRows(registry),
           h('button', { class: 'cardrow', onclick: () => openAddAgent(agentList, registry) },
-            h('span', { class: 'grow linkbtn' }, 'Add an agent'), svg(ICON.plus))),
-        h('div', { class: 'hint' }, 'Green is on and in use, grey is off or not signed in yet, red needs fixing. Tap one for its sign-in, models and MCP servers. Your Assistant can add, test and remove agents for you too: just ask it.'),
+            h('span', { class: 'grow linkbtn' }, 'Add an engine'), svg(ICON.plus))),
+        h('div', { class: 'hint' }, 'Engines run your roles (the Agents page) on a model. Green is on and in use, grey is off or not signed in yet, red needs fixing. Tap one for its sign-in, models and MCP servers. Your Assistant can add, test and remove engines for you too: just ask it.'),
         registryPlugins(registry),
       ]
     }
@@ -2338,8 +2472,8 @@ function openSettings() {
     function paint() {
       const dark = document.documentElement.dataset.theme !== 'light'
       put(body,
-        // "Coding agents", not "Agents": the drawer's Agents page is the Assistant's own agents.
-        h('div', { class: 'section' }, 'Coding agents'),
+        // "Engines", not "Agents": the drawer's Agents page is the roles (the Assistant's own agents) they run.
+        h('div', { class: 'section' }, 'Engines'),
         agentsCard(),
         h('div', { class: 'section' }, 'Notifications'),
         notificationsCard(),
@@ -2635,12 +2769,12 @@ function openAddAgent(agentList, registry) {
   const go = (fn) => () => { el.close(); setTimeout(fn, 0) }
   const option = (name, hint, onclick) => h('button', { class: 'pick', onclick },
     h('span', {}, h('div', { class: 'name' }, name), h('div', { class: 'hint2' }, hint)))
-  const el = sheet('Add an agent', 'Limeade runs each one the same way: chats, approvals, models and MCP servers.',
+  const el = sheet('Add an engine', 'Limeade runs each one the same way: chats, approvals, models and MCP servers.',
     // One that's installed is already a row in Settings, signed in or not.
     (agentList || []).filter((v) => !v.status.installed && !v.install?.running).map((v) =>
       option(v.name, 'Install and sign in, in one tap each', go(() => openAgentSetup(v.agent)))),
     AGENT_PRESETS.filter((p) => !added.has(p.id)).map((p) => option(p.name, p.hint, go(() => openAgentEditor(null, registry?.adapters || [], p.definition)))),
-    option('Another agent', 'Any agent that speaks ACP, or one through a plugin', go(() => openAgentEditor(null, registry?.adapters || []))),
+    option('Another engine', 'Any agent program that speaks ACP, or one through a plugin', go(() => openAgentEditor(null, registry?.adapters || []))),
     h('div', { class: 'hint picker-foot' }, 'Or ask your Assistant: "add Gemini to Limeade".'))
 }
 
@@ -2808,12 +2942,12 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
     function paint() {
       if (!e) { put(body, error ? h('div', { class: 'hint', style: 'color:var(--danger)' }, error) : h('div', { class: 'working' }, h('span', { class: 'spin' }))); return }
       titleEl.textContent = e.name
-      sub.textContent = e.transport === 'adapter' ? 'Added agent · plugin' : 'Added agent · ACP'
+      sub.textContent = e.transport === 'adapter' ? 'Added engine · plugin' : 'Added engine · ACP'
       pencil.hidden = !e.definition
       put(body,
         e.problems.length ? [h('div', { class: 'section' }, AR.errorsIn(e.problems).length ? 'Needs fixing' : 'Warnings'),
           h('div', { class: 'card reg-problems-card' }, e.problems.map((p) => problemRow(p, true)))] : null,
-        h('div', { class: 'section' }, 'Agent'),
+        h('div', { class: 'section' }, 'Engine'),
         h('div', { class: 'card' },
           h('button', { class: 'cardrow', onclick: () => setEnabled(!e.enabled) },
             h('span', { class: 'grow' }, h('div', {}, 'On'), h('div', { class: 'small' }, e.enabled ? (e.usable ? 'In the model picker' : "In the picker, but it can't start yet") : 'Listed here only: not in the picker, never started')),
@@ -2835,7 +2969,7 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
         const r = await api('GET', '/registry/agents')
         adapters = r.adapters
         e = r.agents.find((a) => a.id === id) || null
-        if (!e) error = 'This agent was removed.'
+        if (!e) error = 'This engine was removed.'
       } catch (x) { error = x.message }
       paint()
       if (e && !mcpBusy) { await loadMcp(); paint() }
@@ -2859,7 +2993,7 @@ function openAgentEditor(entry, adapters = [], preset = null) {
     let saving = false
     const saveBtn = h('button', { class: 'linkbtn', style: 'padding:0 10px', onclick: () => save() }, 'Save')
     const body = h('div', { class: 'pagebody flush', style: 'padding-top:0;padding-bottom:28px' })
-    page.append(pageBar(isNew ? 'Add an agent' : `Edit ${entry.name}`, isNew ? 'Speaks ACP, or through a plugin' : entry.file, saveBtn), body)
+    page.append(pageBar(isNew ? 'Add an engine' : `Edit ${entry.name}`, isNew ? 'Speaks ACP, or through a plugin' : entry.file, saveBtn), body)
 
     const slots = {} // field -> where its problems show
     const general = h('div', { class: 'reg-general' }) // problems that aren't about a form field (or, in JSON, all of them)
@@ -2932,7 +3066,7 @@ function openAgentEditor(entry, adapters = [], preset = null) {
         offered.length ? ` Its settings: ${offered.join('; ')}.` : entry && !entry.discoveredAt ? ' Test the connection to see its modes and settings.' : ''].join('')
       put(body,
         segMode(),
-        h('div', { class: 'section' }, 'Agent'),
+        h('div', { class: 'section' }, 'Engine'),
         h('div', { class: 'card' },
           field('name', 'Name', text('name', { placeholder: 'Gemini CLI', maxlength: 40 }), 'What the model picker shows.'),
           isNew ? field('id', 'Id', idInput, 'Lowercase letters, digits and dashes. It names the file and can\'t change later.')
@@ -3377,4 +3511,5 @@ loadAssistant().then(() => loadInbox()).then(() => {
 loadWorkers()
 // Friendly model names arrive with the list: repaint what shows them.
 loadModels()
+loadRoles()
 connect()

@@ -41,6 +41,14 @@ export interface WorkerSummary {
   activeAt?: string | null
   /** The agent it runs as ("developer"), or null for a plain session. */
   agent?: string | null
+  /** Its role: the same as agent (the newer name). */
+  role?: string | null
+  /** The engine that runs it ("claude", "codex", an added agent's id) and as people say it. */
+  engine?: string
+  engineLabel?: string
+  /** Its model's id ("local:llama3.1-8b") and as people say it. */
+  modelId?: string
+  modelLabel?: string
 }
 
 export interface WorkerDetail extends WorkerSummary {

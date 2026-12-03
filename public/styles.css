@@ -581,3 +581,16 @@ a.cardrow { color: inherit; text-decoration: none }
 .reg-mcp-name { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap } .reg-mcp-name .reg-cap { font-size: 13px }
 .reg-mcp .reg-problem { margin-top: 3px }
 .reg-mcp.fixed { cursor: default } .reg-mcp.fixed .switch { opacity: .4 }
+/* Agents › a role's engines and models */
+.role-menu { margin: 4px 0 22px }
+.role-menu .section.flush { padding-top: 6px }
+.card.role-menu-card { margin: 0 }
+.cardrow.combo { gap: 10px; padding-right: 6px; cursor: default }
+.cardrow.combo .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.cardrow.combo .default-tag { flex: none }
+.cardrow.combo .problem { color: var(--warn) } .cardrow.combo .problem.bad { color: var(--danger) }
+.cardrow.combo .acts { display: flex; flex: none }
+.cardrow.combo .iconbtn { width: 36px; height: 40px } .cardrow.combo .iconbtn:disabled { opacity: .3 }
+.cardrow.combo .iconbtn svg { width: 18px; height: 18px }
+.hint.flush { padding-left: 0; padding-right: 0 }
+.field.plain input { padding-left: 14px }

@@ -178,7 +178,7 @@ test("a transport the agent doesn't take stops the turn before a session opens, 
   await w.registry.create(fakeDef({ mcpServers: ['remote'] }))
   // Not tested yet: the turn itself finds out from the agent.
   const r = await (await w.registry.engine('fake'))!.run(turn())
-  assert.match(r.error!, /Fake Agent doesn't take HTTP MCP servers, so it can't use remote: untick it in Fake Agent.s MCP servers \(Settings › Coding agents\)/)
+  assert.match(r.error!, /Fake Agent doesn't take HTTP MCP servers, so it can't use remote: untick it in Fake Agent.s MCP servers \(Settings › Engines\)/)
   assert.ok(!w.log().some((m) => m.method === 'session/new' || m.method === 'session/prompt'))
   // Now known: it's said before the agent even starts, and in the agent list.
   await w.registry.test('fake')

@@ -161,12 +161,30 @@ export interface NoticeLog {
 }
 
 /** The assistant's workers (agent sessions) and a way to stop one. */
+/** What starting a worker takes: a role, a job and, optionally, the engine+model combo. */
+export interface StartWorker {
+  /** The role (persona) to run as; '-' or empty for none. `role` is the newer name for `persona`. */
+  persona: string
+  role?: unknown
+  title: string
+  folder: string
+  brief: string
+  /** The engine; `engine` is the newer name for `agent`. */
+  agent?: unknown
+  engine?: unknown
+  model?: unknown
+  /** Who picked the combo ("assistant", "user"…), for the run log. */
+  pickedBy?: unknown
+  /** A worker this one re-runs on a bigger combo: its run becomes escalated and it stops. */
+  escalates?: unknown
+}
+
 export interface WorkerSource {
   list(): Promise<import('./domain/workers.ts').WorkerSummary[]>
   get(id: string): Promise<import('./domain/workers.ts').WorkerDetail | null>
   stop(id: string): Promise<void>
   /** Built-in workers: the Assistant starts one (persona, title, folder, brief; agent and model optional)… */
-  start?(o: { persona: string; title: string; folder: string; brief: string; agent?: unknown; model?: unknown }): Promise<import('./domain/workers.ts').WorkerDetail>
+  start?(o: StartWorker): Promise<import('./domain/workers.ts').WorkerDetail>
   /** …and answers or steers it. */
   send?(id: string, text: unknown): Promise<void>
 }

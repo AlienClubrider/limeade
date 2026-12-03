@@ -6,7 +6,6 @@ import { extname } from 'node:path'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import { ASSISTANT_ID } from '../domain/chat.ts'
 import { isFleetMode } from '../domain/fleet.ts'
-import { claudeGroup } from '../domain/models.ts'
 import { FailedAuthBan, SlidingWindowLimit, keyMatches } from '../domain/limits.ts'
 import { HubError, type Conversations } from '../app/conversations.ts'
 import type { AgentSetup, FleetModeStore, HomeFiles, HomeFolders, KeyValue, LocalModels, NoticeLog, OneShot, WorkerSource } from '../ports.ts'
@@ -21,7 +20,9 @@ import type { ChatWatchers } from '../domain/chat-watch.ts'
 import type { SubscriberFile } from './web-push.ts'
 import { isWebFile, sendWebFile } from './web-files.ts'
 import { isEffort } from '../domain/chat.ts'
-import { codexGroup, parseModelId } from '../domain/models.ts'
+import { parseModelId } from '../domain/models.ts'
+import { modelList } from '../app/model-list.ts'
+import type { Roles } from '../app/roles.ts'
 import { MAX_FILE_BYTES, isPreviewableImage, type StoredAttachment } from '../domain/attachments.ts'
 import type { MachineModels } from '../app/machine-models.ts'
 import type { Agents } from '../app/agents.ts'
@@ -55,6 +56,8 @@ export interface HttpOptions {
   /** Skills, agents and MCP servers for Claude Code and Codex together; served here instead of by Toolbox. */
   shared?: SharedConfig | null
   workers: WorkerSource
+  /** Roles' engine+model menus and the run log (built-in workers). */
+  roles?: Roles | null
   /** Recurring, unattended agent jobs (the Monitors page). */
   monitors?: Monitors | null
   /** Whether Claude's sign-in and background token work (Settings, the bell). */
@@ -162,23 +165,34 @@ export function createHub(o: HttpOptions): Server {
       if (m === 'GET' && route === '/status') {
         return json(res, 200, { version: o.version, fleetMode: await o.fleetMode.get(), busy: c.busyChats() })
       }
-      if (m === 'GET' && route === '/models') {
-        const [local, codex, claude, registered, registeredAgents] = await Promise.all([
-          o.localModels.groups().catch(() => []),
-          o.codex?.status().catch(() => null) ?? null,
-          o.claude?.status().catch(() => null) ?? null,
-          o.registry?.groups().catch(() => []) ?? [],
-          o.registry?.pickerAgents().catch(() => ({})) ?? {},
-        ])
-        // Codex's own models show (not pickable until it's signed in) once it's installed; local models work in it either way.
-        return json(res, 200, {
-          groups: [claudeGroup(o.claudeVersions.get(), claude ?? undefined), ...(codex?.installed ? [codexGroup(codex)] : []), ...registered, ...local],
-          agents: {
-            ...registeredAgents,
-            claude: claude ? { installed: claude.installed, signedIn: claude.signedIn } : { installed: true, signedIn: true },
-            ...(o.codex ? { codex: codex ? { installed: codex.installed, signedIn: codex.signedIn } : { installed: false, signedIn: false } } : {}),
-          },
-        })
+      if (m === 'GET' && route === '/models') return json(res, 200, await modelList(o))
+      // Roles (markdown agents), the engines that run them and the models in each: a role's combos menu.
+      if (m === 'GET' && route === '/engines') return json(res, 200, { engines: await need(o.roles).engines() })
+      if (parts[0] === 'roles') {
+        const r = need(o.roles)
+        if (parts.length === 1 && m === 'GET') return json(res, 200, { roles: await r.list() })
+        const id = parts[1] ? pathPart(parts[1]) : ''
+        if (parts.length === 2 && m === 'GET') return json(res, 200, await r.get(id))
+        if (parts.length === 3 && parts[2] === 'combos' && m === 'PUT') {
+          const role = await r.setCombos(id, (await readJson(req, SMALL)).combos)
+          broadcast('roles', {})
+          return json(res, 200, role)
+        }
+      }
+      // The run log: which combo did which job, and how it went.
+      if (parts[0] === 'runs') {
+        const r = need(o.roles)
+        if (parts.length === 1 && m === 'GET') {
+          const q = url.searchParams
+          const f = (k: string) => q.get(k) || undefined
+          return json(res, 200, r.runs({ role: f('role'), engine: f('engine'), model: f('model'), outcome: f('outcome'), limit: Number(q.get('limit')) || undefined }))
+        }
+        if (parts.length === 2 && m === 'PATCH') return json(res, 200, r.verdict(pathPart(parts[1]!), (await readJson(req, SMALL)).outcome))
+        if (parts.length === 2 && m === 'GET') {
+          const run = r.run(pathPart(parts[1]!))
+          if (!run) throw new HubError(404, 'No such run')
+          return json(res, 200, run)
+        }
       }
       if (parts[0] === 'agents') {
         const a = o.agents
@@ -285,7 +299,10 @@ export function createHub(o: HttpOptions): Server {
         if (parts.length === 1 && m === 'GET') return json(res, 200, { workers: await o.workers.list() })
         if (parts.length === 1 && m === 'POST' && o.workers.start) {
           const b = await readJson(req, SMALL)
-          const w = await o.workers.start({ persona: String(b.persona ?? ''), title: b.title, folder: b.folder, brief: b.brief, agent: b.agent, model: b.model })
+          const w = await o.workers.start({
+            persona: String(b.persona ?? ''), role: b.role, title: b.title, folder: b.folder, brief: b.brief,
+            agent: b.agent, engine: b.engine, model: b.model, pickedBy: b.pickedBy, escalates: b.escalates,
+          })
           broadcast('workers', {})
           return json(res, 201, w)
         }
@@ -777,4 +794,10 @@ async function readJson(req: IncomingMessage, max: number): Promise<any> {
   } catch {
     throw new HubError(400, 'Body must be JSON')
   }
+}
+
+/** Roles and runs come with built-in workers; a server whose workers are its own scripts has none. */
+function need(r: Roles | null | undefined): Roles {
+  if (!r) throw new HubError(503, "Roles and runs are for Limeade's built-in workers; this hub's workers are its own scripts")
+  return r
 }

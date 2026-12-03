@@ -113,7 +113,7 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
       if (e.stage === 'mcp') return e.error?.startsWith(def.name) ? e.error : `${def.name} can't start with its MCP servers: ${e.error}`
       const lost = e.stage === 'resume' && (e.code === -32002 || /not found|no conversation/i.test(e.error ?? ''))
       if ((e.stage === 'new' || e.stage === 'resume') && def.mcpServers?.length && !lost) {
-        return `${def.name} couldn't open a session with its MCP servers (${def.mcpServers.join(', ')}): ${e.error}. Check them in its MCP servers (Settings › Coding agents)`
+        return `${def.name} couldn't open a session with its MCP servers (${def.mcpServers.join(', ')}): ${e.error}. Check them in its MCP servers (Settings › Engines)`
       }
       if (e.stage === 'model') return `${def.name} couldn't switch model (${e.error})`
       if (e.stage === 'exit' && /ENOENT/.test(e.error ?? '')) return `${def.name}'s command (${def.command}) isn't installed`
