@@ -35,7 +35,7 @@ const APP_NOTE = [
  */
 export type FleetNotes =
   | { kind: 'scripts'; fleet: string; fleetDir: string; handoff: string | null }
-  | { kind: 'builtin' }
+  | { kind: 'builtin'; handoff?: string | null }
 
 /** The command the Assistant acks fleet events with. */
 export function ackCommand(f: FleetNotes | null | undefined): string {
@@ -54,7 +54,7 @@ function fleetNote(f: FleetNotes): string[] {
     'Hand bigger jobs to workers: other agent sessions that run beside you, each in its own folder. Write the brief to a file first (goal, where, what done looks like, what not to touch), then run `fleet start <role> "<Title>" <folder> <brief-file>` (`-` as the role runs it without one).',
     "A worker is a role + an engine + a model, fixed for the job. With no `--engine`/`--model` it gets its role's first combo (or yours when the role has none); `limeade roles` lists each role's combos and what each is good for, so pick the cheapest that fits the job with `--engine <id> --model <id>`, and split a job that needs different models into separate workers. When a cheap result fails your check, run `limeade runs set <worker> failed`, then start it again on a bigger combo with `--escalates <worker>`. `limeade runs` shows which combos have worked.",
     "Workers are the only handed-off work the user can see: they show on Limeade's Workers page. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `fleet start` succeeded, naming the worker.",
-    '`fleet list` shows your workers, `fleet show <name>` one worker\'s reports and last reply, `fleet send <name> "<text>"` answers or steers it, `fleet stop <name>` stops it. Track jobs with `fleet task add|set|list`; `fleet digest` shows everything.',
+    '`fleet list` shows your workers, `fleet show <name>` one worker\'s reports and last reply, `fleet send <name> "<text>"` answers or steers it, `fleet restart <name> ["<text>"]` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `fleet stop <name>` stops it. Track jobs with `fleet task add|set|list`; `fleet digest` shows everything.',
     'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then run `fleet ack`.',
   ]
 }
@@ -67,7 +67,7 @@ export function assistantNote(fleet: FleetNotes | null | undefined): string {
 export function freshStart(fleet: FleetNotes | null | undefined): string {
   if (!fleet) return ''
   if (fleet.kind === 'builtin') {
-    return '(New assistant conversation, reached through Limeade. Before anything else, run `fleet digest` to see your workers and jobs so far.)\n\n'
+    return `(New assistant conversation, reached through Limeade. Before anything else, run \`fleet digest\`${fleet.handoff ? ` and read ${fleet.handoff}` : ''} to see your workers and jobs so far.)\n\n`
   }
   return `(New assistant conversation, reached through Limeade. Before anything else, run ${fleet.fleet} digest` +
     `${fleet.handoff ? ` and read ${fleet.handoff}` : ''} to pick up where the last assistant left off.)\n\n`
@@ -80,6 +80,7 @@ export const WORKER_NOTE = [
   'needs-decision with the question when you need an answer (then end your turn; the answer comes as your next message), blocked when something stops you,',
   'done with the outcome when the job is finished, failed if you give up. Every turn that ends with you stopping work ends with one of these.',
   'When the job made something to look at (a file, diagram, page or link), your done line says where it is: its link or full path.',
+  'Nothing wakes you once your turn ends: wait for anything you start (a build, a deploy, CI) in the foreground before you end it, never leave it running in the background.',
 ].join(' ')
 
 /** Said in the thread when a turn was cut off by the hub stopping or restarting (one that couldn't outlive it). */
@@ -163,6 +164,8 @@ interface Deps {
   machineName?: string
   /** How the Assistant reaches workers (and is told so); none: it has no workers. */
   fleetNotes?: FleetNotes | null
+  /** A worker's turn limit (longer than a chat's: a worker may work for hours); the engine's when absent. */
+  workerTurnTimeoutMs?: number
   now?: () => Date
 }
 
@@ -341,6 +344,34 @@ export class Conversations extends EventEmitter {
     }
     await this.d.store.save(chat) // not told to the Chat list: it shows on the Workers page
     await this.send(chat.id, o.brief)
+    return this.get(chat.id)
+  }
+
+  /**
+   * A worker taken over from a Claude Code session started elsewhere (a fleet script's terminal session):
+   * its next message resumes that session, so it carries on with everything it knew. No turn starts now.
+   */
+  async adoptWorker(o: { title: string; worker: WorkerInfo; folder: string; session: string }): Promise<ChatState> {
+    const assistant = this.assistant()
+    const where = await this.validWhere({ folder: o.folder })
+    const model = (assistant.agent ?? 'claude') === 'claude' ? assistant.model : this.d.defaultChatModel.startsWith('claude:') ? this.d.defaultChatModel : 'claude:opus'
+    const at = this.now().toISOString()
+    const chat: Chat = {
+      id: randomUUID(),
+      kind: 'chat',
+      title: o.title,
+      renamed: true,
+      model,
+      effort: assistant.effort,
+      mode: 'auto',
+      claudeSession: o.session,
+      where,
+      worker: o.worker,
+      createdAt: at,
+      updatedAt: at,
+      messages: [this.newMessage('event', 'system', 'Moved here from its terminal session; it keeps that conversation')],
+    }
+    await this.d.store.save(chat)
     return this.get(chat.id)
   }
 
@@ -733,6 +764,7 @@ export class Conversations extends EventEmitter {
           appendSystemPrompt: isAssistant ? assistantNote(fleet) : chat.worker ? WORKER_NOTE : undefined,
           ...(isAssistant ? { noSubagents: true } : {}),
           ...(chat.worker ? { env: { FLEET_SLUG: chat.worker.slug } } : {}),
+          ...(chat.worker && this.d.workerTurnTimeoutMs ? { timeoutMs: this.d.workerTurnTimeoutMs } : {}),
           signal,
           onEvent,
           // It runs on without the hub: remember how to pick it up after a restart.

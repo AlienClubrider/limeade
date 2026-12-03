@@ -20,7 +20,23 @@ export const KEEPER_FILES = {
    * it was started by an older hub whose keeper can't steer.
    */
   steers: 'steers.jsonl',
+  /** This turn's own time limit in ms (a worker's is longer than a chat's); absent: the engine's. */
+  limit: 'limit',
 } as const
+
+/** Notes a turn's own time limit, so a new hub that picks it up keeps it. */
+export function writeLimit(dir: string, ms: number | undefined): void {
+  if (ms && ms > 0) writeFileSync(join(dir, KEEPER_FILES.limit), String(ms), { mode: 0o600 })
+}
+
+/** The turn's own time limit, else the engine's. */
+export function turnLimit(dir: string, fallbackMs: number): number {
+  try {
+    return Number(readFileSync(join(dir, KEEPER_FILES.limit), 'utf8').trim()) || fallbackMs
+  } catch {
+    return fallbackMs
+  }
+}
 
 /** Marks a new turn's folder as one that takes messages mid-turn. */
 export function allowSteers(dir: string): void {

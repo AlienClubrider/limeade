@@ -73,15 +73,24 @@ The Assistant starts workers with the bundled `fleet` command, which every agent
 
 ```
 fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]
-fleet list | show <name> | send <name> "<text>" | stop <name>
+fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
 fleet digest | events | ack | task add|set|list
 fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"   (workers)
 ```
 
 A worker is a chat of its own, shown on the Workers page and not in the Chat list: open it there and tap
 **Open conversation** to read along or answer it.
-When a worker reports needs-decision, blocked, done or failed, ends a turn without reporting, fails, or waits
-on an approval, the Assistant gets a message about it and decides what to tell you.
+When a worker reports needs-decision, blocked, paused, done or failed (or says something is ready or waiting
+for something), ends a turn without reporting, fails, waits on an approval, or is busy for 30 minutes with
+nothing new, the Assistant gets a message about it and decides what to tell you. `fleet restart` ends a stuck
+turn and has the worker carry on in the same conversation. Workers named in `fleet/quiet` (one per line) are
+ones you drive yourself: their turns ending without a report are no news.
+
+Moving from fleet scripts (tmux sessions listed in `~/.claude/agent-sessions.tsv`, `FLEET=scripts`): start
+Limeade without `FLEET=scripts` but with `FLEET_HOME` on the same fleet folder, then run
+`fleet import-scripts` (`--dry-run` first). Each idle session becomes a worker with the same name that resumes
+its Claude Code conversation; busy ones are skipped until you run it again. `fleet export-scripts` is the way
+back: it lists the open workers in `agent-sessions.tsv` for the scripts' restore to bring up.
 
 ### Roles, Engines and Models
 
@@ -358,6 +367,9 @@ The `limeade` command is linked into `~/.local/bin`. If that isn't on your `PATH
 | `MACHINE_NAME` | `This computer` | How this computer is named in the app |
 | `CLAUDE_TOKEN_FILE` | `~/.config/limeade/claude-token.env` | Claude's background token (see Claude sign-in) |
 | `CLAUDE_CHECK_MS` | `21600000` | How often Claude's sign-in is checked; `0` turns the check off |
+| `AGENT_ADD_DIRS` | none | More folders (comma-separated) every agent may use besides its own |
+| `WORKER_TURN_TIMEOUT_MS` | `28800000` | How long one turn of a worker may run (8 h; chats keep `TURN_TIMEOUT_MS`, 30 min) |
+| `FLEET_STUCK_SECS` | `1800` | A busy worker with nothing new for this long is reported to the Assistant as stuck |
 
 Anything else in the file (an agent's API key, a custom provider's key) reaches the agents too. A value set in
 `limeade.env` wins over the same name in the environment the service or shell started with.

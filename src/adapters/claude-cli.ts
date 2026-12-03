@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
 import { cliPermissionMode, stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
-import { KEEPER_FILES, allowSteers, recordSteer, steerIds } from './turn-files.ts'
+import { KEEPER_FILES, allowSteers, recordSteer, steerIds, turnLimit, writeLimit } from './turn-files.ts'
 
 const KEEPER = fileURLToPath(new URL('./turn-keeper.ts', import.meta.url))
 /** When the turn started (ms), so its time limit holds across hub restarts. */
@@ -193,13 +193,14 @@ export class ClaudeCli implements TurnEngine, OneShot {
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       writeFileSync(join(dir, KEEPER_FILES.first), JSON.stringify({ type: 'user', message: { role: 'user', content } }), { mode: 0o600 })
       writeFileSync(join(dir, STARTED), String(Date.now()), { mode: 0o600 })
+      writeLimit(dir, req.timeoutMs)
       allowSteers(dir)
       // A file, not inline JSON, so an endpoint key isn't in the process list.
       if (this.o.endpoint) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(endpointSettings(req.model, this.o.endpoint)), { mode: 0o600 })
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String(this.o.turnTimeoutMs + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, this.o.endpoint ? join(dir, KEEPER_FILES.settings) : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, this.o.endpoint ? join(dir, KEEPER_FILES.settings) : undefined)], {
       cwd: req.cwd ?? this.o.cwd,
       env: { ...process.env, ...this.o.keys?.(), ...this.o.env, ...(this.o.endpoint ? endpointEnv(req.model, this.o.endpoint) : {}), ...req.env },
       stdio: 'ignore',
@@ -301,10 +302,11 @@ export class ClaudeCli implements TurnEngine, OneShot {
         killTimer = setTimeout(() => write({ keeper: 'kill' }), this.o.killGraceMs ?? 5_000)
       }
       const startedAt = Number(readText(file(STARTED))) || Date.now()
+      const limitMs = turnLimit(dir, this.o.turnTimeoutMs)
       const timer = setTimeout(() => {
         timedOut = true
         stopNow()
-      }, Math.max(0, startedAt + this.o.turnTimeoutMs - Date.now()))
+      }, Math.max(0, startedAt + limitMs - Date.now()))
       req.signal.addEventListener('abort', stopNow, { once: true })
 
       const onLine = (line: string) => {
@@ -443,7 +445,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
         const r = result as { text: string; isError: boolean } | null
         if (r && !r.isError) return resolve({ text: r.text || streamed, sessionId: session })
         if (timedOut) {
-          const mins = Math.round(this.o.turnTimeoutMs / 60_000)
+          const mins = Math.round(limitMs / 60_000)
           return resolve({ text: streamed, sessionId: session, error: `it ran for more than ${mins} min, so it was stopped` })
         }
         if (req.signal.aborted) return resolve({ text: streamed, sessionId: session })

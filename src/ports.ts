@@ -54,6 +54,8 @@ export interface TurnRequest {
   noSubagents?: boolean
   /** Extra environment for this turn's agent (a worker's FLEET_SLUG). */
   env?: Record<string, string>
+  /** This turn's own time limit (a worker's); the engine's own limit when absent. */
+  timeoutMs?: number
   signal: AbortSignal
   onEvent: (e: EngineEvent) => void
   /** The turn is running somewhere that outlives the hub; `handle` picks it up again (reattach). */
@@ -126,6 +128,8 @@ export interface FleetRecords {
   /** How many of a worker's status lines have been looked at (survives restarts). */
   seen(slug: string): Promise<number>
   setSeen(slug: string, lines: number): Promise<void>
+  /** Workers the user drives himself: no "went idle" events for them. */
+  quiet(): Promise<Set<string>>
 }
 
 export interface LocalModels {
@@ -187,6 +191,20 @@ export interface WorkerSource {
   start?(o: StartWorker): Promise<import('./domain/workers.ts').WorkerDetail>
   /** …and answers or steers it. */
   send?(id: string, text: unknown): Promise<void>
+  /** Ends its running turn and carries on in the same session (a stuck worker, or after a new allow rule). */
+  restart?(id: string, text: unknown): Promise<void>
+  /** Takes over a Claude Code session started elsewhere (moving from fleet scripts) as a worker. */
+  adopt?(o: AdoptWorker): Promise<import('./domain/workers.ts').WorkerDetail>
+}
+
+/** A Claude Code session to take over as a worker: same name in the fleet records, same session. */
+export interface AdoptWorker {
+  slug: unknown
+  title: unknown
+  role?: unknown
+  folder: unknown
+  /** Claude Code's session id (its transcript's file name). */
+  session: unknown
 }
 
 /** One-shot text from a model, no tools (Toolbox drafts). model is the engine's own name ("opus", "qwen2.5-7b"). */

@@ -306,11 +306,22 @@ export function createHub(o: HttpOptions): Server {
           broadcast('workers', {})
           return json(res, 201, w)
         }
+        // Takes over a Claude Code session started elsewhere (`fleet import-scripts`).
+        if (parts.length === 2 && parts[1] === 'adopt' && m === 'POST' && o.workers.adopt) {
+          const b = await readJson(req, SMALL)
+          const w = await o.workers.adopt({ slug: b.slug, title: b.title, role: b.role, folder: b.folder, session: b.session })
+          broadcast('workers', {})
+          return json(res, 201, w)
+        }
         const w = parts[1] ? await o.workers.get(parts[1]) : null
         if (!w) throw new HubError(404, 'No such worker')
         if (parts.length === 2 && m === 'GET') return json(res, 200, w)
         if (parts[2] === 'messages' && m === 'POST' && o.workers.send) {
           await o.workers.send(w.id, (await readJson(req, SMALL)).text)
+          return json(res, 202, { ok: true })
+        }
+        if (parts[2] === 'restart' && m === 'POST' && o.workers.restart) {
+          await o.workers.restart(w.id, (await readJson(req, SMALL)).text)
           return json(res, 202, { ok: true })
         }
         if (parts[2] === 'stop' && m === 'POST') {

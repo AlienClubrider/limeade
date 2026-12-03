@@ -11,14 +11,17 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { parseEventLine } from '../domain/fleet.ts'
+import { ScriptSessions } from '../adapters/script-sessions.ts'
 
 const USAGE = `fleet: workers and their records
   Workers:    fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"
   Assistant:  fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>]
                 [--picked-by <who>] [--escalates <worker>]   (no engine/model: the role's first combo)
-              fleet list | show <name> | send <name> "<text>" | stop <name>
+              fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
               fleet digest | events [--all] | ack [seq]
-              fleet task add "<title>" [state] [session] [note] | task set <id> state=… note=… | task list`
+              fleet task add "<title>" [state] [session] [note] | task set <id> state=… note=… | task list
+  Moving:     fleet import-scripts [--dry-run] [--only <name>] [--wait <secs>]   (fleet scripts' sessions -> workers)
+              fleet export-scripts [--dry-run] [--force]   (workers -> agent-sessions.tsv, to go back)`
 
 const STATES = ['working', 'paused', 'needs-decision', 'blocked', 'done', 'failed']
 const env = process.env
@@ -42,6 +45,19 @@ function writeRows(p: string, lines: string[]) {
 function age(iso: string): string {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000))
   return s < 3600 ? `${Math.floor(s / 60)}m` : s < 172800 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`
+}
+
+/** Like hub(), but a refusal comes back as { error } instead of ending the command. */
+async function hubTry(method: string, path: string, body?: unknown): Promise<any> {
+  const base = env.LIMEADE_HUB || 'http://127.0.0.1:8797'
+  const key = readFileSync(join(env.LIMEADE_CONFIG || join(homedir(), '.config/limeade'), 'key'), 'utf8').trim()
+  try {
+    const r = await fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(60_000) })
+    const out: any = await r.json().catch(() => ({}))
+    return r.ok ? out : { error: out?.error ?? `Limeade said ${r.status}` }
+  } catch (err) {
+    return { error: `Limeade isn't answering at ${base} (${(err as Error).message})` }
+  }
 }
 
 async function hub(method: string, path: string, body?: unknown): Promise<any> {
@@ -170,6 +186,16 @@ async function main(argv: string[]) {
       await hub('POST', `/workers/${encodeURIComponent(name)}/messages`, { text: words.join(' ') })
       return console.log(`sent to ${name}`)
     }
+    case 'restart': {
+      const [name, ...words] = a
+      if (!name) fail('usage: fleet restart <name> ["<text>"]')
+      await hub('POST', `/workers/${encodeURIComponent(name)}/restart`, { text: words.join(' ') })
+      return console.log(`restarted ${name}`)
+    }
+    case 'import-scripts':
+      return importScripts(a)
+    case 'export-scripts':
+      return exportScripts(a)
     case 'stop': {
       if (!a[0]) fail('usage: fleet stop <name>')
       await hub('POST', `/workers/${encodeURIComponent(a[0])}/stop`)
@@ -179,7 +205,8 @@ async function main(argv: string[]) {
       console.log(`# Fleet digest ${now()}\n\n## Workers`)
       const { workers } = await hub('GET', '/workers')
       if (!workers.length) console.log('- none')
-      for (const w of workers) console.log(`- ${w.title} (${w.id}, ${w.state}): ${w.at ? `${w.now} (${age(w.at)} ago)` : 'no status yet'}`)
+      const quiet = new Set(rows(join(F, 'quiet')).map((l) => l.trim()))
+      for (const w of workers) console.log(`- ${w.title} (${w.id}, ${w.state})${quiet.has(w.id) ? ' [the user drives]' : ''}: ${w.at ? `${w.now} (${age(w.at)} ago)` : 'no status yet'}`)
       const tasks = rows(BACKLOG).map((l) => l.split('\t'))
       for (const [st, head] of [['waiting', 'Waiting on the user'], ['running', 'In progress'], ['queued', 'Not started']] as const) {
         console.log(`\n## ${head}`)
@@ -200,6 +227,94 @@ async function main(argv: string[]) {
     default:
       return console.log(USAGE)
   }
+}
+
+const claudeDir = () => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+function flags(a: string[]): { dryRun: boolean; force: boolean; only: string | null; waitSecs: number } {
+  const at = (f: string) => (a.includes(f) ? a[a.indexOf(f) + 1] ?? '' : null)
+  return { dryRun: a.includes('--dry-run'), force: a.includes('--force'), only: at('--only'), waitSecs: Number(at('--wait') ?? 0) || 0 }
+}
+
+/**
+ * Moves the fleet scripts' agent sessions to built-in workers: for each one sitting idle, its newest Claude
+ * Code session becomes a worker (same name, title, role, folder) that resumes it, its tmux session ends, and
+ * its row moves out of agent-sessions.tsv. Busy ones are left alone (run again later, or --wait).
+ */
+async function importScripts(a: string[]) {
+  const o = flags(a)
+  const s = new ScriptSessions(claudeDir())
+  const all = (await s.list()).filter((r) => !o.only || r.slug === o.only)
+  if (!all.length) return console.log(o.only ? `no session ${o.only} in ${s.registry}` : `no sessions in ${s.registry}`)
+  let left = 0
+  // Idle ones move at once; busy ones are looked at again every 10 s until the wait is over.
+  let pending = all
+  for (const end = Date.now() + o.waitSecs * 1000; ; await sleep(10_000)) {
+    const busy: typeof all = []
+    for (const r of pending) if (await moveOne(r)) busy.push(r)
+    pending = busy
+    if (!pending.length || Date.now() >= end) break
+  }
+  for (const r of pending) {
+    left++
+    console.log(`skip ${r.slug}: ${(await s.pane(r.slug)) === 'prompt' ? 'waiting on a prompt' : 'busy'}; run again when it's idle`)
+  }
+  if (left) process.exitCode = 3
+
+  /** Moves one session; true when it's busy (try again later). */
+  async function moveOne(r: (typeof all)[number]): Promise<boolean> {
+    const pane = await s.pane(r.slug)
+    if (pane === 'busy' || pane === 'prompt') return true
+    // Nothing to resume: leave it running as it is.
+    if (!(await s.latest(r))) {
+      left++
+      console.log(`skip ${r.slug}: no transcript for ${r.uuid}`)
+      return false
+    }
+    if (o.dryRun) {
+      console.log(`would move ${r.slug} (${r.title}, ${r.agent}, ${pane}) in ${r.dir}, resuming ${await s.latest(r)}`)
+      return false
+    }
+    await s.kill(r.slug)
+    await sleep(1500)
+    // Read again once it's ended: its last words may have moved to a newer transcript.
+    const session = (await s.latest(r))!
+    const res = await hubTry('POST', '/workers/adopt', { slug: r.slug, title: r.title, role: r.agent, folder: r.dir, session })
+    if ('error' in res) {
+      left++
+      console.log(`failed ${r.slug}: ${res.error}; its tmux session ended, bring it back with the restore script`)
+      return false
+    }
+    await s.moveOut(r.slug, session)
+    console.log(`moved ${r.slug} (${r.title}) -> worker ${res.id}, session ${session}`)
+    return false
+  }
+}
+
+/**
+ * The way back: every open worker on Claude Code becomes a row in agent-sessions.tsv (its current session),
+ * for the fleet scripts' restore to bring up in tmux, and stops here. Busy ones are left unless --force.
+ */
+async function exportScripts(a: string[]) {
+  const o = flags(a)
+  const s = new ScriptSessions(claudeDir())
+  const have = new Set((await s.list()).map((r) => r.slug))
+  const { workers } = await hub('GET', '/workers')
+  const rowsOut = []
+  for (const sum of workers) {
+    const w = await hub('GET', `/workers/${encodeURIComponent(sum.id)}`)
+    if (have.has(w.id)) { console.log(`skip ${w.id}: already in ${s.registry}`); continue }
+    if ((w.engine ?? 'claude') !== 'claude' || !w.session) { console.log(`skip ${w.id}: not a Claude Code session; it stays a worker`); continue }
+    if (w.state === 'working' && !o.force) { process.exitCode = 3; console.log(`skip ${w.id}: busy; run again when it's idle (or --force)`); continue }
+    const row = { uuid: w.session, remoteId: '-', agent: w.agent || 'general', title: w.title, dir: w.dir, slug: w.id }
+    if (o.dryRun) { console.log(`would export ${w.id} (${w.title}, ${row.agent}) in ${w.dir}, session ${w.session}`); continue }
+    await hub('POST', `/workers/${encodeURIComponent(w.id)}/stop`)
+    rowsOut.push(row)
+    console.log(`exported ${w.id} (${w.title}), session ${w.session}`)
+  }
+  if (rowsOut.length) await s.add(rowsOut)
+  if (!o.dryRun) console.log(`${rowsOut.length} added to ${s.registry}; the fleet scripts' restore brings them up in tmux`)
 }
 
 await main(process.argv.slice(2))

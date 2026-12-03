@@ -35,6 +35,33 @@ export function eventsToWake(lines: readonly string[], cursor: number, lastWake:
   return lines.map(parseEventLine).filter((e): e is FleetEvent => e !== null && e.seq > floor)
 }
 
+/**
+ * Does a worker's status line need the Assistant? Same rule as fleet-watch: a state that asks for it
+ * (needs-decision, blocked, paused, done, failed), or a line saying something is ready or waiting.
+ */
+export function reportsToAssistant(state: string, text: string): boolean {
+  return ['needs-decision', 'blocked', 'paused', 'done', 'failed'].includes(state) || /ready|waiting for/.test(`${state}: ${text}`)
+}
+
+/** Default: a busy worker with nothing new for this long is said to be stuck (fleet-watch's FLEET_STUCK_SECS). */
+export const STUCK_MS = 30 * 60_000
+
+/**
+ * A busy worker's progress, looked at every fleet tick: `mark` is what it has shown so far (its steps and
+ * text); when that hasn't changed for `stuckMs`, it's stuck, said once until it moves again.
+ */
+export interface Progress {
+  mark: string
+  since: number
+  told: boolean
+}
+
+export function progressStep(prev: Progress | undefined, mark: string, now: number, stuckMs: number): { next: Progress; stuck: boolean } {
+  if (!prev || prev.mark !== mark) return { next: { mark, since: now, told: false }, stuck: false }
+  const stuck = !prev.told && now - prev.since >= stuckMs
+  return { next: stuck ? { ...prev, told: true } : prev, stuck }
+}
+
 /** Worded like the Stop hook's wake-up so the assistant handles it the same way. */
 export function wakeMessage(events: readonly FleetEvent[], ack: string): string {
   return [`[fleet event] Fleet events (handle each, then ${ack}):`, ...events.map((e) => e.line)].join('\n')

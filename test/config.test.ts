@@ -18,7 +18,7 @@ test('a fresh computer: its own folders, the browser here signs in, Ollama on lo
   assert.equal(c.defaultChatModel, '')
   assert.match(c.pushSubject, /^mailto:/)
   assert.deepEqual(c.localModels, { kind: 'ollama', url: 'http://localhost:11434' })
-  assert.deepEqual(c.fleet, { kind: 'builtin', dir: `${HOME}/.local/state/limeade/fleet` })
+  assert.deepEqual(c.fleet, { kind: 'builtin', dir: `${HOME}/.local/state/limeade/fleet`, handoff: null })
   assert.equal(c.webDir, `${APP}/public`)
 })
 

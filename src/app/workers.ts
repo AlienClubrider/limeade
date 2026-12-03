@@ -5,16 +5,15 @@
 
 import { CLAUDE_MODELS, CODEX_MODELS, agentLabel, localLabel, parseModelId } from '../domain/models.ts'
 import { agentOf, jobFor, latestOf, sortWorkers, type StatusLine, type WorkerDetail, type WorkerState, type WorkerSummary } from '../domain/workers.ts'
-import { workerSlug } from '../domain/fleet.ts'
+import { STUCK_MS, progressStep, reportsToAssistant, workerSlug, type Progress } from '../domain/fleet.ts'
 import type { Chat } from '../domain/chat.ts'
-import type { FleetRecords, StartWorker, WorkerSource } from '../ports.ts'
+import type { AdoptWorker, FleetRecords, StartWorker, WorkerSource } from '../ports.ts'
 import { HubError, type ChatState, type Conversations, type PendingApproval } from './conversations.ts'
 import { pickedByFrom } from '../domain/roles.ts'
 import type { Roles } from './roles.ts'
 
-/** Status lines the Assistant must hear about. */
-const REPORTED = new Set(['needs-decision', 'blocked', 'done', 'failed'])
-
+/** What a restarted worker is told when the Assistant gives no words of its own. */
+export const CARRY_ON = 'Your last turn was stopped and restarted. Carry on where you left off.'
 
 interface Deps {
   conversations: Conversations
@@ -27,10 +26,15 @@ interface Deps {
   roles?: Roles | null
   /** An added agent's name ("Gemini CLI"). */
   engineName?: (id: string) => string | null
+  /** A busy worker with no new step or text for this long gets one "stuck" event (default 30 min). */
+  stuckMs?: number
+  now?: () => number
 }
 
 export interface WorkerView extends WorkerDetail {
   chatId: string
+  /** Its engine's session id (Claude Code's transcript), for moving it back to fleet scripts. */
+  session: string | null
   /** Its last reply, for the Assistant (`fleet show`). */
   reply: string
 }
@@ -39,6 +43,8 @@ export class HubWorkers implements WorkerSource {
   private d: Deps
   /** Status lines a worker had when its current turn started. */
   private atTurnStart = new Map<string, Promise<number>>()
+  /** Busy workers' progress, for the stuck check. */
+  private progress = new Map<string, Progress>()
 
   constructor(d: Deps) {
     this.d = d
@@ -81,24 +87,38 @@ export class HubWorkers implements WorkerSource {
     const before = await counted
     const chat = this.chat(chatId)
     if (!chat || chat.busy || chat.worker?.stopped) return
-    if ((await this.d.records.statusLines(slug)).length > before) return
+    const lines = await this.d.records.statusLines(slug)
+    // It reported, and not just "working": that report is the news. A turn ending on "working" stopped
+    // mid-job (often left waiting on something in the background, which never wakes it): it went quiet.
+    if (lines.length > before && lines.at(-1)!.state !== 'working') return
     const last = chat.messages.at(-1)
     if (last?.role === 'error') {
       this.d.roles?.reported(slug, 'failed')
       await this.d.records.addEvent(slug, 'stopped', `the turn failed: ${last.text}`.slice(0, 240))
     }
-    else await this.d.records.addEvent(slug, 'idle', 'finished a turn without a status line')
+    // A worker the user drives himself going quiet is no news.
+    else if (!(await this.d.records.quiet()).has(slug)) {
+      await this.d.records.addEvent(slug, 'idle', lines.length > before ? 'finished a turn with its last report still saying working' : 'finished a turn without a status line')
+    }
   }
 
-  /** New status lines that need the Assistant become events (the hub's fleet tick). */
+  /** New status lines that need the Assistant become events (the hub's fleet tick), and so does a stuck worker. */
   async watch(): Promise<void> {
+    const now = this.d.now?.() ?? Date.now()
     for (const chat of this.workers()) {
       const slug = chat.worker!.slug
+      if (chat.busy && !chat.worker!.stopped) {
+        const live = chat.live
+        const mark = `${live?.messageId ?? ''}|${live?.steps.length ?? 0}|${live?.steps.at(-1)?.label ?? ''}|${live?.text.length ?? 0}`
+        const { next, stuck } = progressStep(this.progress.get(slug), mark, now, this.d.stuckMs ?? STUCK_MS)
+        this.progress.set(slug, next)
+        if (stuck) await this.d.records.addEvent(slug, 'stuck', `busy for ${Math.round((now - next.since) / 60_000)}m with nothing new in its turn`)
+      } else this.progress.delete(slug)
       const lines = await this.d.records.statusLines(slug)
       const seen = await this.d.records.seen(slug)
       if (lines.length === seen) continue
       for (const l of lines.slice(Math.min(seen, lines.length))) {
-        if (REPORTED.has(l.state) && !chat.worker!.stopped) await this.d.records.addEvent(slug, 'reported', `${l.state}: ${l.text}`)
+        if (reportsToAssistant(l.state, l.text) && !chat.worker!.stopped) await this.d.records.addEvent(slug, 'reported', `${l.state}: ${l.text}`)
         this.d.roles?.reported(slug, l.state)
       }
       await this.d.records.setSeen(slug, lines.length)
@@ -164,6 +184,47 @@ export class HubWorkers implements WorkerSource {
     await this.d.conversations.send(chat.id, text)
   }
 
+  /**
+   * Ends its running turn (stuck, or waiting on a prompt the Assistant cleared with a new allow rule) and
+   * carries on in the same session with `text`, or a plain "carry on". The worker stays on the list.
+   */
+  async restart(slug: string, text: unknown): Promise<void> {
+    const chat = this.bySlug(slug)
+    if (!chat || chat.worker!.stopped) throw new HubError(404, 'No such worker')
+    const say = typeof text === 'string' && text.trim() ? text : CARRY_ON
+    // The stopped turn is no news: the Assistant asked for it.
+    this.atTurnStart.delete(slug)
+    this.progress.delete(slug)
+    if (this.d.conversations.stop(chat.id)) {
+      for (let i = 0; i < 300 && this.d.conversations.get(chat.id).busy; i++) await new Promise((r) => setTimeout(r, 50))
+    }
+    await this.d.conversations.send(chat.id, say)
+  }
+
+  /**
+   * Takes over a Claude Code session started elsewhere (moving from fleet scripts): a worker with the same
+   * name, title, role and folder whose next message resumes that session. Its old reports count as seen.
+   */
+  async adopt(o: AdoptWorker): Promise<WorkerView> {
+    const str = (v: unknown, what: string) => {
+      if (typeof v !== 'string' || !v.trim()) throw new HubError(400, `Give the worker's ${what}`)
+      return v.trim()
+    }
+    const slug = str(o.slug, 'name')
+    if (!/^[a-z0-9-]{1,64}$/.test(slug)) throw new HubError(400, 'A worker name is lowercase letters, digits and dashes')
+    const title = str(o.title, 'title').replace(/\s+/g, ' ').slice(0, 80)
+    const session = str(o.session, 'session')
+    if (!/^[0-9a-f-]{36}$/i.test(session)) throw new HubError(400, "That isn't a Claude Code session id")
+    const role = typeof o.role === 'string' && o.role.trim() && o.role.trim() !== '-' ? o.role.trim() : ''
+    if (this.bySlug(slug) && !this.bySlug(slug)!.worker!.stopped) throw new HubError(409, `There's already a worker '${slug}'`)
+    if (role && !(await this.d.hasPersona(role, 'claude'))) throw new HubError(400, `There's no agent named ${role}`)
+    const chat = await this.d.conversations.adoptWorker({ title, worker: { slug, ...(role ? { persona: role } : {}) }, folder: str(o.folder, 'folder'), session })
+    // Lines the fleet scripts' watcher already looked at stay seen; anything after (often the report it made
+    // just before going idle) is news. Never watched: its old reports aren't.
+    if ((await this.d.records.seen(slug)) === 0) await this.d.records.setSeen(slug, (await this.d.records.statusLines(slug)).length)
+    return this.view(chat)
+  }
+
   private async summary(chat: ChatState, backlog: string): Promise<WorkerSummary & { lines: StatusLine[] }> {
     const lines = await this.d.records.statusLines(chat.worker!.slug)
     const last = lines.at(-1)
@@ -204,6 +265,7 @@ export class HubWorkers implements WorkerSource {
       agent: chat.worker!.persona ?? '',
       dir: chat.where?.folder ?? '',
       chatId: chat.id,
+      session: (chat.sessionAgent ?? 'claude') === (chat.agent ?? 'claude') ? chat.claudeSession : null,
       reply,
     }
   }

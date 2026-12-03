@@ -188,6 +188,11 @@ export class FleetDir implements FleetLog, FleetModeStore, FleetRecords {
     await writeAtomic(join(this.dir, 'watch', `${slug}.lines`), `${lines}\n`)
   }
 
+  /** `quiet`: one worker name per line, the ones the user drives himself. */
+  async quiet(): Promise<Set<string>> {
+    return new Set(((await readText(join(this.dir, 'quiet'))) ?? '').split('\n').map((l) => l.trim()).filter(Boolean))
+  }
+
   async lines() {
     return ((await readText(join(this.dir, 'events.log'))) ?? '').split('\n').filter(Boolean)
   }

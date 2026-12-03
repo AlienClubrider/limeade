@@ -173,3 +173,57 @@ export function latestActivity(jsonlTail: string): { label: string; at: string |
 export function transcriptPath(claudeDir: string, workdir: string, sessionUuid: string): string {
   return `${claudeDir}/projects/${workdir.replace(/[/.]/g, '-')}/${sessionUuid}.jsonl`
 }
+
+// ---------- moving between fleet scripts and built-in workers ----------
+
+/** Claude Code's project folder name for a working folder: every character but letters and digits becomes "-". */
+export function projectFolderName(workdir: string): string {
+  return workdir.replace(/[^A-Za-z0-9]/g, '-')
+}
+
+/** A transcript's Remote Control bridge ids: each reconnect continues the chat in a new transcript that names them. */
+export function bridgeIds(jsonl: string): Set<string> {
+  const ids = new Set<string>()
+  for (const line of jsonl.split('\n')) {
+    if (!line.includes('"bridge-session"')) continue
+    try {
+      const id = JSON.parse(line).bridgeSessionId
+      if (typeof id === 'string') ids.add(id)
+    } catch {}
+  }
+  return ids
+}
+
+/** When a transcript's last real message was (ISO), or '' (its mtime moves on bookkeeping writes too). */
+export function lastTurnAt(jsonl: string): string {
+  let at = ''
+  for (const line of jsonl.split('\n')) {
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) continue
+    const m = /"timestamp":"([^"]+)"/.exec(line)
+    if (m && m[1]! > at) at = m[1]!
+  }
+  return at
+}
+
+/**
+ * The newest transcript that continues a session (same as ~/bin/agent-session-latest on servers with the
+ * fleet scripts): among the transcripts sharing a bridge id with the first, the one with the latest message.
+ */
+export function latestSession(first: { id: string; jsonl: string }, others: readonly { id: string; jsonl: string }[]): string {
+  const chain = bridgeIds(first.jsonl)
+  let best = first.id
+  let bestAt = lastTurnAt(first.jsonl)
+  if (chain.size === 0) return best
+  for (const o of others) {
+    if (o.id === first.id || ![...bridgeIds(o.jsonl)].some((id) => chain.has(id))) continue
+    const at = lastTurnAt(o.jsonl)
+    if (at > bestAt) [best, bestAt] = [o.id, at]
+  }
+  return best
+}
+
+/** One agent-sessions.tsv row: uuid, remote id, agent, title, workdir, slug. */
+export function registryRow(r: Registered): string {
+  const clean = (v: string) => v.replace(/[\t\n]/g, ' ')
+  return [r.uuid, r.remoteId, r.agent, r.title, r.dir, r.slug].map(clean).join('\t')
+}

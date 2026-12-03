@@ -155,7 +155,7 @@ const workDir = cfg.workDir
 const fleetEnv: Record<string, string> = fl.kind === 'builtin'
   ? { PATH: `${join(appDir, 'bin')}${delimiter}${env.PATH ?? ''}`, FLEET_HOME: fl.dir, LIMEADE_HUB: `http://127.0.0.1:${port}`, LIMEADE_CONFIG: configDir, LIMEADE_NODE: process.execPath }
   : {}
-const agentDirs = fl.kind === 'builtin' ? [uploadsDir, fl.dir] : [uploadsDir]
+const agentDirs = [...(fl.kind === 'builtin' ? [uploadsDir, fl.dir] : [uploadsDir]), ...cfg.agentAddDirs]
 if (fl.kind === 'builtin') mkdirSync(join(fl.dir, 'status'), { recursive: true, mode: 0o700 })
 
 // The agents: whatever is installed already (Limeade's own install folder first, then PATH), else where a
@@ -374,9 +374,10 @@ const conversations = new Conversations({
   defaultFolder: workDir,
   titler: { claude: claudeCli, local: localModels },
   machineName: cfg.machineName,
+  workerTurnTimeoutMs: cfg.workerTurnTimeoutMs,
   // How the Assistant reaches its workers, as it's told in its instructions.
   fleetNotes: fl.kind === 'builtin'
-    ? { kind: 'builtin' }
+    ? { kind: 'builtin', handoff: fl.handoff ? displayFolder(home, fl.handoff) : null }
     : { kind: 'scripts', fleet: displayFolder(home, join(fl.binDir, 'fleet')), fleetDir: displayFolder(home, fl.dir), handoff: fl.handoff && displayFolder(home, fl.handoff) },
 })
 
@@ -397,6 +398,7 @@ const workers = fl.kind === 'scripts'
       conversations,
       records: fleet,
       machine: cfg.machineName,
+      stuckMs: cfg.workerStuckMs,
       hasPersona: async (id, agent) => (agent !== 'claude' ? (await shared.instructions(id)) !== null : shared.hasAgent(id, 'claude')),
       roles,
       engineName: (id) => registry.nameOf(id),

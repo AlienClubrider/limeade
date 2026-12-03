@@ -25,6 +25,11 @@ export interface HubConfig {
   codexBin: string
   codexHome: string | null
   turnTimeoutMs: number
+  /** Built-in workers' turn limit (they may work for hours) and when a busy one with nothing new is stuck. */
+  workerTurnTimeoutMs: number
+  workerStuckMs: number
+  /** More folders every agent Limeade runs may use besides its own (Claude Code's --add-dir). */
+  agentAddDirs: string[]
   /** Empty: the first local model, else Claude. */
   defaultChatModel: string
   /** Browser sign-in through Cloudflare Access; null means the browser on this computer is the owner. */
@@ -43,7 +48,7 @@ export interface HubConfig {
    * (tmux sessions and a fleet folder they keep).
    */
   fleet:
-    | { kind: 'builtin'; dir: string }
+    | { kind: 'builtin'; dir: string; handoff?: string | null }
     | { kind: 'scripts'; dir: string; claudeDir: string; binDir: string; forgetBin: string; handoff: string | null }
   fleetPollMs: number
   toolboxUrl: string
@@ -87,6 +92,9 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     codexBin: env.CODEX_BIN || 'codex',
     codexHome: env.CODEX_HOME ? expandHome(env.CODEX_HOME, home) : null,
     turnTimeoutMs: Number(env.TURN_TIMEOUT_MS || 30 * 60_000),
+    workerTurnTimeoutMs: Number(env.WORKER_TURN_TIMEOUT_MS || 8 * 60 * 60_000),
+    workerStuckMs: Number(env.FLEET_STUCK_SECS || 30 * 60) * 1000,
+    agentAddDirs: list(env.AGENT_ADD_DIRS).map((d) => expandHome(d, home)),
     defaultChatModel: env.DEFAULT_CHAT_MODEL?.trim() ?? '',
     access: team && aud ? { team, aud, emails: list(env.ALLOWED_EMAILS) } : null,
     trustedHosts: list(env.TRUSTED_HOSTS).map((h) => h.toLowerCase()),
@@ -111,7 +119,7 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
           forgetBin: path(env.FORGET_BIN, join(binDir, 'agent-session-forget')),
           handoff: env.HANDOFF_FILE ? expandHome(env.HANDOFF_FILE, home) : null,
         }
-      : { kind: 'builtin', dir: path(env.FLEET_HOME, join(stateDir, 'fleet')) },
+      : { kind: 'builtin', dir: path(env.FLEET_HOME, join(stateDir, 'fleet')), handoff: env.HANDOFF_FILE ? expandHome(env.HANDOFF_FILE, home) : null },
     fleetPollMs: Number(env.FLEET_POLL_MS || 10_000),
     toolboxUrl: env.TOOLBOX_URL || 'http://127.0.0.1:8787',
   }

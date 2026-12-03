@@ -14,7 +14,7 @@ import { stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, ApprovalRequest, EngineEvent, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { userContent } from './claude-cli.ts'
-import { KEEPER_FILES, allowSteers, recordSteer, steerIds } from './turn-files.ts'
+import { KEEPER_FILES, allowSteers, recordSteer, steerIds, turnLimit, writeLimit } from './turn-files.ts'
 
 const KEEPER = fileURLToPath(new URL('./acp-keeper.ts', import.meta.url))
 const STARTED = 'started'
@@ -235,11 +235,12 @@ export class AcpTurns implements TurnEngine {
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       writeFileSync(join(dir, KEEPER_FILES.first), JSON.stringify(spec), { mode: 0o600 })
       writeFileSync(join(dir, STARTED), String(Date.now()), { mode: 0o600 })
+      writeLimit(dir, req.timeoutMs)
       if (this.agent.steering !== false) allowSteers(dir)
     } catch (err) {
       return { text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` }
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String(this.o.turnTimeoutMs + 120_000), this.o.adapter.bin, ...this.o.adapter.args], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.adapter.bin, ...this.o.adapter.args], {
       cwd: req.cwd ?? this.o.cwd,
       env: { ...process.env, ...this.o.keys?.(), ...this.o.env, ...turn.env, ...req.env },
       stdio: 'ignore',
@@ -323,10 +324,11 @@ export class AcpTurns implements TurnEngine {
         killTimer = setTimeout(() => write({ keeper: 'kill' }), this.o.killGraceMs ?? 5_000)
       }
       const startedAt = Number(readText(file(STARTED))) || Date.now()
+      const limitMs = turnLimit(dir, this.o.turnTimeoutMs)
       const timer = setTimeout(() => {
         timedOut = true
         stopNow()
-      }, Math.max(0, startedAt + this.o.turnTimeoutMs - Date.now()))
+      }, Math.max(0, startedAt + limitMs - Date.now()))
       req.signal.addEventListener('abort', stopNow, { once: true })
 
       const ask = (msg: any) => {
@@ -457,7 +459,7 @@ export class AcpTurns implements TurnEngine {
         told.clear()
         const e = end as typeof end
         if (timedOut) {
-          const mins = Math.round(this.o.turnTimeoutMs / 60_000)
+          const mins = Math.round(limitMs / 60_000)
           return resolve({ text: reader.text, sessionId: session, error: `it ran for more than ${mins} min, so it was stopped` })
         }
         if (req.signal.aborted || (e && !e.error && e.stopReason === 'cancelled')) return resolve({ text: reader.text, sessionId: session })
