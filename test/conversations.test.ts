@@ -1182,3 +1182,18 @@ test('a chat-only model that cannot steer still queues, with its message shown w
   await idle(c, chat.id)
   assert.deepEqual(c.get(chat.id).messages.map((m) => m.text), ['first', 'one', 'second', 'local: second'])
 })
+
+test('"Just chat" is kept on the chat and asks a local model for a plain chat; Claude chats ignore it', async () => {
+  const { c, local, claude } = setup()
+  const chat = await c.create({})
+  assert.equal((await c.update(chat.id, { plainChat: true })).plainChat, true)
+  await assert.rejects(c.update(chat.id, { plainChat: 'yes' }), /true or false/)
+  await c.send(chat.id, 'hi')
+  await idle(c, chat.id)
+  assert.equal(local.calls[0]!.plainChat, true)
+  await c.update(chat.id, { model: 'claude:sonnet' })
+  await c.send(chat.id, 'again')
+  await idle(c, chat.id)
+  assert.equal(claude.calls[0]!.plainChat, undefined)
+  assert.equal((await c.update(chat.id, { plainChat: false })).plainChat, undefined)
+})

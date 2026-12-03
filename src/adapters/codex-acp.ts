@@ -59,14 +59,32 @@ export function codexMode(mode: Mode): { modeId: string; config: NonNullable<Acp
  * Codex's config for one turn (the adapter's CODEX_CONFIG): the model and effort, or a local model's machine,
  * and with noSubagents its multi_agent features off. That alone isn't enough: see soloCatalog.
  */
-export function codexConfig(req: Pick<TurnRequest, 'model' | 'effort' | 'noSubagents'>, local: OllamaModel | null): Record<string, unknown> {
+export function codexConfig(req: Pick<TurnRequest, 'model' | 'effort' | 'noSubagents' | 'lean'> & { mode?: TurnRequest['mode'] }, local: OllamaModel | null): Record<string, unknown> {
   const features = req.noSubagents ? { features: { multi_agent: false, multi_agent_v2: false } } : {}
   if (!local) return { model: req.model, model_reasoning_effort: req.effort, ...features }
   return {
     ...features,
+    ...(req.lean ? leanConfig(req.lean.mcpServers, req.mode === 'plan') : {}),
     model: local.tag,
     model_provider: LOCAL_PROVIDER,
     model_providers: { [LOCAL_PROVIDER]: { name: `Ollama on ${local.machine}`, base_url: `${local.url.replace(/\/$/, '')}/v1`, wire_api: 'responses' } },
+  }
+}
+
+/**
+ * A lean start for a local model's small context (dotted keys where Codex takes them, so the rest of each
+ * table stays as the user set it): no skill catalog, MCP servers, web search, subagents or goals, and no sandbox or collaboration
+ * notes (Plan keeps its note: it's what makes Plan plan). The chat's AGENTS.md instructions stay.
+ */
+export function leanConfig(mcpServers: readonly string[], plan: boolean): Record<string, unknown> {
+  return {
+    'skills.include_instructions': false,
+    include_permissions_instructions: false,
+    ...(plan ? {} : { include_collaboration_mode_instructions: false }),
+    web_search: 'disabled',
+    // Codex takes features only as a whole table here, as noSubagents does.
+    features: { multi_agent: false, multi_agent_v2: false, goals: false },
+    ...Object.fromEntries(mcpServers.map((name) => [`mcp_servers.${name}.enabled`, false])),
   }
 }
 

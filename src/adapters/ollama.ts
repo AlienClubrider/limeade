@@ -4,6 +4,13 @@
 import type { InstalledModel, OllamaMachine } from '../domain/local-models.ts'
 import type { OllamaApi } from '../ports.ts'
 
+/**
+ * The context assumed for a model Ollama hasn't loaded yet: Ollama sizes it from its own settings and the
+ * machine's memory, which it doesn't say until the model runs. 32k is what Limeade runs local models at
+ * through LiteLLM, and what a mid-size Mac gets.
+ */
+export const UNLOADED_CONTEXT = 32_768
+
 export class OllamaHttp implements OllamaApi {
   private f: typeof fetch
   constructor(f: typeof fetch = fetch) {
@@ -78,6 +85,30 @@ export class OllamaHttp implements OllamaApi {
         onLine(line)
       }
     }
+  }
+
+  /**
+   * The context a model runs with on the Ollama at `url`, in tokens: what Ollama says the loaded model has
+   * (/api/ps), else the model's own num_ctx, else what it was trained for capped at UNLOADED_CONTEXT (Ollama
+   * picks the running size itself, often less than the trained one). Null when Ollama doesn't answer.
+   */
+  async contextWindow(url: string, tag: string): Promise<number | null> {
+    const base = url.replace(/\/$/, '')
+    const ps: any = await this.f(`${base}/api/ps`, { signal: AbortSignal.timeout(3000) })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    const loaded = Array.isArray(ps?.models) ? ps.models.find((m: any) => m?.name === tag || m?.model === tag) : null
+    if (Number(loaded?.context_length) > 0) return Number(loaded.context_length)
+    const show: any = await this.f(`${base}/api/show`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: tag }),
+      signal: AbortSignal.timeout(5000),
+    }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    if (!show) return null
+    const numCtx = Number(/(?:^|\n)\s*num_ctx\s+(\d+)/.exec(String(show.parameters ?? ''))?.[1])
+    if (numCtx > 0) return numCtx
+    const trained = Object.entries(show.model_info ?? {}).find(([k]) => k.endsWith('.context_length'))?.[1]
+    return Number(trained) > 0 ? Math.min(Number(trained), UNLOADED_CONTEXT) : UNLOADED_CONTEXT
   }
 
   async remove(m: OllamaMachine, tag: string): Promise<void> {

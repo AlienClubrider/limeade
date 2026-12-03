@@ -3,6 +3,7 @@
 // Codex) instead.
 
 import { localGroups, type LocalModel, type ModelGroup } from '../domain/models.ts'
+import { verifiedTools } from '../domain/local-models.ts'
 import type { LocalModels, OneShot, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 
 export interface LiteLlmOptions {
@@ -103,7 +104,7 @@ export class LiteLlm implements TurnEngine, LocalModels, OneShot {
           name: String(row.model_name),
           machine: String(info.machine ?? 'This server'),
           hint: String(info.hint ?? ''),
-          tools: info.tools !== false,
+          tools: verifiedTools(info),
           online: typeof probe === 'string' ? await this.isUp(probe) : true,
         }
       }),
@@ -111,20 +112,20 @@ export class LiteLlm implements TurnEngine, LocalModels, OneShot {
     return localGroups(models)
   }
 
-  /** Whether a model can call tools (model_info.tools isn't false). Unknown models are assumed to. */
+  /** Whether a model can call tools: only when its entry says so (verifiedTools); unknown models chat. */
   async usesTools(model: string): Promise<boolean> {
     const now = Date.now()
     if (!this.toolsInfo || now - this.toolsInfo.at > 60_000) {
       const r = await this.f(`${this.o.url}/v1/model/info`, { headers: this.headers(), signal: AbortSignal.timeout(4000) }).catch(() => null)
       const body: any = r?.ok ? await r.json().catch(() => null) : null
       if (Array.isArray(body?.data)) {
-        this.toolsInfo = { at: now, chatOnly: new Set(body.data.filter((row: any) => row.model_info?.tools === false).map((row: any) => String(row.model_name))) }
+        this.toolsInfo = { at: now, withTools: new Set(body.data.filter((row: any) => verifiedTools(row.model_info)).map((row: any) => String(row.model_name))) }
       }
     }
-    return !this.toolsInfo?.chatOnly.has(model)
+    return !!this.toolsInfo?.withTools.has(model)
   }
 
-  private toolsInfo: { at: number; chatOnly: Set<string> } | null = null
+  private toolsInfo: { at: number; withTools: Set<string> } | null = null
 
   /**
    * Which Ollama machine and model a local model's name is (from the entry the hub generated), so Codex

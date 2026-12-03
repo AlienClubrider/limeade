@@ -199,6 +199,15 @@ export function usesTools(m: Pick<InstalledModel, 'capabilities'>, note?: ModelN
   return note?.tools ?? m.capabilities.includes('tools')
 }
 
+/**
+ * Whether a listed model may run as an agent with tools: only when its entry says it can (Ollama listed
+ * "tools" in its capabilities, or a hand-written note said so). An entry that says nothing either way (an
+ * older list, a hand-made entry) chats: an unknown model never gets the agent's whole tool set by default.
+ */
+export function verifiedTools(info: { tools?: unknown; supports_function_calling?: unknown } | null | undefined): boolean {
+  return info?.tools !== false && info?.supports_function_calling === true
+}
+
 /** One LiteLLM model_list entry (written as JSON, which YAML reads as-is). */
 export interface LiteLlmEntry {
   model_name: string

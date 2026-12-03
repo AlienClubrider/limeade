@@ -383,10 +383,10 @@ export class Conversations extends EventEmitter {
   }
 
   /**
-   * Model, effort, mode, title or where (machine and folder). Claude Code keeps its sessions per folder,
-   * so a new folder starts a fresh Claude session.
+   * Model, effort, mode, plain chat, title or where (machine and folder). Claude Code keeps its sessions
+   * per folder, so a new folder starts a fresh Claude session.
    */
-  async update(id: string, patch: { model?: unknown; effort?: unknown; mode?: unknown; title?: unknown; where?: unknown; agent?: unknown }): Promise<ChatState> {
+  async update(id: string, patch: { model?: unknown; effort?: unknown; mode?: unknown; plainChat?: unknown; title?: unknown; where?: unknown; agent?: unknown }): Promise<ChatState> {
     const chat = this.get(id)
     const next: Chat = { ...chat }
     if (patch.where !== undefined) {
@@ -415,6 +415,11 @@ export class Conversations extends EventEmitter {
     if (patch.mode !== undefined) {
       if (!isMode(patch.mode)) throw new HubError(400, 'mode must be ask, acceptEdits, auto or plan')
       next.mode = patch.mode
+    }
+    if (patch.plainChat !== undefined) {
+      if (typeof patch.plainChat !== 'boolean') throw new HubError(400, 'plainChat is true or false')
+      if (patch.plainChat) next.plainChat = true
+      else delete next.plainChat
     }
     if (patch.title !== undefined) {
       if (typeof patch.title !== 'string' || !patch.title.trim()) throw new HubError(400, 'Give it a title')
@@ -777,6 +782,7 @@ export class Conversations extends EventEmitter {
           agent: isAssistant ? 'assistant' : chat.worker?.persona,
           appendSystemPrompt: isAssistant ? assistantNote(fleet) : chat.worker ? WORKER_NOTE : undefined,
           ...(isAssistant ? { noSubagents: true } : {}),
+          ...(chat.plainChat && parsed.engine === 'local' ? { plainChat: true } : {}),
           ...(chat.worker ? { env: { FLEET_SLUG: chat.worker.slug } } : {}),
           ...(chat.worker && this.d.workerTurnTimeoutMs ? { timeoutMs: this.d.workerTurnTimeoutMs } : {}),
           signal,

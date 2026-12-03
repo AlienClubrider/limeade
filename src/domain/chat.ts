@@ -62,6 +62,8 @@ export interface Chat {
   sessionAgent?: import('./models.ts').AgentId
   /** Plain chats: the machine and folder it runs in (Claude models work in that folder). */
   where?: Where
+  /** Local models: just chat (no agent, tools or folder), though the model could call tools. */
+  plainChat?: boolean
   /** A worker the Assistant started (built-in workers): its name in fleet records, and its persona. */
   worker?: WorkerInfo
   /** Plain chats: the user named it, so it's never auto-titled. */

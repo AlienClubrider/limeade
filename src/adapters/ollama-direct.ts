@@ -5,7 +5,7 @@
 
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { localGroups, type LocalModel, type ModelGroup } from '../domain/models.ts'
-import type { LiteLlmEntry } from '../domain/local-models.ts'
+import { verifiedTools, type LiteLlmEntry } from '../domain/local-models.ts'
 import type { LiteLlmModelsFile, LocalModels, OneShot, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 
 export interface OllamaDirectOptions {
@@ -68,7 +68,7 @@ export class OllamaDirect implements LiteLlmModelsFile, LocalModels, TurnEngine,
         name: e.model_name,
         machine: e.model_info.machine,
         hint: e.model_info.hint,
-        tools: e.model_info.tools !== false,
+        tools: verifiedTools(e.model_info),
         online: await this.isUp(e.model_info.probe),
       })),
     )
@@ -77,7 +77,7 @@ export class OllamaDirect implements LiteLlmModelsFile, LocalModels, TurnEngine,
 
   async usesTools(model: string): Promise<boolean> {
     await this.loaded
-    return this.entry(model)?.model_info.tools !== false
+    return verifiedTools(this.entry(model)?.model_info)
   }
 
   async ollamaModel(name: string): Promise<{ url: string; tag: string; machine: string } | null> {

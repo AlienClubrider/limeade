@@ -65,6 +65,11 @@ box: a Claude or Codex model, or a local model that can use tools.
 Local models that use tools run in Claude Code (or Codex) pointed at Ollama, so they can read and change files
 in the chat's folder. Claude Code sends long prompts; give Ollama a context of at least 32k tokens
 (`OLLAMA_CONTEXT_LENGTH=32768` where Ollama runs) if your machine doesn't already.
+A model counts as able to use tools only when Ollama lists `tools` among its capabilities; others just chat.
+Any local model's chat can also be set to **Just chat** under *When to ask you* (the shield chip): no files,
+commands or agent start-up, which suits small models. On Codex, a model whose context can't hold Codex's full
+start-up starts lean (no skill list, MCP servers, web search or subagents; your AGENTS.md instructions stay), and
+a turn that can't fit even then is stopped before it's sent, with what took the room.
 
 ## Workers
 

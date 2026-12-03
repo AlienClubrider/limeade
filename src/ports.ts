@@ -34,6 +34,14 @@ export type EngineEvent =
   /** A turn picked up after a hub restart: everything it had said and done so far. */
   | { type: 'resumed'; text: string; steps: Step[] }
 
+/** Fits an agent turn on a local model into the model's context window (app/local-context.ts). */
+export interface ContextFit {
+  /** The request to send (lean when only that fits), or why it can't be sent at all. */
+  plan(req: TurnRequest): Promise<{ send: TurnRequest; estimate: import('./domain/context-budget.ts').ContextSizes | null } | { error: string }>
+  /** The turn's result, with a server's "too long for the context" answer made plain. */
+  explain(model: string, r: TurnResult, estimate: import('./domain/context-budget.ts').ContextSizes | null): TurnResult
+}
+
 export interface TurnRequest {
   prompt: string
   /** Files sent with this message (Claude only). */
@@ -52,6 +60,13 @@ export interface TurnRequest {
   appendSystemPrompt?: string
   /** No subagents of the agent's own (the Assistant: everything it hands off goes to a worker the user can see). */
   noSubagents?: boolean
+  /** Local models: a plain chat (no agent, tools or folder), even with a model that can call tools. */
+  plainChat?: boolean
+  /**
+   * Local models on Codex, for a small context window: start with only what a conversation needs (no skill
+   * catalog, MCP servers, web search, subagents, goals, or the sandbox and collaboration notes).
+   */
+  lean?: { mcpServers: readonly string[] }
   /** Extra environment for this turn's agent (a worker's FLEET_SLUG). */
   env?: Record<string, string>
   /** This turn's own time limit (a worker's); the engine's own limit when absent. */

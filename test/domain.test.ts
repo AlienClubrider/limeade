@@ -200,18 +200,20 @@ test('local turns: Claude Code for models with tools, a plain chat for chat-only
   assert.deepEqual(ran, ['cli', 'chat'])
 })
 
-test('LiteLLM: model_info.tools false marks a model chat only; chat-only models refuse files', async () => {
+test('LiteLLM: only a verified entry gets tools; tools false, silent entries and unknown models chat; chat-only models refuse files', async () => {
   const info = { data: [
-    { model_name: 'qwen2.5-7b', model_info: { machine: 'GPU' }, litellm_params: {} },
+    { model_name: 'qwen2.5-7b', model_info: { machine: 'GPU', supports_function_calling: true }, litellm_params: {} },
     { model_name: 'tiny', model_info: { machine: 'GPU', tools: false }, litellm_params: {} },
+    { model_name: 'silent', model_info: { machine: 'GPU' }, litellm_params: {} },
   ] }
   const fake = (async () => new Response(JSON.stringify(info))) as unknown as typeof fetch
   const l = new LiteLlm({ url: 'http://x', fetch: fake })
   assert.equal(await l.usesTools('qwen2.5-7b'), true)
   assert.equal(await l.usesTools('tiny'), false)
-  assert.equal(await l.usesTools('unknown'), true)
+  assert.equal(await l.usesTools('silent'), false)
+  assert.equal(await l.usesTools('unknown'), false)
   const groups = await l.groups()
-  assert.deepEqual(groups[0]!.models.map((m) => [m.label, Boolean(m.chatOnly)]), [['Qwen 2.5 7B', false], ['Tiny', true]])
+  assert.deepEqual(groups[0]!.models.map((m) => [m.label, Boolean(m.chatOnly)]), [['Qwen 2.5 7B', false], ['Tiny', true], ['Silent', true]])
   const r = await l.run({
     prompt: 'hi', history: [], model: 'tiny', effort: 'low', mode: 'auto', sessionId: null, signal: new AbortController().signal, onEvent: () => {},
     attachments: [{ id: 'a', name: 'a.txt', type: 'text/plain', size: 1, path: '/u/a.txt' }],

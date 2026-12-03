@@ -28,6 +28,8 @@ import { HomeFolderTree } from './adapters/home-folders.ts'
 import { createHub } from './adapters/http.ts'
 import { LiteLlm } from './adapters/litellm.ts'
 import { LocalTurns } from './adapters/local-turns.ts'
+import { CodexContext } from './adapters/codex-context.ts'
+import { LocalContextFit } from './app/local-context.ts'
 import { FleetWorkers } from './adapters/fleet-workers.ts'
 import { SubscriberFile, vapidKeys, webPushSender } from './adapters/web-push.ts'
 import { PushOut } from './app/push.ts'
@@ -121,12 +123,13 @@ const litellmKey = lm.kind === 'litellm' ? secret(join(configDir, 'litellm-key')
 const direct = lm.kind === 'ollama' ? new OllamaDirect({ file: join(stateDir, 'local-models.json') }) : null
 const litellm = lm.kind === 'litellm' ? new LiteLlm({ url: lm.url, key: litellmKey }) : null
 const localModels = (litellm ?? direct)!
+const ollamaApi = new OllamaHttp()
 const machineModels = new MachineModels({
   get machines() {
     return lm.kind === 'litellm' ? localSetup.machines : [thisComputer()]
   },
   notes: localSetup.notes ?? {},
-  ollama: new OllamaHttp(),
+  ollama: ollamaApi,
   library: new OllamaLibrary({ file: join(stateDir, 'ollama-library.json') }),
   file: lm.kind === 'litellm' ? new LiteLlmModelsYaml({ file: lm.modelsFile, url: lm.url }) : direct!,
   gate: litellmGate,
@@ -255,15 +258,25 @@ const codexOptions = {
   persona: (id: string) => shared.instructions(id),
 }
 const codexTurns = new CodexAcp(codexOptions)
+const trash = new Bin(join(stateDir, 'bin'))
+const codexShelf = new CodexShelf({ home, ...(cfg.codexHome ? { codexHome: cfg.codexHome } : {}), bin: codexBin, trash })
+const codexContext = new CodexContext({ codexHome: cfg.codexHome ?? join(home, '.codex'), cwd: workDir, skills: () => codexShelf.skills(), persona: (id) => shared.instructions(id) })
 const codexLocal = new LocalTurns({
   withTools: new CodexAcp({ ...codexOptions, local: (name) => localModels.ollamaModel(name) }),
   chatOnly: localModels,
   usesTools: (m) => localModels.usesTools(m),
   gate: litellmGate,
+  // A small model's window can't hold Codex's whole start-up: start lean, or say what took the room (issue #25).
+  fit: new LocalContextFit({
+    window: async (name) => {
+      const m = await localModels.ollamaModel(name)
+      return m ? ollamaApi.contextWindow(m.url, m.tag) : null
+    },
+    startup: (req) => codexContext.startup(req),
+  }),
 })
 
 // Skills, agents and MCP servers for both agents (the Skills, Agents and MCP pages).
-const trash = new Bin(join(stateDir, 'bin'))
 
 // Agents added by configuration (issue #20): <config>/agents/<id>.json, through ACP or an adapter plugin in
 // <config>/agent-adapters/. Built-in Claude Code and Codex stay as they are and are listed alongside.
@@ -320,7 +333,7 @@ const registry = new AgentRegistry({
 })
 const shared = new SharedConfig({
   claude: new ClaudeShelf({ home, bin: acpOptions.claudeBin, trash }),
-  codex: new CodexShelf({ home, ...(cfg.codexHome ? { codexHome: cfg.codexHome } : {}), bin: codexBin, trash }),
+  codex: codexShelf,
   keys: keyStore,
 })
 

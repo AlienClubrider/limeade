@@ -309,6 +309,8 @@ const MODES = [
   ['auto', 'Auto', 'Runs without asking. Safety checks still stop risky commands.', 'Auto'],
   ['plan', 'Plan only', 'Reads and makes a plan. Changes nothing.', 'Plan'],
 ]
+/** Local models that can call tools may also just chat: no agent start-up, so it fits a small model. */
+const PLAIN_CHAT = ['chat', 'Just chat', 'Answers in the chat only: no files, commands or tools. Fits small models.', 'Chat']
 const KIND = { skill: ['Skill', 'Skills'], agent: ['Agent', 'Agents'], mcp: ['MCP server', 'MCP'] }
 
 function modelLabel(id) {
@@ -1118,8 +1120,11 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
   try { takeModels(await api('GET', '/models')); paint() } catch (e) { toast(e.message) }
 }
 
-function modeSheet(mode, onPick) {
-  const el = sheet('When to ask you', 'For this conversation.', MODES.map(([id, name, desc]) =>
+/** plain: whether "Just chat" is picked, for a local model that offers it; undefined when it isn't offered. */
+function modeSheet(mode, onPick, plain) {
+  const rows = plain === undefined ? MODES : [...MODES, PLAIN_CHAT]
+  if (plain) mode = PLAIN_CHAT[0]
+  const el = sheet('When to ask you', 'For this conversation.', rows.map(([id, name, desc]) =>
     h('button', { class: 'pick' + (id === mode ? ' on' : ''), onclick: () => { onPick(id); el.close() } },
       h('span', { class: 'radio' }),
       h('span', {}, h('div', { class: 'name' }, name, id === 'auto' ? h('span', { class: 'default-tag' }, 'Default') : null), h('div', { class: 'hint2' }, desc)))))
@@ -1542,13 +1547,16 @@ function openChat(id, fromList = false) {
     el.classList.add('chat-page')
     if (!fromList) el.classList.add('full-page') // a worker's conversation covers its page, as that page covers the list
     // On a phone the ask mode lives here, not on the composer row (it's rarely changed).
-    const more = h('button', { class: 'hbtn', 'aria-label': 'Chat options', onclick: () => V.chat && chatActions(V.chat, usesTools() ? [modeRow()] : []) }, svg(ICON.more))
+    const more = h('button', { class: 'hbtn', 'aria-label': 'Chat options', onclick: () => V.chat && chatActions(V.chat, canUseTools() ? [modeRow()] : []) }, svg(ICON.more))
     const bar = pageBar('Chat', ' ', more)
     const box = h('div', { class: 'scroll thread' })
     const host = h('div', { class: 'chat-composer' })
     el.append(listResizer(), bar, box, host)
     // Claude, Codex and local models alike run in an agent (Claude Code or Codex), in this folder; only a chat-only model doesn't.
-    const usesTools = () => !isChatOnly(V.chat?.model)
+    const canUseTools = () => !isChatOnly(V.chat?.model)
+    // A local model's chat can be set to just chat ("Just chat" in the mode sheet).
+    const plainChat = () => !!V.chat?.plainChat && String(V.chat?.model).startsWith('local:')
+    const usesTools = () => canUseTools() && !plainChat()
     const V = convo(id, box, {
       empty: () => modelRemoved(V.chat.model)
         ? 'Model removed — pick another. The model this chat used is no longer on your machines.'
@@ -1564,7 +1572,7 @@ function openChat(id, fromList = false) {
     }
     const update = (patch) => api('PATCH', `/chats/${id}`, patch).then((c) => {
       const was = V.chat.agent || 'claude'
-      Object.assign(V.chat, { model: c.model, agent: c.agent, effort: c.effort, mode: c.mode, where: c.where, title: c.title, claudeSession: c.claudeSession, sessionAgent: c.sessionAgent })
+      Object.assign(V.chat, { model: c.model, agent: c.agent, effort: c.effort, mode: c.mode, plainChat: c.plainChat, where: c.where, title: c.title, claudeSession: c.claudeSession, sessionAgent: c.sessionAgent })
       if ((c.agent || 'claude') !== was) {
         // A worker's chat stays off the Chat list: it lives on the Workers page.
         if (!V.chat.worker) chatChanged({ ...(S.chats || []).find((x) => x.id === id), id, title: c.title, model: c.model, agent: c.agent, updatedAt: c.updatedAt, where: c.where })
@@ -1591,14 +1599,15 @@ function openChat(id, fromList = false) {
     host.append(comp)
     acceptDrops(el, comp)
     const fail = (e) => toast(e.message)
-    const pickMode = () => modeSheet(V.chat.mode, (m) => update({ mode: m }).catch(fail))
-    const modeOf = (chat) => MODES.find((m) => m[0] === chat.mode) || MODES[2]
+    const offersPlain = () => String(V.chat.model).startsWith('local:') && canUseTools()
+    const pickMode = () => modeSheet(V.chat.mode, (m) => update(m === PLAIN_CHAT[0] ? { plainChat: true } : { mode: m, plainChat: false }).catch(fail), offersPlain() ? plainChat() : undefined)
+    const modeOf = (chat) => (plainChat() ? PLAIN_CHAT : MODES.find((m) => m[0] === chat.mode) || MODES[2])
     const modeRow = () => [ICON.shield, 'When to ask you', modeOf(V.chat)[1], pickMode]
     const paintChips = () => {
       const chat = V.chat
       if (!chat) return
       const tools = usesTools()
-      const mode = tools ? modeChip(modeOf(chat)[3], pickMode) : null
+      const mode = canUseTools() ? modeChip(modeOf(chat)[3], pickMode) : null
       mode?.classList.add('wide-only') // phones: in the "…" menu
       const whereChip = chip(folderName(chat.where), tools ? null : 'no files written', () => whereSheet(V, update), ICON.folder)
       whereChip.classList.add('where') // the first to give way when the row is tight
