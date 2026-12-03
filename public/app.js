@@ -1988,8 +1988,11 @@ function paintToolbox() {
   if (keep) searchInput.focus()
   if (S.toolsError) return box.append(h('div', { class: 'note' }, S.toolsError))
   if (!S.tools) return box.append(h('div', { class: 'working' }, h('span', { class: 'spin' })))
+  // An agent's MCP list that can't be read shows as empty: say why, and don't offer to copy across.
+  const unread = S.toolKind === 'mcp' ? all.problems || [] : []
+  for (const p of unread) box.append(h('div', { class: 'note' }, p))
   const n = mirrorCounts(S.toolKind)
-  if (n.copy || n.choose) {
+  if ((n.copy || n.choose) && !unread.length) {
     const words = [n.copy ? `${n.copy} only in one agent` : '', n.choose ? `${n.choose} differ` : ''].filter(Boolean).join(' · ')
     box.append(h('button', { class: 'row-item mirror-banner', onclick: openMirror },
       h('div', { class: 'body' },

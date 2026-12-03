@@ -69,10 +69,16 @@ export class SharedConfig {
     return pairUp(a, b)
   }
 
-  private async mcpPairs(): Promise<Pair<McpFound>[]> {
+  /** `problems`: list a side whose MCP servers can't be read as having none, and say why there. */
+  private async mcpPairs(problems?: string[]): Promise<Pair<McpFound>[]> {
     const list = async (s: Side) => {
       if (!this.shelves[s].installed()) return []
-      return Object.entries(await this.shelves[s].mcps()).map(([id, server]) => ({ id, name: id, description: describeMcp(server), server }))
+      const mcps = await this.shelves[s].mcps().catch((err: Error) => {
+        if (!problems) throw err
+        problems.push(`${s === 'claude' ? 'Claude Code' : 'Codex'}'s MCP servers can't be read: ${err.message}`)
+        return {}
+      })
+      return Object.entries(mcps).map(([id, server]) => ({ id, name: id, description: describeMcp(server), server }))
     }
     const [a, b] = await Promise.all([list('claude'), list('codex')])
     return pairUp(a, b)
@@ -82,8 +88,10 @@ export class SharedConfig {
   private sameAgent = (a: FoundAgent, b: FoundAgent) => samePersona(a.persona, b.persona)
   private sameServer = (a: McpFound, b: McpFound) => sameMcp(a.server, b.server, this.o.keys.values())
 
-  async items(): Promise<Record<Kind, ListItem[]>> {
-    const [skills, agents, mcps] = await Promise.all([this.skillPairs(), this.agentPairs(), this.mcpPairs()])
+  /** Every item; an agent whose MCP list can't be read shows none there, with the reason in `problems`. */
+  async items(): Promise<Record<Kind, ListItem[]> & { problems?: string[] }> {
+    const problems: string[] = []
+    const [skills, agents, mcps] = await Promise.all([this.skillPairs(), this.agentPairs(), this.mcpPairs(problems)])
     const row = <T extends Found & { plugin?: string }>(p: Pair<T>, same: (a: T, b: T) => boolean): ListItem => {
       const it = (p.claude ?? p.codex)!
       const differs = !!(p.claude && p.codex && !p.codex.notLoaded && !same(p.claude, p.codex))
@@ -99,6 +107,7 @@ export class SharedConfig {
       skill: order(skills.map((p) => row(p, this.sameSkill))),
       agent: order(agents.map((p) => row(p, this.sameAgent))),
       mcp: mcps.map((p) => row(p, this.sameServer)),
+      ...(problems.length ? { problems } : {}),
     }
   }
 

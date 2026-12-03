@@ -218,11 +218,12 @@ test('roles list their combos with what is wrong with each; unknown roles are a 
   }
 })
 
-test('roles list even when an engine\'s MCP list fails (no 500 from /roles)', async () => {
+test('roles and the Toolbox list show even when an engine\'s MCP list fails, saying why', async () => {
   const { SharedConfig } = await import('../src/app/shared-config.ts')
   const persona = { name: 'writer', description: 'Writes', instructions: 'x' }
   const shelf = (agents: unknown[]) => ({ installed: () => true, agents: async () => agents, skills: async () => [], mcps: async () => { throw new Error('codex mcp list failed') } }) as any
   const sc = new SharedConfig({ claude: shelf([{ id: 'writer', name: 'writer', description: 'Writes', persona }]), codex: shelf([]), keys: { values: () => ({}) } as any })
-  await assert.rejects(sc.items(), /mcp list failed/)
+  const items = await sc.items()
+  assert.deepEqual([items.agent.map((i) => i.id), items.mcp, items.problems], [['writer'], [], ["Claude Code's MCP servers can't be read: codex mcp list failed", "Codex's MCP servers can't be read: codex mcp list failed"]])
   assert.deepEqual(await sc.agents(), [{ id: 'writer', name: 'writer', description: 'Writes', has: 'claude' }])
 })
