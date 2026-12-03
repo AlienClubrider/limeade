@@ -28,6 +28,8 @@ export interface HubConfig {
   /** Built-in workers' turn limit (they may work for hours) and when a busy one with nothing new is stuck. */
   workerTurnTimeoutMs: number
   workerStuckMs: number
+  /** Whether workers' chats send notifications (replies, approvals); off: their news reaches only the Assistant. */
+  workersNotify: boolean
   /** More folders every agent Limeade runs may use besides its own (Claude Code's --add-dir). */
   agentAddDirs: string[]
   /** Empty: the first local model, else Claude. */
@@ -94,6 +96,7 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     turnTimeoutMs: Number(env.TURN_TIMEOUT_MS || 30 * 60_000),
     workerTurnTimeoutMs: Number(env.WORKER_TURN_TIMEOUT_MS || 8 * 60 * 60_000),
     workerStuckMs: Number(env.FLEET_STUCK_SECS || 30 * 60) * 1000,
+    workersNotify: env.WORKERS_NOTIFY === '1',
     agentAddDirs: list(env.AGENT_ADD_DIRS).map((d) => expandHome(d, home)),
     defaultChatModel: env.DEFAULT_CHAT_MODEL?.trim() ?? '',
     access: team && aud ? { team, aud, emails: list(env.ALLOWED_EMAILS) } : null,

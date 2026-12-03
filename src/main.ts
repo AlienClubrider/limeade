@@ -375,6 +375,7 @@ const conversations = new Conversations({
   titler: { claude: claudeCli, local: localModels },
   machineName: cfg.machineName,
   workerTurnTimeoutMs: cfg.workerTurnTimeoutMs,
+  workersNotify: cfg.workersNotify,
   // How the Assistant reaches its workers, as it's told in its instructions.
   fleetNotes: fl.kind === 'builtin'
     ? { kind: 'builtin', handoff: fl.handoff ? displayFolder(home, fl.handoff) : null }

@@ -55,7 +55,7 @@ const fakeFolders = {
   search: async () => [],
 }
 
-function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null } = {}) {
+function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null; workersNotify?: boolean } = {}) {
   const store = new MemStore()
   const inbox = new MemInbox()
   const notices = new MemNotices()
@@ -80,6 +80,7 @@ function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngi
     defaultFolder: '/h/dev',
     ...(opts.titler ? { titler: opts.titler } : {}),
     fleetNotes: opts.fleetNotes === undefined ? SCRIPTS : opts.fleetNotes,
+    ...(opts.workersNotify ? { workersNotify: true } : {}),
   })
   return { c, store, notices, claude, local, fleetState, inbox }
 }
@@ -885,6 +886,56 @@ test('a worker chat runs as its persona in its folder, told how to report, with 
   assert.equal(call.noSubagents, undefined) // workers keep their own subagents
   assert.equal(c.get(w.id).title, 'Dark theme')
   assert.equal(c.get(w.id).renamed, true)
+})
+
+test("workers' chats send no notifications by default; the Assistant and his own chats still do", async () => {
+  const claude = new FakeEngine((r) => r.prompt !== 'Ask first' ? Promise.resolve({ text: `ok: ${r.prompt}`, sessionId: 's' }) : new Promise((resolve) => {
+    r.onEvent({ type: 'approval', request: { tool: 'Bash', text: 'npm test', description: '', alwaysLabel: '' }, answer: () => resolve({ text: 'Ran it.', sessionId: 's' }) })
+  }))
+  const { c, notices, inbox } = setup({ claude, fleetNotes: { kind: 'builtin' } })
+  const approvals: { id: string; chatId: string }[] = []
+  c.on('approval', (a) => approvals.push(a))
+  await c.update('assistant', { model: 'claude:sonnet' })
+  const w = await c.createWorker({ title: 'Push check', worker: { slug: 'push-check' }, folder: '/h/dev', brief: 'Report done' })
+  await idle(c, w.id)
+  await c.send(w.id, 'Ask first')
+  while (!approvals.length) await new Promise((r) => setTimeout(r, 5))
+  // The approval still reaches the app (and, through the worker records, the Assistant), but no buzz or bell.
+  assert.equal(approvals[0]!.chatId, w.id)
+  c.answer(approvals[0]!.id, 'yes')
+  await idle(c, w.id)
+  assert.equal(notices.items.length, 0)
+  assert.equal(inbox.all().length, 0)
+  await c.send('assistant', 'hello')
+  await idle(c, 'assistant')
+  const chat = await c.create({ model: 'claude:sonnet' })
+  await c.send(chat.id, 'hi')
+  await idle(c, chat.id)
+  assert.deepEqual(notices.items.map((n) => [n.kind, n.chatId]), [['reply', 'assistant'], ['reply', chat.id]])
+})
+
+test("workers' chats stay off the Chat list: not listed, and no list updates about them", async () => {
+  const { c } = setup({ fleetNotes: { kind: 'builtin' } })
+  const listed: { id: string }[] = []
+  c.on('chat', (d) => listed.push(d))
+  await c.update('assistant', { model: 'claude:sonnet' })
+  const w = await c.createWorker({ title: 'Push check', worker: { slug: 'push-check' }, folder: '/h/dev', brief: 'Report done' })
+  await idle(c, w.id)
+  await c.update(w.id, { title: 'Push check 2', model: 'claude:opus' })
+  await c.send(w.id, 'again')
+  await idle(c, w.id)
+  const mine = await c.create({ model: 'claude:sonnet' })
+  assert.deepEqual(listed.map((d) => d.id), [mine.id])
+  assert.deepEqual(c.list().map((x) => x.id), [mine.id])
+  assert.deepEqual(c.workerChats().map((x) => x.id), [w.id])
+})
+
+test('with workers notifying turned on, a worker\'s reply notifies like a chat', async () => {
+  const { c, notices } = setup({ fleetNotes: { kind: 'builtin' }, workersNotify: true })
+  await c.update('assistant', { model: 'claude:sonnet' })
+  const w = await c.createWorker({ title: 'Push check', worker: { slug: 'push-check' }, folder: '/h/dev', brief: 'Report done' })
+  await idle(c, w.id)
+  assert.deepEqual(notices.items.map((n) => [n.kind, n.chatId]), [['reply', w.id]])
 })
 
 test('with an agent that cannot steer, a message sent while a reply streams waits below it, and the reply lands above it', async () => {

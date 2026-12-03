@@ -369,6 +369,7 @@ The `limeade` command is linked into `~/.local/bin`. If that isn't on your `PATH
 | `CLAUDE_CHECK_MS` | `21600000` | How often Claude's sign-in is checked; `0` turns the check off |
 | `AGENT_ADD_DIRS` | none | More folders (comma-separated) every agent may use besides its own |
 | `WORKER_TURN_TIMEOUT_MS` | `28800000` | How long one turn of a worker may run (8 h; chats keep `TURN_TIMEOUT_MS`, 30 min) |
+| `WORKERS_NOTIFY` | `0` | `1`: workers' chats send notifications too (replies, approvals); off, their news goes only to the Assistant |
 | `FLEET_STUCK_SECS` | `1800` | A busy worker with nothing new for this long is reported to the Assistant as stuck |
 
 Anything else in the file (an agent's API key, a custom provider's key) reaches the agents too. A value set in

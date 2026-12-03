@@ -1527,6 +1527,12 @@ function deleteChat(c) {
   })
 }
 
+/** A chat from a link (a notification): a worker's opens over the Workers page, never on the Chat list. */
+async function openChatLink(id) {
+  const chat = await api('GET', `/chats/${id}`).catch(() => null)
+  if (chat?.worker) { setTab('workers'); openChat(id) } else { setTab('chat'); openChat(id, true) }
+}
+
 /** One chat, as a page: the thread, then the composer with its model, where and mode chips. */
 function openChat(id, fromList = false) {
   // From a worker's page it opens over that page; the Chat list's highlight stays as it was.
@@ -1560,7 +1566,8 @@ function openChat(id, fromList = false) {
       const was = V.chat.agent || 'claude'
       Object.assign(V.chat, { model: c.model, agent: c.agent, effort: c.effort, mode: c.mode, where: c.where, title: c.title, claudeSession: c.claudeSession, sessionAgent: c.sessionAgent })
       if ((c.agent || 'claude') !== was) {
-        chatChanged({ ...(S.chats || []).find((x) => x.id === id), id, title: c.title, model: c.model, agent: c.agent, updatedAt: c.updatedAt, where: c.where })
+        // A worker's chat stays off the Chat list: it lives on the Workers page.
+        if (!V.chat.worker) chatChanged({ ...(S.chats || []).find((x) => x.id === id), id, title: c.title, model: c.model, agent: c.agent, updatedAt: c.updatedAt, where: c.where })
         if (V.chat.messages.length) toast(`${agentName(c.agent)} takes it from here, with the conversation so far`)
       }
       paintConvo(V)
@@ -3359,7 +3366,7 @@ navigator.serviceWorker?.addEventListener('message', (e) => {
   // Same as syncWatching: a window behind other apps doesn't count.
   if (e.data?.type === 'looking-at-chat?') { e.ports[0]?.postMessage(chatInFront() === (e.data.chatId || 'assistant') && !document.querySelector('#sheet-root > *') && document.hasFocus()); return }
   // A tap on a chat's reply notification: open that chat.
-  if (e.data?.type === 'open-chat') { setTab('chat'); openChat(e.data.chatId, true); return }
+  if (e.data?.type === 'open-chat') { openChatLink(e.data.chatId); return }
   // A push that arrived while the chat was in front of him: no phone notification; the thread already has it.
   if (e.data?.type === 'push-inline') { loadInbox(); return }
   // A tap on the notification that stood for several items: show them all.
@@ -3501,8 +3508,8 @@ drawer.addEventListener('touchend', () => {
 const startItem = new URLSearchParams(location.search).get('item')
 const startBell = new URLSearchParams(location.search).has('bell')
 const startChat = new URLSearchParams(location.search).get('chat')
-setTab(startChat ? 'chat' : new URLSearchParams(location.search).get('tab') || 'assistant')
-if (startChat) { history.replaceState(null, '', '/'); openChat(startChat, true) }
+setTab(new URLSearchParams(location.search).get('tab') || 'assistant')
+if (startChat) { history.replaceState(null, '', '/'); openChatLink(startChat) }
 loadAssistant().then(() => loadInbox()).then(() => {
   if (startBell) { history.replaceState(null, '', '/'); return openBell() }
   if (!startItem) return

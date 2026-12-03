@@ -166,6 +166,8 @@ interface Deps {
   fleetNotes?: FleetNotes | null
   /** A worker's turn limit (longer than a chat's: a worker may work for hours); the engine's when absent. */
   workerTurnTimeoutMs?: number
+  /** Workers' chats send notifications too; off (the default): their news goes only to the Assistant. */
+  workersNotify?: boolean
   now?: () => Date
 }
 
@@ -421,7 +423,7 @@ export class Conversations extends EventEmitter {
     }
     const { busy: _busy, ...plain } = next as ChatState
     await this.d.store.save(plain)
-    if (chat.kind === 'chat' && !chat.worker) this.emit('chat', summarize(plain))
+    this.tellChatList(plain)
     return { ...plain, busy: chat.busy }
   }
 
@@ -477,7 +479,7 @@ export class Conversations extends EventEmitter {
       await this.steerIn(id, message, files, steer)
     } else {
       await this.save(id, (c) => ({ ...c, title, messages: [...c.messages, message] }))
-      if (title !== chat.title) this.emit('chat', summarize(this.d.store.get(id)!))
+      if (title !== chat.title) this.tellChatList(this.d.store.get(id)!)
       // Queued first, so the app knows it waits (when a turn is running) as soon as it shows.
       void this.enqueue(id, 'chat', message.text, [], message.id, files)
       this.emit('message', { chatId: id, message })
@@ -976,7 +978,13 @@ export class Conversations extends EventEmitter {
     }
   }
 
+  /** A chat of his changed. Workers' chats live on the Workers page, never the Chat list. */
+  private tellChatList(chat: Chat) {
+    if (chat.kind === 'chat' && !chat.worker) this.emit('chat', summarize(chat))
+  }
+
   private async notify(n: Omit<Notice, 'seq' | 'at'>) {
+    if (!this.d.workersNotify && this.d.store.get(n.chatId)?.worker) return
     this.emit('notice', await this.d.notices.append(n))
   }
 
@@ -1034,7 +1042,7 @@ export class Conversations extends EventEmitter {
     const now = this.d.store.get(id)
     if (!title || !now || now.renamed || now.title === title) return
     await this.save(id, (c) => ({ ...c, title }))
-    this.emit('chat', summarize(this.d.store.get(id)!))
+    this.tellChatList(this.d.store.get(id)!)
   }
 
   private async addMessage(id: string, message: Message) {
