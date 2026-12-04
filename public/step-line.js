@@ -42,6 +42,15 @@
     return { kind: 'other', text: s.label || s.tool, full: t }
   }
 
+  /**
+   * The collapsed row's short form of a step line: about 15 characters of a command (it's monospace) or
+   * 24 of anything else, cut with "…". Takes line()'s text, so secrets are masked before the cut.
+   */
+  function short(l) {
+    const max = l.mono ? 15 : 24
+    return l.text.length > max ? `${l.text.slice(0, max - 1).trimEnd()}…` : l.text
+  }
+
   /** "9 commands · 1 edit · 2 reads": what the steps were, small under the sheet's title. */
   function counts(steps) {
     const n = { cmd: 0, read: 0, edit: 0, search: 0, worker: 0, web: 0, other: 0 }
@@ -51,7 +60,7 @@
       say('search', 'search', 'searches'), say('web', 'web page', 'web pages'), say('other', 'other', 'others')].filter(Boolean).join(' · ')
   }
 
-  const api = { line, counts, maskSecrets }
+  const api = { line, short, counts, maskSecrets }
   if (typeof window !== 'undefined') window.stepLine = api
   if (typeof module !== 'undefined') module.exports = api
 })()

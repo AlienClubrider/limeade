@@ -60,3 +60,12 @@ test('step line: the sheet subtitle counts steps by kind', () => {
   assert.equal(stepLine.counts(steps), '2 commands · 1 worker · 1 edit · 1 read')
   assert.equal(stepLine.counts([bash('ls')]), '1 command')
 })
+
+test('step line: the collapsed row keeps about 15 characters of a command, 24 of anything else', () => {
+  const s = (step: ReturnType<typeof bash>) => stepLine.short(stepLine.line(step, true))
+  assert.equal(s(bash('which codex; codex --version 2>&1 | head -3')), 'which codex; c…')
+  assert.equal(s(bash('git status')), 'git status')
+  assert.equal(s(stepFor('Read', { file_path: '/work/notes/a-very-long-brief-name.md' })), 'Read a-very-long-brief-…')
+  // Masked first, then cut: no piece of the key shows.
+  assert.equal(s(bash(`GH_TOKEN=${fakePat} gh api x`)), 'GH_TOKEN=••• g…')
+})

@@ -733,8 +733,9 @@ function progressLine(steps, notes, running, writing) {
   const text = line?.mono ? line.text : `${line ? line.text : writing ? 'Writing' : 'Thinking'}…`
   // How long the step it's on has run, so a stuck tool shows (Stop stays in the composer).
   const took = running?.since ? liveTurn.elapsed(Date.now() - new Date(running.since).getTime()) : ''
-  return h('button', { class: 'status-line live', onclick: steps.length ? () => stepsSheet(steps, true, notes) : null },
-    h('span', { class: `shimmer${line?.mono ? ' mono' : ''}` }, text),
+  return h('button', { class: `status-line live${line ? ' cmdline' : ''}`, onclick: steps.length ? () => stepsSheet(steps, true, notes) : null },
+    line ? svg(ICON[STEP_ICON[line.kind]]) : null,
+    h('span', { class: `shimmer${line?.mono ? ' mono' : ''}` }, line ? stepLine.short(line).replace(/(?<!…)$/, line.mono ? '' : '…') : text),
     line && steps.length > 1 ? h('span', { class: 'more' }, `+${steps.length - 1}`) : null, took ? h('span', { class: 'took' }, took) : null)
 }
 
@@ -744,7 +745,7 @@ function statusLine(steps, running) {
   if (!steps.length) return h('button', { class: 'status-line' }, text)
   const last = stepLine.line(steps[steps.length - 1], true)
   return h('button', { class: 'status-line cmdline', 'aria-label': `${text}, latest: ${last.text}`, onclick: () => stepsSheet(steps, running) },
-    h('span', { class: `line${last.mono ? ' mono' : ''}` }, last.text),
+    svg(ICON[STEP_ICON[last.kind]]), h('span', { class: `line${last.mono ? ' mono' : ''}` }, stepLine.short(last)),
     steps.length > 1 ? h('span', { class: 'more' }, `+${steps.length - 1}`) : null,
     svg(ICON.chevR))
 }

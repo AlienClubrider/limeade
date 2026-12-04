@@ -603,10 +603,12 @@ a.cardrow { color: inherit; text-decoration: none }
 .cardrow.combo .iconbtn svg { width: 18px; height: 18px }
 .hint.flush { padding-left: 0; padding-right: 0 }
 .field.plain input { padding-left: 14px }
-.status-line.cmdline { display: flex; max-width: 100%; white-space: nowrap }
-.status-line.cmdline .line { min-width: 0; overflow: hidden; text-overflow: ellipsis } .status-line.cmdline .line.mono { font-size: 13.5px }
-.status-line.cmdline .more { flex: none; color: var(--faint); font-size: 13.5px; margin-left: 6px; font-variant-numeric: tabular-nums } .status-line.cmdline svg { flex: none }
-.status-line.live .shimmer.mono { font-size: 13.5px } .status-line.live .more { flex: none; color: var(--faint); font-size: 13.5px; margin-left: 6px }
+/* The activity row: short and in line with the chat; icon, ~15 characters of the command, "+N" pill, chevron. */
+.status-line.cmdline { display: flex; gap: 5px; width: fit-content; max-width: 100%; white-space: nowrap; font-size: 14px; padding: 3px 0 }
+.status-line.cmdline .line, .status-line.cmdline .shimmer { min-width: 0; overflow: hidden; text-overflow: ellipsis } .status-line.cmdline .mono { font-size: 12.5px }
+.status-line.cmdline svg { flex: none; width: 14px; height: 14px } .status-line.cmdline svg:first-child { width: 16px; height: 16px; color: var(--muted) }
+.status-line.cmdline .more { flex: none; color: var(--faint); font-size: 12px; padding: 0 6px; border-radius: 999px; background: var(--surface2); line-height: 18px; font-variant-numeric: tabular-nums }
+.status-line.live .more { flex: none; color: var(--faint); font-size: 13.5px; margin-left: 6px } .status-line.live.cmdline .more { margin-left: 0 }
 
 /* ---------- Insights traces: the list, a trace's timeline, a span's sheet ---------- */
 :root, [data-theme=dark] { --t-model: #4D7CFF; --t-tool: #2DD4BF; --t-server: #E0A030; --t-shot: #9B7BFF; --t-agent: #E06BEF; --t-chain: #7D89A8; --t-skill: #B39BFF; --t-you: #D9A93A }
