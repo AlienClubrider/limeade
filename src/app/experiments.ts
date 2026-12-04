@@ -10,11 +10,11 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  ExperimentError, RUN_ENDED, capsFor, claudeRunSettings, estimateTokens, lineDiff, marks, parseRunsPer, parseSetups, parseVerdict, plannedRuns,
+  CODEX_RUN_HOME, ExperimentError, RUN_ENDED, capsFor, claudeRunSettings, codexRunConfig, estimateTokens, skillsOff, lineDiff, marks, parseRunsPer, parseSetups, parseVerdict, plannedRuns,
   runEnv, runPrompt, setupLabel, setupNumbers, textHash, verdictPrompt, withLine, withoutLine,
   type Experiment, type Original, type Run, type RunFix, type Setup, type SetupId, type SetupNumbers,
 } from '../domain/experiments.ts'
-import { parseModelId, turnEngine } from '../domain/models.ts'
+import { agentOfEngine, parseModelId, turnEngine, type TurnEngineKey } from '../domain/models.ts'
 import type { Span, TextRef, Trace } from '../domain/traces.ts'
 import type { Scorecard } from '../domain/insights-checks.ts'
 import type { OneShot, RunScores, RunWorkspace, SandboxCheck, TurnEngine } from '../ports.ts'
@@ -46,8 +46,11 @@ export interface ExperimentsDeps {
   jobs: (q: string | undefined) => Trace[]
   chat: (chatId: string) => JobChat | null
   text: (ref: TextRef | null) => Promise<string | null>
-  /** Claude Code on Claude and on local models: the only engines whose sandbox the hub turns on. */
-  engines: { claude?: TurnEngine; local?: TurnEngine }
+  /**
+   * The engines whose OS sandbox the hub turns on: Claude Code's CLI (on Claude or local models) and Codex's
+   * CLI started directly (on its own or local models). Never an ACP route.
+   */
+  engines: Partial<Record<RunEngineKey, TurnEngine>>
   hasRole: (role: string) => Promise<boolean>
   roleFile: { read(role: string): Promise<string>; write(role: string, text: string): Promise<void> }
   workspace: RunWorkspace
@@ -71,6 +74,11 @@ export interface ExperimentsDeps {
   judgeWaitMs?: number
   log?: (line: string) => void
 }
+
+/** The engines a run can go to. */
+export const RUN_ENGINES = ['claude', 'local', 'codex', 'codexLocal'] as const
+export type RunEngineKey = (typeof RUN_ENGINES)[number]
+const isRunEngine = (k: TurnEngineKey | null): k is RunEngineKey => (RUN_ENGINES as readonly string[]).includes(k ?? '')
 
 interface Live {
   ctl: AbortController
@@ -185,7 +193,7 @@ export class Experiments extends EventEmitter {
   private kill(handle: string) {
     const ctl = new AbortController()
     ctl.abort()
-    for (const engine of [this.d.engines.claude, this.d.engines.local]) {
+    for (const engine of Object.values(this.d.engines)) {
       void engine?.reattach?.(handle, { prompt: '', history: [], model: '', effort: 'low', mode: 'acceptEdits', sessionId: null, signal: ctl.signal, onEvent: () => {} }).catch(() => null)
     }
   }
@@ -232,12 +240,14 @@ export class Experiments extends EventEmitter {
     const [models, roles, skills, problem, judge] = await Promise.all([this.d.models(), this.d.roles(), this.d.skills(), this.d.sandbox.problem(), this.d.judgeModel?.() ?? null])
     return {
       original: { traceId, title: o.title, role: o.role, model: o.model, modelLabel: models.find((m) => m.id === o.model)?.label ?? o.model, durationMs: o.durationMs, llmCalls: o.llmCalls, tokensOut: o.tokensOut, skills: o.skills },
-      models: models.filter((m) => this.engineFor(m.id).engine),
+      // Each model with the engines that can run it sandboxed (a local model: Claude Code and Codex).
+      models: models.map((m) => ({ ...m, engines: this.enginesFor(m.id) })).filter((m) => m.engines.length),
+      engine: o.engine,
       roles,
       skills: [...new Set([...o.skills, ...skills])],
       caps: capsFor(o),
       sandbox: problem,
-      originalRunnable: !!this.engineFor(o.model).engine,
+      originalRunnable: !!this.engineFor(o.model, o.engine).engine,
       judgeModel: judge,
       judgeLabel: judge ? modelLabelOf(models, judge) : null,
       checks: !!this.d.scores,
@@ -256,15 +266,31 @@ export class Experiments extends EventEmitter {
     return { runs, original: o.tokensOut, tokensOut: estimateTokens(o, runs), judge: judgeTokens, caps: capsFor(o) }
   }
 
-  /** Which engine runs a model sandboxed; Claude Code (on Claude or on local models) only. */
-  private engineFor(modelId: string): { engine?: TurnEngine; name?: string; error?: string } {
+  /**
+   * Which engine runs a model sandboxed for an agent ("claude", "codex"): Claude Code's or Codex's CLI. A
+   * local model runs on the agent asked for; Claude's and Codex's own models on their own agent.
+   */
+  private engineFor(modelId: string, agent?: string): { engine?: TurnEngine; key?: RunEngineKey; name?: string; error?: string } {
     const p = parseModelId(modelId)
     if (!p) return { error: `Unknown model ${modelId}` }
-    const agent = p.engine === 'local' || p.engine === 'claude' ? 'claude' : p.engine === 'agent' ? p.agent! : p.engine
-    const key = turnEngine(agent, p)
-    if (key !== 'claude' && key !== 'local') return { error: "Experiments only run on Claude Code (Claude or local models): it's the engine whose sandbox Limeade can turn on" }
+    const who = p.engine === 'agent' ? p.agent! : p.engine === 'local' ? (agent === 'codex' ? 'codex' : 'claude') : p.engine
+    const key = turnEngine(who, p)
+    if (!isRunEngine(key)) return { error: "Experiments only run on Claude Code and Codex: they're the engines whose OS sandbox Limeade can turn on" }
     const engine = this.d.engines[key]
-    return engine ? { engine, name: p.name } : { error: `${key === 'local' ? 'Local models' : 'Claude Code'} aren't set up on this hub` }
+    const what = { claude: 'Claude Code', local: 'Local models on Claude Code', codex: 'Codex', codexLocal: 'Local models on Codex' }[key]
+    return engine ? { engine, key, name: p.name } : { error: `${what} ${key.startsWith('local') ? "aren't" : "isn't"} set up on this hub` }
+  }
+
+  /** The agents that can run a model sandboxed here. */
+  private enginesFor(modelId: string): string[] {
+    return ['claude', 'codex'].filter((a) => this.engineFor(modelId, a).engine && (parseModelId(modelId)?.engine === 'local' || parseModelId(modelId)?.engine === a))
+  }
+
+  /** The agent a setup runs on: the one asked for, else the original's (when it can run the model), else the model's own. */
+  private agentOf(s: Setup, from: Original): string {
+    if (s.engine) return s.engine
+    if (s.kind !== 'model') return from.engine
+    return parseModelId(s.model!)?.engine === 'local' && from.engine === 'codex' ? 'codex' : 'claude'
   }
 
   // ---------- running ----------
@@ -277,7 +303,7 @@ export class Experiments extends EventEmitter {
     if (problem) throw new ExperimentError(409, problem)
     for (const s of setups) {
       if (s.kind === 'original') continue
-      const e = this.engineFor(s.model ?? o.model)
+      const e = this.engineFor(s.model ?? o.model, this.agentOf(s, o))
       if (e.error) throw new ExperimentError(409, `Setup ${s.id}: ${e.error}`)
       if (s.kind === 'role' && !(await this.d.hasRole(s.role!))) throw new ExperimentError(400, `Setup ${s.id}: there's no role ${s.role}`)
     }
@@ -349,7 +375,7 @@ export class Experiments extends EventEmitter {
     try {
       const problem = await this.d.sandbox.problem()
       if (problem) throw Object.assign(new Error(problem), { fix: 'settings' as RunFix })
-      const eng = this.engineFor(setup.model ?? from.model)
+      const eng = this.engineFor(setup.model ?? from.model, this.agentOf(setup, from))
       if (!eng.engine) throw Object.assign(new Error(eng.error), { fix: 'settings' as RunFix })
       const brief = await this.d.text(from.ref ?? null)
       if (!brief) throw Object.assign(new Error("The job's brief can't be read any more"), { fix: 'retry' as RunFix })
@@ -361,7 +387,7 @@ export class Experiments extends EventEmitter {
       this.update(id, runId, (r) => Object.assign(r, { status: 'running', traceId }))
       live.step = 'Starting'
       const tap = this.d.collector?.turn({
-        chatId: traceId, kind: 'experiment', key: runId, at, agent: 'claude', model: eng.name!, effort: from.effort ?? 'medium', role, startedBy: 'experiment', sessionId: null,
+        chatId: traceId, kind: 'experiment', key: runId, at, agent: agentOfEngine(eng.key!), model: eng.name!, effort: from.effort ?? 'medium', role, startedBy: 'experiment', sessionId: null,
         experiment: { traceId, title: `${from.title} · ${runId}`, folder: from.folder, ref: from.ref ?? null },
       }) ?? null
       const result = await eng.engine.run({
@@ -374,7 +400,13 @@ export class Experiments extends EventEmitter {
         cwd: join(dest, 'work'),
         ...(role ? { agent: role } : {}),
         appendSystemPrompt: runPrompt(setup),
-        sandbox: { settings: claudeRunSettings(this.d.home, setup, this.d.denyRead), env: runEnv(this.d.env) },
+        sandbox: {
+          settings: eng.key === 'codex' || eng.key === 'codexLocal'
+            ? codexRunConfig(this.d.home, { copy: join(dest, 'work'), runHome: join(dest, CODEX_RUN_HOME) }, this.d.denyRead)
+            : claudeRunSettings(this.d.home, setup, this.d.denyRead),
+          env: runEnv(this.d.env),
+          skillsOff: skillsOff(setup),
+        },
         timeoutMs: caps.timeMs,
         signal: live.ctl.signal,
         onEvent: (ev) => {

@@ -216,13 +216,15 @@ const JOB: Trace = {
   modelMs: 0, toolMs: 0, waitMs: 0, waitYouMs: 0, spawnMs: null, skills: [],
 }
 
-function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox?: string | null; role?: string }) {
+function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox?: string | null; role?: string; agent?: string; model?: string; codex?: boolean }) {
   const root = mkdtempSync(join(tmpdir(), 'exp-app-'))
   const seen: TurnRequest[] = []
   const prepared: string[] = []
   const removed: string[] = []
   let roleText = o.role ?? '---\nname: developer\n---\nBe careful.\n'
-  const engine: TurnEngine = { run: (req) => (seen.push(req), o.engine(req)) }
+  const used: string[] = []
+  const tagged = (key: string): TurnEngine => ({ run: (req) => (seen.push(req), used.push(key), o.engine(req)) })
+  const engine = tagged('claude')
   const notes: string[] = []
   const x = new Experiments({
     doc: memDoc<{ experiments: Experiment[] }>(),
@@ -233,9 +235,9 @@ function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox
     env: { PATH: '/bin', HOME: '/tmp/example-home', GH_TOKEN: 'secret' },
     trace: (id) => (id === JOB.traceId ? { trace: JOB, spans: [] as Span[] } : null),
     jobs: () => [JOB],
-    chat: (id) => (id === 'c1' ? { folder: '/live', agent: 'claude', model: 'claude:opus', effort: 'medium' } : null),
+    chat: (id) => (id === 'c1' ? { folder: '/live', agent: o.agent ?? 'claude', model: o.model ?? 'claude:opus', effort: 'medium' } : null),
     text: async () => 'Fix the thing in a.txt',
-    engines: { claude: engine },
+    engines: o.codex ? { claude: engine, local: tagged('local'), codex: tagged('codex'), codexLocal: tagged('codexLocal') } : { claude: engine },
     hasRole: async (r) => r === 'developer' || r === 'writer',
     roleFile: { read: async () => roleText, write: async (_r, t) => void (roleText = t) },
     workspace: {
@@ -245,7 +247,7 @@ function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox
       remove: async (dest) => void removed.push(dest),
     },
     sandbox: { problem: async () => o.sandbox ?? null },
-    models: async () => [{ id: 'claude:opus', label: 'Opus', available: true }, { id: 'claude:sonnet', label: 'Sonnet', available: true }, { id: 'codex:gpt-6.1-sol', label: 'GPT', available: true }],
+    models: async () => [{ id: 'claude:opus', label: 'Opus', available: true }, { id: 'claude:sonnet', label: 'Sonnet', available: true }, { id: 'codex:gpt-6.1-sol', label: 'GPT', available: true }, { id: 'local:qwen3-coder', label: 'Qwen 3 Coder', available: true }, { id: 'agent:gemini:pro', label: 'Gemini', available: true }],
     roles: async () => [{ id: 'developer', name: 'Developer' }],
     skills: async () => [],
     notify: (t, b) => void notes.push(`${t}: ${b}`),
@@ -255,7 +257,7 @@ function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox
     for (let i = 0; i < 200 && x.get(id).runs.some((r) => !['done', 'failed', 'stopped', 'capped'].includes(r.status)); i++) await new Promise((r) => setTimeout(r, 10))
     await new Promise((r) => setTimeout(r, 20))
   }
-  return { x, seen, prepared, removed, notes, root, settle, role: () => roleText, done: () => rmSync(root, { recursive: true, force: true }) }
+  return { x, seen, used, prepared, removed, notes, root, settle, role: () => roleText, done: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 const ok = async (): Promise<TurnResult> => ({ text: 'done', sessionId: 's' })
@@ -300,6 +302,57 @@ test('a run: sandboxed Claude Code in the copy, a bare environment, every prompt
   }
 })
 
+test("Codex runs: Codex's CLI with its own run config (never Claude's settings), local models on the engine asked for", async () => {
+  const h = harness({ engine: ok, codex: true })
+  try {
+    const e = await h.x.create({ traceId: JOB.traceId, setups: [
+      { kind: 'model', model: 'codex:gpt-6.1-sol' },
+      { kind: 'model', model: 'local:qwen3-coder', engine: 'codex' },
+      { kind: 'model', model: 'local:qwen3-coder' },
+    ] })
+    await h.settle(e.id)
+    assert.deepEqual(h.x.get(e.id).runs.map((r) => r.status), ['done', 'done', 'done'])
+    assert.deepEqual([...h.used].sort(), ['codex', 'codexLocal', 'local'])
+    for (const req of h.seen) {
+      const codex = (req.sandbox!.settings as any).default_permissions !== undefined
+      if (codex) {
+        const s = req.sandbox!.settings as any
+        assert.equal(s.permissions.limeade_run.network.enabled, false)
+        assert.equal(s.approval_policy, 'never')
+        assert.equal(s.permissions.limeade_run.filesystem['/state'], 'none')
+        assert.equal(s.permissions.limeade_run.filesystem[join(req.cwd!, '..', 'codex-home')], 'none', "the run's Codex home is unreadable")
+        assert.equal(s.sandbox, undefined)
+      } else assert.equal((req.sandbox!.settings as any).sandbox.failIfUnavailable, true)
+      assert.equal(req.sandbox!.env.GH_TOKEN, undefined)
+    }
+    assert.equal(h.seen.filter((r) => (r.sandbox!.settings as any).default_permissions).length, 2)
+    const labels = (await h.x.detail(e.id) as any).labels
+    assert.equal(labels.C, 'Qwen 3 Coder on Codex')
+    const opts = await h.x.options(JOB.traceId) as any
+    assert.deepEqual(opts.models.find((m: any) => m.id === 'local:qwen3-coder').engines, ['claude', 'codex'])
+    assert.deepEqual(opts.models.find((m: any) => m.id === 'codex:gpt-6.1-sol').engines, ['codex'])
+    assert.equal(opts.models.some((m: any) => m.id === 'agent:gemini:pro'), false)
+  } finally {
+    h.done()
+  }
+})
+
+test('a Codex job re-runs on Codex: same-model setups run there, with the skill turned off left out', async () => {
+  const h = harness({ engine: ok, codex: true, agent: 'codex', model: 'local:qwen3-coder' })
+  try {
+    await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'local:qwen3-coder' }] }), /original's model/)
+    const e = await h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'skill', skill: { name: 'caveman', on: false } }, { kind: 'model', model: 'local:qwen3-coder', engine: 'claude' }] })
+    await h.settle(e.id)
+    assert.deepEqual([...h.used].sort(), ['codexLocal', 'local'])
+    const onCodex = h.seen[h.used.indexOf('codexLocal')]!
+    assert.deepEqual(onCodex.sandbox!.skillsOff, ['caveman'])
+    assert.equal(onCodex.model, 'qwen3-coder')
+    assert.equal((await h.x.options(JOB.traceId) as any).originalRunnable, true)
+  } finally {
+    h.done()
+  }
+})
+
 test('no OS sandbox: an experiment is refused, never run unsandboxed', async () => {
   const h = harness({ engine: ok, sandbox: 'Install bubblewrap and socat to run experiments' })
   try {
@@ -314,7 +367,8 @@ test('no OS sandbox: an experiment is refused, never run unsandboxed', async () 
 test('engines without a sandbox the hub can turn on are refused; so are a running job and a re-run', async () => {
   const h = harness({ engine: ok })
   try {
-    await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'codex:gpt-6.1-sol' }] }), /only run on Claude Code/)
+    await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'agent:gemini:pro' }] }), /only run on Claude Code and Codex/)
+    await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'codex:gpt-6.1-sol' }] }), /Codex isn't set up on this hub/)
     await assert.rejects(h.x.create({ traceId: 'exp:x:B1', setups: [{ kind: 'model', model: 'claude:sonnet' }] }), /Pick a worker job/)
     await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'role', role: 'nobody' }] }), /no role nobody/)
     assert.equal(h.seen.length, 0)

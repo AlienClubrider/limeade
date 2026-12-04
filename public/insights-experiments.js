@@ -166,10 +166,19 @@
         const start = h('button', { class: 'btn primary wide' })
         const setupBox = h('div')
         const addBox = h('div', { class: 'ex-adds' })
-        const firstModel = () => opt.models.find((m) => m.id !== o.model && m.available)?.id || opt.models.find((m) => m.id !== o.model)?.id || ''
+        // A model can be picked again on another engine (a local model on Codex instead of Claude Code).
+        const ENGINE = { claude: 'Claude Code', codex: 'Codex' }
+        const enginesOf = (id) => opt.models.find((m) => m.id === id)?.engines || []
+        const otherEngines = (id) => enginesOf(id).filter((e) => id !== o.model || e !== opt.engine)
+        const pickable = opt.models.filter((m) => otherEngines(m.id).length)
+        const firstModel = () => pickable.find((m) => m.id !== o.model && m.available)?.id || pickable.find((m) => m.id !== o.model)?.id || pickable[0]?.id || ''
+        const engineFor = (id, was) => { const es = otherEngines(id); return es.includes(was) ? was : es.includes(opt.engine) ? opt.engine : es[0] }
+        const engineSeg = (r) => enginesOf(r.model).length < 2 ? null : h('div', { class: 'ex-row' }, h('span', { class: 'hint2' }, 'Engine'),
+          h('div', { class: 'seg2 ex-seg' }, enginesOf(r.model).map((e) => h('button', { class: r.engine === e ? 'on' : '', disabled: !otherEngines(r.model).includes(e), onclick: () => { r.engine = e; paint2() } }, ENGINE[e] || e))))
         const add = (kind) => {
           if (rows.length >= 3) return
-          rows.push(kind === 'model' ? { kind, model: firstModel() } : kind === 'instruction' ? { kind, line: '' } : kind === 'skill' ? { kind, skill: { name: o.skills[0] || opt.skills[0] || '', on: !o.skills.length } } : { kind, role: opt.roles.find((r) => r.id !== o.role)?.id || '' })
+          const m = firstModel()
+          rows.push(kind === 'model' ? { kind, model: m, engine: engineFor(m) } : kind === 'instruction' ? { kind, line: '' } : kind === 'skill' ? { kind, skill: { name: o.skills[0] || opt.skills[0] || '', on: !o.skills.length } } : { kind, role: opt.roles.find((r) => r.id !== o.role)?.id || '' })
           paint2()
         }
         const select = (value, options, onChange, label) => h('label', { class: 'ex-select' },
@@ -178,11 +187,11 @@
         function paint2() {
           const letters = ['B', 'C', 'D']
           put(setupBox, h('div', { class: 'card' },
-            h('div', { class: 'ex-setup' }, h('span', { class: 'ex-letter' }, 'A'), h('div', {}, h('div', { class: 'n' }, `Original · ${o.modelLabel}`), h('div', { class: 'hint2' }, 'the real run, nothing re-run'))),
+            h('div', { class: 'ex-setup' }, h('span', { class: 'ex-letter' }, 'A'), h('div', {}, h('div', { class: 'n' }, `Original · ${o.modelLabel}${enginesOf(o.model).length > 1 ? ` on ${ENGINE[opt.engine] || opt.engine}` : ''}`), h('div', { class: 'hint2' }, 'the real run, nothing re-run'))),
             rows.map((r, i) => h('div', { class: 'ex-setup' }, h('span', { class: 'ex-letter' }, letters[i]),
               h('div', { class: 'grow' },
                 h('div', { class: 'ex-head' }, h('span', { class: 'n' }, KIND_WORD[r.kind]), h('button', { class: 'ex-x', 'aria-label': `Remove setup ${letters[i]}`, onclick: () => { rows.splice(i, 1); paint2() } }, '×')),
-                r.kind === 'model' ? select(r.model, opt.models.filter((m) => m.id !== o.model).map((m) => [m.id, m.label + (m.available ? '' : ' (offline)')]), (v) => { r.model = v; paint3() }, 'Model')
+                r.kind === 'model' ? h('div', {}, select(r.model, pickable.map((m) => [m.id, m.label + (m.available ? '' : ' (offline)')]), (v) => { r.model = v; r.engine = engineFor(v, r.engine); paint2() }, 'Model'), engineSeg(r))
                 : r.kind === 'instruction' ? h('input', { class: 'ex-input', maxlength: 300, placeholder: 'Batch independent commands in one call.', value: r.line, oninput: (ev) => { r.line = ev.target.value; paint3() } })
                 : r.kind === 'skill' ? h('div', { class: 'ex-row' }, select(r.skill.name, opt.skills.map((s) => [s, s]), (v) => { r.skill.name = v; paint3() }, 'Skill'),
                   h('div', { class: 'seg2 ex-seg' }, [['on', true], ['off', false]].map(([t, v]) => h('button', { class: r.skill.on === v ? 'on' : '', onclick: () => { r.skill.on = v; paint2() } }, t))))
@@ -210,7 +219,9 @@
         start.onclick = async () => {
           start.disabled = true
           try {
-            const e = await api('POST', '/insights/experiments', { traceId, setups: rows, runsPer, judge })
+            // The engine only goes with a model more than one engine can run.
+            const asked = rows.map((r) => (r.kind === 'model' && enginesOf(r.model).length < 2 ? { kind: r.kind, model: r.model } : r))
+            const e = await api('POST', '/insights/experiments', { traceId, setups: asked, runsPer, judge })
             closePage()
             openExperiment(e.id)
           } catch (err) { toast(err.message); start.disabled = false }

@@ -118,11 +118,12 @@ export interface TurnRequest {
   /** Extra environment for this turn's agent (a worker's FLEET_SLUG). */
   env?: Record<string, string>
   /**
-   * An experiment run: Claude Code's settings that turn its OS sandbox on (no network, writes only in cwd,
-   * refuses to start without it), and the whole environment the engine gets (nothing else is inherited). No
-   * user or project settings, hooks or MCP servers load. Engines that can't enforce this must not be given it.
+   * An experiment run: the engine's settings that turn its OS sandbox on (no network, writes only in cwd,
+   * refuses to start without it): Claude Code's --settings, or Codex's whole config. And the whole environment
+   * the engine gets (nothing else is inherited), and the skills it leaves out. No user or project settings,
+   * hooks or MCP servers load. Engines that can't enforce this must not be given it.
    */
-  sandbox?: { settings: Record<string, unknown>; env: Record<string, string> }
+  sandbox?: { settings: Record<string, unknown>; env: Record<string, string>; skillsOff?: readonly string[] }
   /** This turn's own time limit (a worker's); the engine's own limit when absent. */
   timeoutMs?: number
   signal: AbortSignal

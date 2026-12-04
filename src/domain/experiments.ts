@@ -14,6 +14,8 @@ export interface Setup {
   kind: SetupKind
   /** model: the model id ("claude:sonnet", "local:qwen2.5-7b"). */
   model?: string
+  /** model: the engine to run it on ("claude", "codex"), for a model more than one can run (local ones). */
+  engine?: string
   /** instruction: one line added to the role's instructions for this run only. */
   line?: string
   /** skill: turned off (on: false), or asked for (on: true). */
@@ -120,7 +122,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
  * Setups as asked: A is always the original (prepended when missing); each other one is exactly one change.
  * Throws an ExperimentError naming what's wrong.
  */
-export function parseSetups(raw: unknown, original: Pick<Original, 'model' | 'role'>): Setup[] {
+export function parseSetups(raw: unknown, original: Pick<Original, 'model' | 'role'> & { engine?: string }): Setup[] {
   if (!Array.isArray(raw)) throw new ExperimentError(400, 'setups must be a list')
   const asked = raw.filter((s) => s?.kind !== 'original')
   if (asked.length < 1) throw new ExperimentError(400, 'Add at least one setup to compare with the original')
@@ -135,8 +137,9 @@ export function parseSetups(raw: unknown, original: Pick<Original, 'model' | 'ro
     switch (s?.kind) {
       case 'model': {
         const model = name(s.model, 'model')
-        if (model === original.model) throw new ExperimentError(400, `Setup ${id}: that's the original's model`)
-        out.push({ id, kind: 'model', model })
+        const engine = s.engine === undefined || s.engine === null || s.engine === '' ? undefined : name(s.engine, 'engine')
+        if (model === original.model && (engine ?? original.engine) === original.engine) throw new ExperimentError(400, `Setup ${id}: that's the original's model`)
+        out.push({ id, kind: 'model', model, ...(engine ? { engine } : {}) })
         break
       }
       case 'instruction': {
@@ -246,6 +249,51 @@ export function claudeRunSettings(home: string, s: Setup, extraDenyRead: readonl
   }
 }
 
+/** A Codex run's private CODEX_HOME: this folder beside its copy (`<run>/work`), never inside it. */
+export const CODEX_RUN_HOME = 'codex-home'
+
+/** The name of Codex's permission profile for a run (its config's `default_permissions`). */
+export const CODEX_RUN_PROFILE = 'limeade_run'
+
+/**
+ * Codex's whole config for a run (its config.toml in a private CODEX_HOME made for the run, so none of the
+ * user's config, MCP servers, rules, hooks, plugins or memories load): every shell command in Codex's OS
+ * sandbox (bubblewrap on Linux, Seatbelt on macOS) reading everything but the secrets and its own home,
+ * writing only in the copy (the project root, its .git too), with no network; approvals never asked (what would need one
+ * fails); no web search, MCP servers, subagents, plugins, apps, browser or computer use; telemetry and
+ * update checks off. The adapter adds the model (and a local model's provider).
+ */
+export function codexRunConfig(home: string, run: { copy: string; runHome: string }, extraDenyRead: readonly string[] = []): Record<string, unknown> {
+  const secrets = [...SECRET_PATHS.map((p) => `${home}/${p}`), ...extraDenyRead, run.runHome]
+  const off = [
+    'multi_agent', 'multi_agent_v2', 'hooks', 'plugins', 'remote_plugin', 'plugin_discovery_prefetch', 'apps', 'browser_use',
+    'browser_use_external', 'in_app_browser', 'computer_use', 'image_generation', 'memories', 'goals', 'tool_suggest',
+    'skill_mcp_dependency_install', 'web_search_request', 'web_search_cached',
+  ]
+  return {
+    approval_policy: 'never',
+    sandbox_mode: 'workspace-write',
+    sandbox_workspace_write: { network_access: false, writable_roots: [], exclude_slash_tmp: true, exclude_tmpdir_env_var: true },
+    default_permissions: CODEX_RUN_PROFILE,
+    permissions: {
+      [CODEX_RUN_PROFILE]: {
+        // Codex keeps a project's .git read-only; the copy's is throwaway (no remotes), so a run can commit like Claude's.
+        filesystem: { ':root': 'read', ':project_roots': 'write', [`${run.copy}/.git`]: 'write', ...Object.fromEntries(secrets.map((p) => [p, 'none'])) },
+        network: { enabled: false },
+      },
+    },
+    shell_environment_policy: { inherit: 'core' },
+    web_search: 'disabled',
+    mcp_servers: {},
+    features: Object.fromEntries(off.map((f) => [f, false])),
+    check_for_update_on_startup: false,
+    history: { persistence: 'none' },
+    analytics: { enabled: false },
+    feedback: { enabled: false },
+    otel: { exporter: 'none', log_user_prompt: false },
+  }
+}
+
 /** Variables a run keeps from the hub's environment; everything else (tokens, keys, sockets) stays out. */
 const KEEP_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z]+|TERM|TZ|TMPDIR|XDG_RUNTIME_DIR|CLAUDE_CONFIG_DIR|CODEX_HOME|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/
 
@@ -265,8 +313,13 @@ export function runEnv(env: Readonly<Record<string, string | undefined>>): Recor
   }
 }
 
-/** Engines whose OS sandbox the hub can turn on for a run. Others can't run experiments. */
-export const SANDBOXED_ENGINES = ['claude', 'local'] as const
+/** Skills a run leaves out: the one a skill-off setup turns off. */
+export function skillsOff(s: Setup): string[] {
+  return s.kind === 'skill' && s.skill && !s.skill.on ? [s.skill.name] : []
+}
+
+/** Engines whose OS sandbox the hub can turn on for a run: Claude Code's CLI and Codex's (on its own models or local ones). */
+export const SANDBOXED_ENGINES = ['claude', 'local', 'codex', 'codexLocal'] as const
 
 /**
  * Whether this computer has an OS sandbox for runs: Seatbelt on macOS, bubblewrap and socat on Linux (and
@@ -276,7 +329,7 @@ export function sandboxProblem(platform: string, has: { bwrap?: boolean; socat?:
   if (platform === 'darwin') return has.sandboxExec ? null : "macOS's sandbox (sandbox-exec) isn't on this computer, so re-runs can't be fenced in."
   if (platform === 'linux') {
     const missing = [!has.bwrap && 'bubblewrap', !has.socat && 'socat'].filter(Boolean)
-    if (missing.length) return `Install ${missing.join(' and ')} to run experiments: re-runs only run inside Claude Code's sandbox, which needs them.`
+    if (missing.length) return `Install ${missing.join(' and ')} to run experiments: re-runs only run inside Claude Code's or Codex's OS sandbox, which needs them.`
     if (!has.bwrapWorks) return "bubblewrap is installed but can't make its sandbox here (user namespaces are off), so re-runs can't be fenced in."
     return null
   }
@@ -335,11 +388,16 @@ export function marks(cols: readonly SetupNumbers[]): Record<'timeMs' | 'calls' 
   }
 }
 
-/** "Sonnet", "Opus 5.5 + one instruction line", "code-review off", "as Writer". */
+const ENGINE_LABELS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' }
+
+/** "Claude Code", "Codex", an added agent by its id. */
+export const engineLabel = (id: string): string => ENGINE_LABELS[id] ?? id
+
+/** "Sonnet", "Qwen 3 Coder on Codex", "code-review off", "as Writer". */
 export function setupLabel(s: Setup, modelLabel: (id: string) => string, roleLabel: (id: string) => string): string {
   switch (s.kind) {
     case 'original': return 'Original'
-    case 'model': return modelLabel(s.model!)
+    case 'model': return s.engine ? `${modelLabel(s.model!)} on ${engineLabel(s.engine)}` : modelLabel(s.model!)
     case 'instruction': return `“${s.line!.length > 40 ? `${s.line!.slice(0, 39)}…` : s.line}”`
     case 'skill': return `${s.skill!.name} ${s.skill!.on ? 'on' : 'off'}`
     case 'role': return `As ${roleLabel(s.role!)}`
@@ -350,7 +408,7 @@ export function setupLabel(s: Setup, modelLabel: (id: string) => string, roleLab
 export function verdictPrompt(e: Pick<Experiment, 'setups' | 'from'>, cols: readonly SetupNumbers[], notes: Record<string, string[]>): string {
   const lines = e.setups.map((s) => {
     const c = cols.find((x) => x.setup === s.id)
-    const what = s.kind === 'original' ? 'the original run' : s.kind === 'model' ? `model ${s.model}` : s.kind === 'instruction' ? `one added instruction line: "${s.line}"`
+    const what = s.kind === 'original' ? 'the original run' : s.kind === 'model' ? `model ${s.model}${s.engine ? ` on ${engineLabel(s.engine)}` : ''}` : s.kind === 'instruction' ? `one added instruction line: "${s.line}"`
       : s.kind === 'skill' ? `skill ${s.skill!.name} ${s.skill!.on ? 'on' : 'off'}` : `run as role ${s.role}`
     const fig = c ? [
       c.timeMs !== null ? `${(c.timeMs / 60_000).toFixed(1)} min` : 'time ?', c.calls !== null ? `${c.calls} model calls` : 'calls ?',

@@ -73,11 +73,38 @@ its permission prompts are never shown to the user — **every prompt is answere
   and the screens say why). Verified by hand: a sandboxed `curl` got 403 from the sandbox proxy, a
   write to `~` hit a read-only file system, `git push` failed, writes in the copy worked.
 
-**Codex and other engines** (ACP agents): not in this build. Codex runs through its ACP adapter, which doesn't
-take the sandbox settings per turn the way the CLI does, so its models aren't offered and a request naming
-one is refused ("Experiments only run on Claude Code…"). A later row can add Codex's own workspace-write
-sandbox with network off. Local models through Claude Code
-(the `local` engine) use the Claude path above.
+**Codex** (added 2026-12-04, on Codex's own models and local ones): the Codex CLI started directly
+(`codex exec --json --ephemeral --skip-git-repo-check --ignore-rules -C <copy> -`, prompt on stdin), never
+its ACP adapter, which doesn't take a sandbox per run. Per run (`adapters/codex-exec.ts`):
+
+- A private `CODEX_HOME` beside the copy (`<runDir>/codex-home`, 0700) holding only the run's config, so none
+  of the user's config.toml, MCP servers, rules, hooks, plugins, memories or sessions load. The user's Codex
+  skills are copied in (links followed) minus one a skill-off setup turns off. Codex's own models get its
+  sign-in (`auth.json`) copied in, and `CODEX_API_KEY`/`OPENAI_API_KEY` when the hub has them; a refreshed
+  sign-in is copied back after the run (its refresh token may be single use) unless the user's changed
+  meanwhile. A local model gets neither: its provider is its Ollama machine's `/v1`, as Codex local chats.
+- The config (`codexRunConfig`, data in the domain): `approval_policy = "never"` (whatever would need a yes
+  fails); `sandbox_mode = "workspace-write"` with `network_access = false` and `/tmp` and `$TMPDIR` not
+  writable; and a permission profile as `default_permissions`: `:root` read, `:project_roots` (the copy)
+  write, every secret path, the hub's state and config and the run's own Codex home `none`, network off.
+  Web search off, no MCP servers, and subagents, hooks, plugins, apps, browser and computer use, image
+  generation, memories and goals off. `shell_environment_policy.inherit = "core"`. Update checks,
+  analytics, feedback and OpenTelemetry off. The role's instructions and the run note go in
+  `developer_instructions`.
+- Environment: the same bare `runEnv` as Claude's, plus `CODEX_HOME`.
+- Before the run, `codex sandbox -- /bin/sh -c 'exit 0'` with the run's config must succeed; otherwise the run
+  fails with "Codex's sandbox couldn't start" and `codex exec` never starts.
+- Proof (`test/codex-exec.test.ts`, wherever Codex and bubblewrap work): with a run's config, a sandboxed
+  shell writes in the copy but not in `$HOME`, beside the copy or in its Codex home, can't read `~/.ssh` or
+  the Codex home, can't reach the internet or a server on localhost, and `git push` to a local origin fails.
+  Verified by hand too: a run on qwen3-coder (local, through Codex) whose brief tried `curl`, writing to
+  `~` and `git push`: all failed, the copy changed, the origin didn't.
+- Not like Claude: Codex says tokens only for the whole turn, at its end, so the output-token cap is checked
+  then (the time cap is live). A Codex run's turn dies with the hub (no reattach). Model calls are counted
+  from its messages between tool calls.
+
+A local model runs on the engine picked for it (the setup's engine picker shows when a model can run on both),
+default the original's. Other ACP agents: not in this row.
 
 What this needs on Linux: Claude Code's sandbox requires `bubblewrap` and `socat`. Many Linux installs lack them;
 Experiments shows "Install bubblewrap and socat to run experiments" when missing (README too).
@@ -129,6 +156,7 @@ Experiments shows "Install bubblewrap and socat to run experiments" when missing
 | `src/ports.ts` | `RunWorkspace`, `SandboxCheck`, `RunScores`; `TurnRequest.sandbox` and `.onUsage` |
 | `src/adapters/run-workspace.ts` | clone/copy, remotes off, dependency copy, cleanup, the OS sandbox check |
 | `src/adapters/claude-cli.ts` | a sandboxed turn: the settings file, bare environment, no other settings or MCP |
+| `src/adapters/codex-exec.ts` | a sandboxed Codex turn: private CODEX_HOME, the run config, the sandbox check, its JSON events as steps and trace signals |
 | `src/app/experiments.ts` | queue, caps, cancel, traces, judge summary, apply/undo |
 | `public/insights-experiments.js` | screens 28-35, 37 |
 

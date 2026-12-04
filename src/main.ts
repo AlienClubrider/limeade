@@ -12,6 +12,7 @@ import { ClaudeCli, type LocalEndpoint } from './adapters/claude-cli.ts'
 import { ClaudeAcp, adapterEntry } from './adapters/claude-acp.ts'
 import { ChosenEngine, claudeOnAcp } from './adapters/engine-choice.ts'
 import { CodexAcp, codexAdapterEntry } from './adapters/codex-acp.ts'
+import { CodexExec } from './adapters/codex-exec.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from './adapters/agent-definitions.ts'
 import { RegistryAcp, probeAcp } from './adapters/registry-acp.ts'
 import { AgentRegistry } from './app/agent-registry.ts'
@@ -536,8 +537,9 @@ const scores = new Scorecards({
   changed: (traceId) => insights.flushed([traceId]),
 })
 scores.start()
-// Insights › Experiments: re-runs of a job in a throwaway copy inside Claude Code's OS sandbox. Only the CLI
-// engines (never the ACP route): they're the ones that take the sandbox settings.
+// Insights › Experiments: re-runs of a job in a throwaway copy inside the engine's own OS sandbox. Only the CLI
+// engines (never an ACP route): Claude Code's, and Codex's started directly, take the sandbox settings.
+const codexRun = { codexBin, codexHome: cfg.codexHome ?? join(home, '.codex'), persona: (id: string) => shared.instructions(id), keyEnv: () => codexEnv }
 const experiments = new Experiments({
   doc: new JsonDoc(join(stateDir, 'experiments.json')),
   // Outside the state folder (a run can't read that), one folder per hub so two hubs never clean up each other's.
@@ -556,7 +558,12 @@ const experiments = new Experiments({
     }
   },
   text: (ref) => insightsText.find(ref),
-  engines: { claude: claudeCli, local: localCli },
+  engines: {
+    claude: claudeCli,
+    local: localCli,
+    codex: new CodexExec(codexRun),
+    codexLocal: new CodexExec({ ...codexRun, local: (name) => localModels.ollamaModel(name) }),
+  },
   hasRole: (id) => shared.hasAgent(id, 'claude'),
   roleFile: {
     read: async (id) => (await shared.read('agent', id)).content,
