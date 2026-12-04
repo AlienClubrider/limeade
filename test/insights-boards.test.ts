@@ -144,3 +144,12 @@ test('boards: who made a board and what was asked stay until a change says other
   assert.deepEqual([asked.createdBy, asked.asked], ['assistant', 'add tool time too'])
   assert.equal(s.put('mine', { title: 'Mine', panels: [], createdBy: 'you' }).asked, undefined)
 })
+
+test('boards: the header says who made a board, but not for the user\'s own', async () => {
+  const { createRequire } = await import('node:module')
+  const bv = createRequire(import.meta.url)('../public/board-view.js')
+  assert.equal(bv.madeBy({ createdBy: 'assistant' }), 'made by the Assistant')
+  assert.equal(bv.madeBy({ createdBy: 'reviewer' }), 'made by reviewer')
+  assert.equal(bv.madeBy({ createdBy: 'you' }), '')
+  assert.equal(bv.madeBy({}), '')
+})

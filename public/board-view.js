@@ -279,8 +279,15 @@
     return failed ? `${base} · ${failed} need${failed === 1 ? 's' : ''} fixing` : `${base} · updates as traces arrive`
   }
 
+  /** Who made a board, for its header: nothing for the user's own, else "made by the Assistant" / "made by <role>". */
+  function madeBy(board) {
+    const who = String(board?.createdBy || '').trim()
+    if (!who || who.toLowerCase() === 'you') return ''
+    return who.toLowerCase() === 'assistant' ? 'made by the Assistant' : `made by ${who}`
+  }
+
   const api = {
-    duration, compact, value, phrase, groupLabel, objects, numberModel, seriesModel, stackModel, tableModel, jobCards,
+    madeBy, duration, compact, value, phrase, groupLabel, objects, numberModel, seriesModel, stackModel, tableModel, jobCards,
     describe, buildPanel, freshId, picksOf, defaultTitle, boardSub, MEASURES, GROUPS, WINDOWS, CHARTS, sinceWord,
   }
   if (typeof window !== 'undefined') window.boardView = api

@@ -161,7 +161,7 @@ function paintBoards() {
   const done = board && board.panels.every((p) => INS.results[p.id])
   INS.setSub(loading || !done ? 'Loading…' : board.id === 'overview' && !failed ? (INS.head || BV.boardSub(board, 0)) : BV.boardSub(board, failed))
   const title = board?.title || 'Overview'
-  const meta = !done ? 'loading…' : board.id === 'overview' ? (board.updated ? 'edited · live' : 'default · live') : 'live'
+  const meta = !done ? 'loading…' : board.id === 'overview' ? (board.updated ? 'edited · live' : 'default · live') : [BV.madeBy(board), 'live'].filter(Boolean).join(' · ')
   const head = h('div', { class: 'ins-head' },
     h('button', { class: 'ins-pick', 'aria-label': `Board: ${title}. Change board`, onclick: boardPicker }, h('span', {}, title), svg(ICON.chevD)),
     h('span', { class: 'ins-meta' }, meta),
@@ -172,7 +172,12 @@ function paintBoards() {
     grid.append(h('div', { class: 'ins-panel full ins-blank' }, h('p', {}, 'This board has no panels yet.'),
       h('button', { class: 'btn ghost', onclick: () => editBoard(true) }, 'Add a panel')))
   }
-  put(box, head, grid)
+  // What the user asked for when an agent made or changed the board, with a way to ask for a change.
+  const asked = board?.asked
+    ? h('div', { class: 'ins-asked' }, h('b', {}, 'You asked: '), `“${board.asked}” `,
+      h('button', { class: 'link', onclick: () => askAssistant(`Change my "${title}" Insights board: `) }, 'Change it ›'))
+    : null
+  put(box, head, asked, grid)
 }
 
 const ICON_BOARD = '<path d="M4 20h16M7 16V11M12 16V5M17 16v-7"/>'
@@ -359,7 +364,7 @@ function newBoard() {
   nameSheet('New board', '', 'Make it', async (title) => {
     const id = BV.freshId(title, (INS.boards || []).map((b) => b.id), 'board')
     try {
-      await api('PUT', `/insights/boards/${id}`, { title, panels: [] })
+      await api('PUT', `/insights/boards/${id}`, { title, panels: [], createdBy: 'you' })
       INS.board = id
       localStorage.setItem('limeade.board', id)
       await loadBoards()
