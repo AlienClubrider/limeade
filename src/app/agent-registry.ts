@@ -10,6 +10,7 @@ import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { HubError } from './conversations.ts'
 import type { AgentMcp, AgentMcpView } from './agent-mcp.ts'
 import type { AcpMcpServer } from '../domain/agent-mcp.ts'
+import { agentSandboxProblem, type AgentSandboxSpec } from '../domain/acp-sandbox.ts'
 
 export interface AgentEntry {
   id: string
@@ -91,6 +92,8 @@ export interface RegistryDeps {
   acp(o: {
     def: AgentDefinition; bin: string; env: () => Record<string, string>; fixedCwd?: string; discovered: () => Discovered | null; remember: (d: Discovered) => void
     mcp: () => Promise<{ servers: AcpMcpServer[]; env: Record<string, string> } | { error: string }>
+    /** An experiment run: started inside the OS sandbox with only this environment, no MCP servers or keys. */
+    sandboxed?: { bin: string; args: string[]; env: Record<string, string> }
   }): TurnEngine
   /** The connection test for an ACP definition. */
   probe(o: { bin: string; args: readonly string[]; env: Record<string, string>; prompt: boolean; sessionMeta?: unknown }): Promise<{ ok: boolean; steps: TestResult['steps']; discovered: Discovered | null }>
@@ -459,6 +462,41 @@ export class AgentRegistry {
   async checkMcp(id: string): Promise<AgentMcpView> {
     const def = await this.mcpDef(id)
     return this.d.mcp!.check(def, this.d.discovery.get(def.id))
+  }
+
+  // ---------- experiment runs (DESIGN-experiments.md §2.2) ----------
+
+  /** Why this added agent can't run an experiment (no "sandbox" in its definition, off, a plugin…), or null. */
+  experimentProblem(id: string): string | null {
+    const l = this.loaded().find((x) => x.stem === id)
+    const def = l?.def ?? null
+    return agentSandboxProblem(def?.name ?? id, def, !!def && def.transport === 'acp' && !!this.d.which(def.command!))
+  }
+
+  /**
+   * A fresh engine for one experiment run: the agent's process started by `open` (which wraps it in the OS
+   * sandbox), no MCP servers, no keys but its own definition's, no fixed folder. Mode: Auto when the
+   * definition maps it (everything it does is fenced in by the OS), else Accept edits.
+   */
+  async experimentEngine(
+    id: string,
+    open: (o: { bin: string; args: string[]; spec: AgentSandboxSpec; agentEnv: Record<string, string> }) => Promise<{ bin: string; args: string[]; env: Record<string, string>; close(): Promise<void> }>,
+  ): Promise<{ engine: TurnEngine; mode: 'auto' | 'acceptEdits'; close(): Promise<void> }> {
+    const why = this.experimentProblem(id)
+    if (why) throw new Error(why)
+    const def = this.usableDef(id)!.def!
+    const { env, missing } = this.agentEnv(def)
+    if (missing.length) throw new Error(`${def.name} needs ${missing.join(', ')}: save it in Limeade's keys first`)
+    const box = await open({ bin: this.d.which(def.command!)!, args: def.args ?? [], spec: def.sandbox!, agentEnv: env })
+    const engine = this.d.acp({
+      def: { ...def, mcpServers: [] }, bin: box.bin, env: () => ({}),
+      discovered: () => this.d.discovery.get(def.id),
+      // What it says about itself inside the sandbox isn't kept: it may differ from a normal session.
+      remember: () => {},
+      mcp: async () => ({ servers: [], env: {} }),
+      sandboxed: { bin: box.bin, args: box.args, env: box.env },
+    })
+    return { engine, mode: def.modes?.auto !== undefined ? 'auto' : 'acceptEdits', close: () => box.close() }
   }
 
   /** A registry agent's name, for messages. */

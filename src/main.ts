@@ -14,7 +14,7 @@ import { ChosenEngine, claudeOnAcp } from './adapters/engine-choice.ts'
 import { CodexAcp, codexAdapterEntry } from './adapters/codex-acp.ts'
 import { CodexExec } from './adapters/codex-exec.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from './adapters/agent-definitions.ts'
-import { RegistryAcp, probeAcp } from './adapters/registry-acp.ts'
+import { RegistryAcp, probeAcp, registryHandlePrefix } from './adapters/registry-acp.ts'
 import { AgentRegistry } from './app/agent-registry.ts'
 import { AgentMcp } from './app/agent-mcp.ts'
 import { checkMcpServer } from './adapters/mcp-check.ts'
@@ -66,6 +66,7 @@ import { TraceStore } from './adapters/trace-store.ts'
 import { Insights } from './app/insights.ts'
 import { Experiments } from './app/experiments.ts'
 import { GitRunWorkspace, OsSandboxCheck } from './adapters/run-workspace.ts'
+import { AcpSandbox } from './adapters/acp-sandbox.ts'
 import { InsightsText } from './app/insights-text.ts'
 import { Scorecards } from './app/insights-scores.ts'
 import { TraceCollector } from './app/trace-collector.ts'
@@ -326,7 +327,9 @@ const registry = new AgentRegistry({
   },
   acp: (o) => new RegistryAcp({
     def: o.def, bin: o.bin, agentEnv: o.env, ...(o.fixedCwd ? { fixedCwd: o.fixedCwd } : {}), discovered: o.discovered, remember: o.remember, mcp: o.mcp,
-    cwd: workDir, turnsDir, turnTimeoutMs: cfg.turnTimeoutMs, env: registryEnv, keys, addDirs: agentDirs,
+    cwd: workDir, turnsDir, turnTimeoutMs: cfg.turnTimeoutMs, env: registryEnv, addDirs: agentDirs,
+    // An experiment run gets no keys from Limeade's store: only its own definition's, inside the sandbox.
+    ...(o.sandboxed ? { sandboxed: o.sandboxed } : { keys }),
     persona: (id: string) => shared.instructions(id),
   }),
   probe: (o) => probeAcp({ ...o, env: { ...process.env, ...registryEnv, ...o.env }, dir: join(stateDir, 'agent-registry') }),
@@ -539,6 +542,8 @@ const scores = new Scorecards({
 scores.start()
 // Insights › Experiments: re-runs of a job in a throwaway copy inside the engine's own OS sandbox. Only the CLI
 // engines (never an ACP route): Claude Code's, and Codex's started directly, take the sandbox settings.
+// An added ACP agent's run has its whole process inside Limeade's own sandbox instead (bubblewrap / Seatbelt).
+const acpSandbox = new AcpSandbox({ home, env: { PATH: registryPath(), LANG: env.LANG, TERM: env.TERM, TZ: env.TZ, USER: env.USER, LOGNAME: env.LOGNAME, SHELL: env.SHELL }, log: (line) => console.error(line) })
 const codexRun = { codexBin, codexHome: cfg.codexHome ?? join(home, '.codex'), persona: (id: string) => shared.instructions(id), keyEnv: () => codexEnv }
 const experiments = new Experiments({
   doc: new JsonDoc(join(stateDir, 'experiments.json')),
@@ -563,6 +568,17 @@ const experiments = new Experiments({
     local: localCli,
     codex: new CodexExec(codexRun),
     codexLocal: new CodexExec({ ...codexRun, local: (name) => localModels.ollamaModel(name) }),
+  },
+  agents: {
+    problem: async (id) => (await acpSandbox.problem()) ?? registry.experimentProblem(id),
+    engine: (id, runDir) => registry.experimentEngine(id, (o) => acpSandbox.open({ ...o, runDir })),
+    kill: async (handle) => {
+      const id = (await registry.list()).find((a) => !a.builtIn && handle.startsWith(registryHandlePrefix(a.id)))?.id
+      const engine = id ? await registry.engine(id) : null
+      const ctl = new AbortController()
+      ctl.abort()
+      await engine?.reattach?.(handle, { prompt: '', history: [], model: '', effort: 'low', mode: 'acceptEdits', sessionId: null, signal: ctl.signal, onEvent: () => {} })
+    },
   },
   hasRole: (id) => shared.hasAgent(id, 'claude'),
   roleFile: {

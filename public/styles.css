@@ -896,6 +896,8 @@ button.ins-job:hover { background: var(--surface2) }
 .ex-adds .chip:disabled { opacity: .45 }
 .ex-opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px }
 .ex-opt .ex-select { margin-top: 0 }
+.ex-refused { color: var(--muted); font-size: 13.5px; line-height: 1.4 }
+.ex-pad.ex-refused { margin-top: 10px; margin-bottom: 0 }
 .ex-note { margin: 14px 14px 0; background: var(--accentSoft); border-radius: 14px; padding: 12px 14px; font-size: 14.5px; line-height: 1.45; color: var(--muted) }
 .ex-note b { color: var(--text) } .ex-note .small { font-size: 13px; margin-top: 6px }
 .ex-foot { color: var(--faint); font-size: 14px; margin: 12px 16px; line-height: 1.45 }

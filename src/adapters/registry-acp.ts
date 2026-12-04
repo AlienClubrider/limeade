@@ -37,6 +37,8 @@ export interface RegistryAcpOptions extends Omit<AcpTurnsOptions, 'adapter'> {
   persona?: (id: string) => Promise<string | null>
   /** The MCP servers picked for it (keys as references) and the keys they use; an error stops the turn. */
   mcp?: () => Promise<{ servers: AcpMcpServer[]; env: Record<string, string> } | { error: string }>
+  /** An experiment run: the agent started inside the OS sandbox with only this environment (acp-sandbox.ts). */
+  sandboxed?: { bin: string; args: string[]; env: Record<string, string> }
 }
 
 /** A tool call as the app's step: ACP's kind says what it is, the title says the rest. */
@@ -126,7 +128,11 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
 export class RegistryAcp extends AcpTurns {
   private r: RegistryAcpOptions
   constructor(o: RegistryAcpOptions) {
-    super({ ...o, adapter: { bin: o.bin, args: o.def.args ?? [] } }, registryAgent(o))
+    super({
+      ...o,
+      adapter: o.sandboxed ? { bin: o.sandboxed.bin, args: o.sandboxed.args } : { bin: o.bin, args: o.def.args ?? [] },
+      ...(o.sandboxed ? { bareEnv: o.sandboxed.env, keys: undefined, addDirs: [] } : {}),
+    }, registryAgent(o))
     this.r = o
   }
 

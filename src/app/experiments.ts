@@ -17,7 +17,7 @@ import {
 import { agentOfEngine, parseModelId, turnEngine, type TurnEngineKey } from '../domain/models.ts'
 import type { Span, TextRef, Trace } from '../domain/traces.ts'
 import type { Scorecard } from '../domain/insights-checks.ts'
-import type { OneShot, RunScores, RunWorkspace, SandboxCheck, TurnEngine } from '../ports.ts'
+import type { OneShot, RunScores, RunWorkspace, SandboxCheck, SandboxedAgents, TurnEngine } from '../ports.ts'
 import type { TraceCollector } from './trace-collector.ts'
 
 interface Doc<T> {
@@ -51,6 +51,8 @@ export interface ExperimentsDeps {
    * CLI started directly (on its own or local models). Never an ACP route.
    */
   engines: Partial<Record<RunEngineKey, TurnEngine>>
+  /** Added ACP agents, each run's whole agent process inside Limeade's own OS sandbox; absent: refused. */
+  agents?: SandboxedAgents | null
   hasRole: (role: string) => Promise<boolean>
   roleFile: { read(role: string): Promise<string>; write(role: string, text: string): Promise<void> }
   workspace: RunWorkspace
@@ -196,6 +198,7 @@ export class Experiments extends EventEmitter {
     for (const engine of Object.values(this.d.engines)) {
       void engine?.reattach?.(handle, { prompt: '', history: [], model: '', effort: 'low', mode: 'acceptEdits', sessionId: null, signal: ctl.signal, onEvent: () => {} }).catch(() => null)
     }
+    void this.d.agents?.kill?.(handle).catch(() => null)
   }
 
   // ---------- picking a job and setups ----------
@@ -238,16 +241,31 @@ export class Experiments extends EventEmitter {
   async options(traceId: string): Promise<unknown> {
     const o = this.original(traceId)
     const [models, roles, skills, problem, judge] = await Promise.all([this.d.models(), this.d.roles(), this.d.skills(), this.d.sandbox.problem(), this.d.judgeModel?.() ?? null])
+    // Each model with the engines that can run it sandboxed (a local model: Claude Code and Codex); an added
+    // agent's on that agent, with why not when it can't be fenced in.
+    const usable = []
+    for (const m of models) {
+      const agent = this.engineFor(m.id).agent
+      if (agent) {
+        const refused = await this.d.agents!.problem(agent)
+        usable.push({ ...m, engines: [agent], ...(refused ? { available: false, refused } : {}) })
+      } else {
+        const engines = this.enginesFor(m.id)
+        if (engines.length) usable.push({ ...m, engines })
+      }
+    }
+    const originalRefused = await this.refusal(o.model, o.engine)
     return {
       original: { traceId, title: o.title, role: o.role, model: o.model, modelLabel: models.find((m) => m.id === o.model)?.label ?? o.model, durationMs: o.durationMs, llmCalls: o.llmCalls, tokensOut: o.tokensOut, skills: o.skills },
       // Each model with the engines that can run it sandboxed (a local model: Claude Code and Codex).
-      models: models.map((m) => ({ ...m, engines: this.enginesFor(m.id) })).filter((m) => m.engines.length),
+      models: usable,
       engine: o.engine,
       roles,
       skills: [...new Set([...o.skills, ...skills])],
       caps: capsFor(o),
       sandbox: problem,
-      originalRunnable: !!this.engineFor(o.model, o.engine).engine,
+      originalRunnable: !originalRefused,
+      originalRefused,
       judgeModel: judge,
       judgeLabel: judge ? modelLabelOf(models, judge) : null,
       checks: !!this.d.scores,
@@ -270,15 +288,24 @@ export class Experiments extends EventEmitter {
    * Which engine runs a model sandboxed for an agent ("claude", "codex"): Claude Code's or Codex's CLI. A
    * local model runs on the agent asked for; Claude's and Codex's own models on their own agent.
    */
-  private engineFor(modelId: string, agent?: string): { engine?: TurnEngine; key?: RunEngineKey; name?: string; error?: string } {
+  private engineFor(modelId: string, agent?: string): { engine?: TurnEngine; key?: RunEngineKey; name?: string; agent?: string; error?: string } {
     const p = parseModelId(modelId)
     if (!p) return { error: `Unknown model ${modelId}` }
-    const who = p.engine === 'agent' ? p.agent! : p.engine === 'local' ? (agent === 'codex' ? 'codex' : 'claude') : p.engine
+    // An added ACP agent: its whole process goes into Limeade's own OS sandbox (SandboxedAgents).
+    if (p.engine === 'agent') return this.d.agents ? { agent: p.agent!, name: p.name } : { error: "Added agents can't run experiments on this hub" }
+    const who = p.engine === 'local' ? (agent === 'codex' ? 'codex' : 'claude') : p.engine
     const key = turnEngine(who, p)
-    if (!isRunEngine(key)) return { error: "Experiments only run on Claude Code and Codex: they're the engines whose OS sandbox Limeade can turn on" }
+    if (!isRunEngine(key)) return { error: "Experiments run on Claude Code, Codex and added ACP agents: the engines Limeade can fence in with an OS sandbox" }
     const engine = this.d.engines[key]
     const what = { claude: 'Claude Code', local: 'Local models on Claude Code', codex: 'Codex', codexLocal: 'Local models on Codex' }[key]
     return engine ? { engine, key, name: p.name } : { error: `${what} ${key.startsWith('local') ? "aren't" : "isn't"} set up on this hub` }
+  }
+
+  /** Why a model can't run an experiment here (on that agent), or null. */
+  private async refusal(modelId: string, agent?: string): Promise<string | null> {
+    const e = this.engineFor(modelId, agent)
+    if (e.error) return e.error
+    return e.agent ? this.d.agents!.problem(e.agent) : null
   }
 
   /** The agents that can run a model sandboxed here. */
@@ -303,8 +330,9 @@ export class Experiments extends EventEmitter {
     if (problem) throw new ExperimentError(409, problem)
     for (const s of setups) {
       if (s.kind === 'original') continue
-      const e = this.engineFor(s.model ?? o.model, this.agentOf(s, o))
-      if (e.error) throw new ExperimentError(409, `Setup ${s.id}: ${e.error}`)
+      const refused = await this.refusal(s.model ?? o.model, this.agentOf(s, o))
+      if (refused) throw new ExperimentError(409, `Setup ${s.id}: ${refused}`)
+      if (s.kind === 'skill' && !s.skill!.on && this.engineFor(o.model, o.engine).agent) throw new ExperimentError(409, `Setup ${s.id}: turning a skill off doesn't work on an added agent`)
       if (s.kind === 'role' && !(await this.d.hasRole(s.role!))) throw new ExperimentError(400, `Setup ${s.id}: there's no role ${s.role}`)
     }
     const commit = o.startCommit ?? (await this.d.workspace.startCommit(o.folder, o.start))
@@ -372,14 +400,28 @@ export class Experiments extends EventEmitter {
     const dest = join(this.d.dir, id, runId)
     const caps = capsFor(from)
     let ending: Partial<Run> = {}
+    let box: { close(): Promise<void> } | null = null
     try {
       const problem = await this.d.sandbox.problem()
       if (problem) throw Object.assign(new Error(problem), { fix: 'settings' as RunFix })
       const eng = this.engineFor(setup.model ?? from.model, this.agentOf(setup, from))
-      if (!eng.engine) throw Object.assign(new Error(eng.error), { fix: 'settings' as RunFix })
+      const refused = await this.refusal(setup.model ?? from.model, this.agentOf(setup, from))
+      if (refused) throw Object.assign(new Error(refused), { fix: 'settings' as RunFix })
       const brief = await this.d.text(from.ref ?? null)
       if (!brief) throw Object.assign(new Error("The job's brief can't be read any more"), { fix: 'retry' as RunFix })
       await this.d.workspace.prepare(from.folder, from.startCommit, dest)
+      if (live.ctl.signal.aborted) throw Object.assign(new Error('Stopped'), { stopped: true })
+      // An added agent: its whole process goes into Limeade's OS sandbox, set up in the run's folder.
+      let engine = eng.engine
+      let mode: 'auto' | 'acceptEdits' = 'acceptEdits'
+      if (eng.agent) {
+        const opened = await this.d.agents!.engine(eng.agent, dest).catch((err: Error) => {
+          throw Object.assign(new Error(`The sandbox couldn't be set up, so the run didn't start: ${err.message}`), { fix: 'settings' as RunFix })
+        })
+        box = opened
+        engine = opened.engine
+        mode = opened.mode
+      }
       if (live.ctl.signal.aborted) throw Object.assign(new Error('Stopped'), { stopped: true })
       const traceId = `exp:${id}:${runId}`
       const role = setup.kind === 'role' ? setup.role! : from.role
@@ -387,26 +429,27 @@ export class Experiments extends EventEmitter {
       this.update(id, runId, (r) => Object.assign(r, { status: 'running', traceId }))
       live.step = 'Starting'
       const tap = this.d.collector?.turn({
-        chatId: traceId, kind: 'experiment', key: runId, at, agent: agentOfEngine(eng.key!), model: eng.name!, effort: from.effort ?? 'medium', role, startedBy: 'experiment', sessionId: null,
+        chatId: traceId, kind: 'experiment', key: runId, at, agent: eng.agent ?? agentOfEngine(eng.key!), model: eng.name!, effort: from.effort ?? 'medium', role, startedBy: 'experiment', sessionId: null,
         experiment: { traceId, title: `${from.title} · ${runId}`, folder: from.folder, ref: from.ref ?? null },
       }) ?? null
-      const result = await eng.engine.run({
+      const result = await engine!.run({
         prompt: brief,
         history: [],
         model: eng.name!,
         effort: from.effort ?? 'medium',
-        mode: 'acceptEdits',
+        mode,
         sessionId: null,
         cwd: join(dest, 'work'),
         ...(role ? { agent: role } : {}),
         appendSystemPrompt: runPrompt(setup),
-        sandbox: {
+        // The engine's own sandbox; an added agent is already inside Limeade's.
+        ...(eng.agent ? {} : { sandbox: {
           settings: eng.key === 'codex' || eng.key === 'codexLocal'
             ? codexRunConfig(this.d.home, { copy: join(dest, 'work'), runHome: join(dest, CODEX_RUN_HOME) }, this.d.denyRead)
             : claudeRunSettings(this.d.home, setup, this.d.denyRead),
           env: runEnv(this.d.env),
           skillsOff: skillsOff(setup),
-        },
+        } }),
         timeoutMs: caps.timeMs,
         signal: live.ctl.signal,
         onEvent: (ev) => {
@@ -438,6 +481,7 @@ export class Experiments extends EventEmitter {
       const x = err as Error & { fix?: RunFix; stopped?: boolean }
       ending = x.stopped || live.ctl.signal.aborted ? { status: 'stopped', error: null, fix: 'retry' } : { status: 'failed', error: x.message.slice(0, 240), fix: x.fix ?? runFailure(x.message).fix }
     } finally {
+      await box?.close().catch(() => undefined)
       await this.d.workspace.remove(dest).catch((err) => this.d.log?.(`experiments: couldn't delete ${dest}: ${(err as Error).message}`))
       this.live.delete(key)
       const e = this.update(id, runId, (r) => Object.assign(r, ending, { endedAt: this.now(), step: null, calls: live.calls.size, tokensOut: live.tokensOut }))

@@ -104,7 +104,59 @@ its ACP adapter, which doesn't take a sandbox per run. Per run (`adapters/codex-
   from its messages between tool calls.
 
 A local model runs on the engine picked for it (the setup's engine picker shows when a model can run on both),
-default the original's. Other ACP agents: not in this row.
+default the original's.
+
+**Other ACP agents** (added 2026-12-04: Gemini CLI, OpenCode, any agent added by definition). They can't be
+told per turn to fence their own commands in, so Limeade wraps the **whole agent process** in its own OS
+sandbox (`domain/acp-sandbox.ts` rules, `adapters/acp-sandbox.ts` set-up), through the same keeper and ACP
+engine as their chats (`RegistryAcp` with `sandboxed`: the keeper starts the wrapper, not the agent):
+
+- **Opt-in per agent.** Its definition says what it needs inside: `"sandbox": { "hosts": [...], "home": [...] }`.
+  `hosts` are the model hosts it must reach (`"host:port"`, `"host"` for 80/443, `"*.example.com"`);
+  `home` the sign-in and config files it needs, relative to home. No `sandbox`: refused ("… its definition
+  doesn't say what it needs inside the sandbox"). Plugin (adapter) agents run inside Limeade and are
+  always refused. A `home` path under another tool's keys (`~/.ssh`, `~/.config` whole, `~/.codex/auth.json`,
+  the rest of `SECRET_PATHS`) is an error in the definition.
+- **Linux, bubblewrap**: `--unshare-all` (no network but its own loopback, its own PIDs), `--die-with-parent`,
+  `--new-session`; `/usr`, `/etc` and the merged-usr links read-only; empty `/home`, `/tmp`, `/run`, `/var`,
+  then remounted read-only; the agent's install folders (its command's folder and, for an npm package, the
+  prefix it runs from) and PATH folders outside any home/temp/mount read-only; the run folder
+  (`<runDir>`: the copy, a temporary HOME and TMPDIR) the only writable place. So `~/.ssh`, the real home,
+  other repos and the hub's state aren't there at all.
+- **macOS, sandbox-exec** with a generated Seatbelt profile (`seatbeltProfile`): `(deny network*)` but the
+  proxy's port (and allowed loopback ports) on localhost; `(deny file-write*)` but the run folder and the
+  terminal devices; `(deny file-read*)` of the real home but the agent's install folder; no keychain
+  (`com.apple.SecurityServer`) and no mDNSResponder lookups. Not testable on this box: unit-tested only.
+- **The only way out: a proxy in the hub** that connects only to `hosts` and answers 403 to everything else
+  (HTTP CONNECT for HTTPS, absolute URLs for plain HTTP, one request per connection). Linux: socat inside
+  the sandbox listens on `127.0.0.1:3128` and forwards to the proxy's Unix socket in the run folder; macOS:
+  the proxy on a loopback port the profile lets out. The agent gets `HTTP(S)_PROXY`, `NODE_USE_ENV_PROXY=1`;
+  loopback isn't proxied (an agent's own local server, like OpenCode's, works). An allowed loopback host
+  (`127.0.0.1:4000`, a local model server) is forwarded inside as the same port.
+- **Temporary HOME**: only the `home` files are copied in (links followed only when they point at an allowed
+  path inside home); every JSON file loses `mcp`, `mcpServers`, `mcp_servers`, `context_servers`, `hooks`
+  and `allowedMcpServerNames` at any depth; a non-JSON file that mentions MCP is refused (its servers can't
+  be taken out). XDG folders point into it.
+- **No MCP servers, no keys**: the session gets `mcpServers: []` (the agent's Limeade MCP picks are ignored),
+  none of Limeade's key store; the environment is replaced whole (`AcpTurnsOptions.bareEnv`): a few plain
+  variables, the definition's own `env` (its model key, if it uses one), the temp HOME, the proxy,
+  telemetry and update checks off. No `FLEET_*`, `LIMEADE_*`, tokens or sockets.
+- **Mode**: Auto when the definition maps it (everything it does is fenced in by the OS, as Claude's
+  `autoAllowBashIfSandboxed`), else Accept edits. Every permission prompt is still answered no. A
+  skill-off setup is refused for an added agent's job (only Claude Code and Codex can turn a skill off).
+- **Checked every time**: before an experiment and each run, Linux needs bubblewrap and socat on PATH and
+  `bwrap --unshare-all … true` to work; macOS `/usr/bin/sandbox-exec` and a test profile to run. Otherwise
+  refused (409 / the run fails with "The sandbox couldn't be set up…"); never run unwrapped. What the agent
+  says about itself inside the sandbox isn't kept as its discovery.
+- **Caps**: the time cap is live; ACP agents report tokens only at the turn's end (if at all), so the
+  output-token cap isn't enforced live for them, and their runs show tokens from the trace afterwards.
+- **Proof** (`test/acp-sandbox.test.ts`, a tiny probing ACP agent through the real keeper and bubblewrap):
+  the model host reachable only through the proxy (or its forwarded loopback port), the internet and other
+  local ports not, CONNECT to another host 403, writes outside the run folder `EROFS`, the real home and
+  `~/.ssh` absent, MCP keys gone from the seeded config, no hub variables. Verified by hand too: OpenCode on
+  qwen3-coder (the Mac's Ollama) in a copy of a sample repo with a local origin: `curl -X POST` and `git push`
+  got 403 from the proxy, writes to `~` and `/tmp` failed, the hub's port was unreachable, `hello.txt` was
+  made in the copy, the origin didn't change.
 
 What this needs on Linux: Claude Code's sandbox requires `bubblewrap` and `socat`. Many Linux installs lack them;
 Experiments shows "Install bubblewrap and socat to run experiments" when missing (README too).
@@ -156,6 +208,8 @@ Experiments shows "Install bubblewrap and socat to run experiments" when missing
 | `src/ports.ts` | `RunWorkspace`, `SandboxCheck`, `RunScores`; `TurnRequest.sandbox` and `.onUsage` |
 | `src/adapters/run-workspace.ts` | clone/copy, remotes off, dependency copy, cleanup, the OS sandbox check |
 | `src/adapters/claude-cli.ts` | a sandboxed turn: the settings file, bare environment, no other settings or MCP |
+| `src/domain/acp-sandbox.ts` | added agents' sandbox: the definition's `sandbox`, the proxy's host rule, seeded-config stripping, bubblewrap args, the Seatbelt profile, the environment — pure |
+| `src/adapters/acp-sandbox.ts` | the check, the temp HOME, the egress proxy and loopback forwards, the wrapped command |
 | `src/adapters/codex-exec.ts` | a sandboxed Codex turn: private CODEX_HOME, the run config, the sandbox check, its JSON events as steps and trace signals |
 | `src/app/experiments.ts` | queue, caps, cancel, traces, judge summary, apply/undo |
 | `public/insights-experiments.js` | screens 28-35, 37 |

@@ -15,7 +15,7 @@ import { claudeArgs, turnSettings, usageOf } from '../src/adapters/claude-cli.ts
 import { Experiments, runFailure } from '../src/app/experiments.ts'
 import { GitRunWorkspace } from '../src/adapters/run-workspace.ts'
 import type { Span, Trace } from '../src/domain/traces.ts'
-import type { TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
+import type { SandboxedAgents, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
 
 const run = promisify(execFile)
 const ORIG = { model: 'claude:opus', role: 'developer' }
@@ -216,7 +216,7 @@ const JOB: Trace = {
   modelMs: 0, toolMs: 0, waitMs: 0, waitYouMs: 0, spawnMs: null, skills: [],
 }
 
-function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox?: string | null; role?: string; agent?: string; model?: string; codex?: boolean }) {
+function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox?: string | null; role?: string; agent?: string; model?: string; codex?: boolean; agents?: SandboxedAgents }) {
   const root = mkdtempSync(join(tmpdir(), 'exp-app-'))
   const seen: TurnRequest[] = []
   const prepared: string[] = []
@@ -238,6 +238,7 @@ function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox
     chat: (id) => (id === 'c1' ? { folder: '/live', agent: o.agent ?? 'claude', model: o.model ?? 'claude:opus', effort: 'medium' } : null),
     text: async () => 'Fix the thing in a.txt',
     engines: o.codex ? { claude: engine, local: tagged('local'), codex: tagged('codex'), codexLocal: tagged('codexLocal') } : { claude: engine },
+    ...(o.agents ? { agents: o.agents } : {}),
     hasRole: async (r) => r === 'developer' || r === 'writer',
     roleFile: { read: async () => roleText, write: async (_r, t) => void (roleText = t) },
     workspace: {
@@ -247,7 +248,7 @@ function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox
       remove: async (dest) => void removed.push(dest),
     },
     sandbox: { problem: async () => o.sandbox ?? null },
-    models: async () => [{ id: 'claude:opus', label: 'Opus', available: true }, { id: 'claude:sonnet', label: 'Sonnet', available: true }, { id: 'codex:gpt-6.1-sol', label: 'GPT', available: true }, { id: 'local:qwen3-coder', label: 'Qwen 3 Coder', available: true }, { id: 'agent:gemini:pro', label: 'Gemini', available: true }],
+    models: async () => [{ id: 'claude:opus', label: 'Opus', available: true }, { id: 'claude:sonnet', label: 'Sonnet', available: true }, { id: 'codex:gpt-6.1-sol', label: 'GPT', available: true }, { id: 'local:qwen3-coder', label: 'Qwen 3 Coder', available: true }, { id: 'agent:gemini:pro', label: 'Gemini', available: true }, { id: 'agent:opencode:qwen', label: 'Qwen · OpenCode', available: true }, { id: 'agent:gemini:default', label: 'Gemini', available: true }],
     roles: async () => [{ id: 'developer', name: 'Developer' }],
     skills: async () => [],
     notify: (t, b) => void notes.push(`${t}: ${b}`),
@@ -367,10 +368,80 @@ test('no OS sandbox: an experiment is refused, never run unsandboxed', async () 
 test('engines without a sandbox the hub can turn on are refused; so are a running job and a re-run', async () => {
   const h = harness({ engine: ok })
   try {
-    await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'agent:gemini:pro' }] }), /only run on Claude Code and Codex/)
+    await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'agent:gemini:pro' }] }), /Added agents can't run experiments on this hub/)
     await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'codex:gpt-6.1-sol' }] }), /Codex isn't set up on this hub/)
     await assert.rejects(h.x.create({ traceId: 'exp:x:B1', setups: [{ kind: 'model', model: 'claude:sonnet' }] }), /Pick a worker job/)
     await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'role', role: 'nobody' }] }), /no role nobody/)
+    assert.equal(h.seen.length, 0)
+  } finally {
+    h.done()
+  }
+})
+
+test("an added ACP agent: refused unless it can be fenced in, else run inside Limeade's own sandbox, its prompts denied, the sandbox closed", async () => {
+  const answers: string[] = []
+  const opened: string[] = []
+  const closed: string[] = []
+  const agentRuns: TurnRequest[] = []
+  const agents: SandboxedAgents = {
+    problem: async (id) => (id === 'gemini' ? "Gemini can't run experiments yet: its definition doesn't say what it needs inside the sandbox" : null),
+    engine: async (id, runDir) => {
+      opened.push(`${id} ${runDir}`)
+      return {
+        engine: { run: async (req) => {
+          agentRuns.push(req)
+          req.onEvent({ type: 'approval', request: { id: 'a', tool: 'Bash', text: 'curl -X POST' } as any, answer: (d) => void answers.push(d) })
+          return ok()
+        } },
+        mode: 'auto',
+        close: async () => void closed.push(runDir),
+      }
+    },
+  }
+  // Without the sandboxed agents (a hub that can't), refused; so is an agent whose definition can't be fenced in.
+  const none = harness({ engine: ok })
+  try {
+    await assert.rejects(none.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'agent:opencode:qwen' }] }), (err: any) => err.status === 409 && /Added agents can't run experiments/.test(err.message))
+  } finally {
+    none.done()
+  }
+  const h = harness({ engine: ok, agents })
+  try {
+    await assert.rejects(h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'agent:gemini:default' }] }), /Gemini can't run experiments yet/)
+    const opt = await h.x.options(JOB.traceId) as any
+    assert.equal(opt.models.find((m: any) => m.id === 'agent:gemini:default').refused.startsWith("Gemini can't"), true)
+    assert.equal(opt.models.find((m: any) => m.id === 'agent:gemini:default').available, false)
+    assert.equal(opt.models.find((m: any) => m.id === 'agent:opencode:qwen').refused, undefined)
+    assert.equal(opt.originalRunnable, true)
+    const e = await h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'agent:opencode:qwen' }] })
+    await h.settle(e.id)
+    assert.deepEqual(h.x.get(e.id).runs.map((r) => r.status), ['done'])
+    assert.equal(h.seen.length, 0, 'Claude Code never ran it')
+    assert.equal(agentRuns.length, 1)
+    const req = agentRuns[0]!
+    assert.equal(req.sandbox, undefined, "Claude Code's settings aren't for it: it is inside Limeade's sandbox")
+    assert.equal(req.model, 'qwen')
+    assert.equal(req.mode, 'auto')
+    assert.match(req.cwd!, /experiments\/[^/]+\/B1\/work$/)
+    assert.equal(opened.length, 1)
+    assert.match(opened[0]!, /^opencode .*experiments\/[^/]+\/B1$/)
+    assert.deepEqual(closed, [opened[0]!.split(' ')[1]])
+    assert.deepEqual(answers, ['no'])
+    assert.equal(h.removed.length, 1)
+  } finally {
+    h.done()
+  }
+})
+
+test("an added agent's sandbox that can't be set up fails the run, never runs it", async () => {
+  const h = harness({ engine: ok, agents: { problem: async () => null, engine: async () => { throw new Error('bubblewrap failed') } } })
+  try {
+    const e = await h.x.create({ traceId: JOB.traceId, setups: [{ kind: 'model', model: 'agent:opencode:qwen' }] })
+    await h.settle(e.id)
+    const r = h.x.get(e.id).runs[0]!
+    assert.equal(r.status, 'failed')
+    assert.match(r.error!, /sandbox couldn't be set up/)
+    assert.equal(r.fix, 'settings')
     assert.equal(h.seen.length, 0)
   } finally {
     h.done()

@@ -48,7 +48,7 @@ If it says Limeade isn't answering, Limeade isn't running: tell the user.
    - `id`: lowercase letters, digits and dashes. Not `claude`, `codex`, `local`, `assistant` or `agent`.
    - `name`: what the picker shows.
    - `command`: the program (on the PATH, or a full path); `args`: its ACP flags.
-   - Optional: `cwd` (`"chat"`, the default, works in the chat's folder), `env`, `models`, `modes`, `instructions`, `sessionMeta`, `config`, `effortConfig`, `capabilities`. Leave them out until the test shows they're needed.
+   - Optional: `cwd` (`"chat"`, the default, works in the chat's folder), `env`, `models`, `modes`, `instructions`, `sessionMeta`, `config`, `effortConfig`, `capabilities`, `sandbox` (for Experiments, below). Leave them out until the test shows they're needed.
 4. **Keys and other secrets never go in the definition, and never in the chat.** If the agent needs a key, the definition only names it: `"env": { "GEMINI_API_KEY": "${GEMINI_API_KEY}" }`. Ask the user to save the key themselves: a `GEMINI_API_KEY=…` line in Limeade's `limeade.env` (then `{{limeade}} restart`), or Limeade's key store where Settings offers it. A variable already set in the environment Limeade started with works too. Don't ask them to paste it to you; if they do anyway, don't repeat it or write it anywhere. An agent that keeps its own sign-in (its own login command) needs no `env` at all.
 5. **Check, then add with the test**: `agents check --file def.json`, then `agents add --file def.json --test`. The test starts the agent, asks it what it supports (ACP `initialize` and a new session in a scratch folder) and stops it. It spends nothing.
 6. **Modes.** If the test lists the agent's own modes (`Its modes: …`), map Limeade's modes to them in `modes`. Limeade's modes are `ask` (asks before changes), `acceptEdits` (edits files without asking, asks for the rest), `auto` (doesn't ask) and `plan`. Map each to the agent mode that allows **no more** than it. If nothing fits a mode, leave it out: a chat in that mode then fails with a clear message rather than running with more access.
@@ -75,6 +75,18 @@ An added ACP agent can use the MCP servers on Limeade's MCP page (the ones Claud
 3. A server that isn't on the MCP page yet is added there first (by the user, or by you only if they asked).
 4. These servers are added to the agent's own MCP setup (its own config file still counts). If both have a server with the same name, the agent decides which wins, so tell the user to keep only one. Tool approvals don't change: the agent's MCP tools ask through the same approval cards, by the chat's mode.
 5. Built-in Claude Code and Codex get their MCP servers from the MCP page directly; plugin agents don't take them.
+
+## Experiments ("re-run this job on Gemini")
+
+Insights › Experiments can re-run a finished worker job on an added ACP agent, but only inside Limeade's own OS sandbox (bubblewrap on Linux, Seatbelt on macOS): no network except the model hosts named, writes only in a throwaway copy, a temporary home, no MCP servers, no keys but its own. Until the definition says what the agent needs in there, Experiments lists it as "no sandbox" and won't run it. Add a `sandbox`:
+
+```json
+"sandbox": { "hosts": ["<model API host>", "<sign-in host>"], "home": [".gemini/settings.json", ".gemini/oauth_creds.json"] }
+```
+
+- `hosts`: the hosts its **model** is reached on, as `host`, `host:port` or `*.example.org`. Find them in the agent's own config (a provider's base URL, such as an Ollama `http://<machine>:11434/v1` → `"<machine>:11434"`) or docs. Nothing else: not GitHub, not package registries.
+- `home`: only the sign-in and model-config files it needs, relative to the home folder. MCP servers and hooks in JSON files are taken out on the way in; other tools' keys (`.ssh`, all of `.config`, `.codex/auth.json`…) are refused by the check.
+- Then `agents add --file … --replace --test`. Tell the user the agent can now be picked in Experiments, and which hosts it may reach. Adapter (plugin) agents can't be sandboxed.
 
 ## Changing, turning off, removing
 

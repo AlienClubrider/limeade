@@ -515,6 +515,19 @@ export interface SandboxCheck {
   problem(): Promise<string | null>
 }
 
+/**
+ * Added ACP agents for experiment runs, each run's agent process wrapped whole in Limeade's own OS sandbox
+ * (adapters/acp-sandbox.ts). DESIGN-experiments.md §2.2.
+ */
+export interface SandboxedAgents {
+  /** Null when this agent's runs can be fenced in here; else why not, in words for the screen. */
+  problem(agent: string): Promise<string | null>
+  /** An engine for one run, its agent inside the sandbox set up in runDir (the copy is runDir/work); close() after. */
+  engine(agent: string, runDir: string): Promise<{ engine: TurnEngine; mode: 'auto' | 'acceptEdits'; close(): Promise<void> }>
+  /** Ends a run's turn an earlier hub started. */
+  kill?(handle: string): Promise<void>
+}
+
 /** The checks worker's Scorecards (DESIGN-insights.md §12.5), as experiments use it. */
 export interface RunScores {
   runChecks(traceId: string): Promise<unknown>

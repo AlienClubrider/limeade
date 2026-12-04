@@ -171,7 +171,9 @@
         const enginesOf = (id) => opt.models.find((m) => m.id === id)?.engines || []
         const otherEngines = (id) => enginesOf(id).filter((e) => id !== o.model || e !== opt.engine)
         const pickable = opt.models.filter((m) => otherEngines(m.id).length)
-        const firstModel = () => pickable.find((m) => m.id !== o.model && m.available)?.id || pickable.find((m) => m.id !== o.model)?.id || pickable[0]?.id || ''
+        const firstModel = () => pickable.find((m) => m.id !== o.model && m.available)?.id || pickable.find((m) => m.id !== o.model && !m.refused)?.id || pickable[0]?.id || ''
+        // An added agent that can't be fenced in: listed, not pickable (why: under the setups).
+        const refusedWhy = (id) => opt.models.find((m) => m.id === id)?.refused || null
         const engineFor = (id, was) => { const es = otherEngines(id); return es.includes(was) ? was : es.includes(opt.engine) ? opt.engine : es[0] }
         const engineSeg = (r) => enginesOf(r.model).length < 2 ? null : h('div', { class: 'ex-row' }, h('span', { class: 'hint2' }, 'Engine'),
           h('div', { class: 'seg2 ex-seg' }, enginesOf(r.model).map((e) => h('button', { class: r.engine === e ? 'on' : '', disabled: !otherEngines(r.model).includes(e), onclick: () => { r.engine = e; paint2() } }, ENGINE[e] || e))))
@@ -182,7 +184,7 @@
           paint2()
         }
         const select = (value, options, onChange, label) => h('label', { class: 'ex-select' },
-          h('select', { 'aria-label': label, onchange: (ev) => onChange(ev.target.value) }, options.map(([v, t]) => h('option', { value: v, ...(v === value ? { selected: '' } : {}) }, t))),
+          h('select', { 'aria-label': label, onchange: (ev) => onChange(ev.target.value) }, options.map(([v, t, off]) => h('option', { value: v, ...(v === value ? { selected: '' } : {}), ...(off ? { disabled: '' } : {}) }, t))),
           svg('<path d="m6 9 6 6 6-6"/>'))
         function paint2() {
           const letters = ['B', 'C', 'D']
@@ -191,7 +193,7 @@
             rows.map((r, i) => h('div', { class: 'ex-setup' }, h('span', { class: 'ex-letter' }, letters[i]),
               h('div', { class: 'grow' },
                 h('div', { class: 'ex-head' }, h('span', { class: 'n' }, KIND_WORD[r.kind]), h('button', { class: 'ex-x', 'aria-label': `Remove setup ${letters[i]}`, onclick: () => { rows.splice(i, 1); paint2() } }, '×')),
-                r.kind === 'model' ? h('div', {}, select(r.model, pickable.map((m) => [m.id, m.label + (m.available ? '' : ' (offline)')]), (v) => { r.model = v; r.engine = engineFor(v, r.engine); paint2() }, 'Model'), engineSeg(r))
+                r.kind === 'model' ? h('div', {}, select(r.model, pickable.map((m) => [m.id, m.label + (m.refused ? ' (no sandbox)' : m.available ? '' : ' (offline)'), !!m.refused]), (v) => { r.model = v; r.engine = engineFor(v, r.engine); paint2() }, 'Model'), engineSeg(r))
                 : r.kind === 'instruction' ? h('input', { class: 'ex-input', maxlength: 300, placeholder: 'Batch independent commands in one call.', value: r.line, oninput: (ev) => { r.line = ev.target.value; paint3() } })
                 : r.kind === 'skill' ? h('div', { class: 'ex-row' }, select(r.skill.name, opt.skills.map((s) => [s, s]), (v) => { r.skill.name = v; paint3() }, 'Skill'),
                   h('div', { class: 'seg2 ex-seg' }, [['on', true], ['off', false]].map(([t, v]) => h('button', { class: r.skill.on === v ? 'on' : '', onclick: () => { r.skill.on = v; paint2() } }, t))))
@@ -202,7 +204,8 @@
         let estSeq = 0
         async function paint3() {
           const n = rows.length * runsPer
-          const ready = rows.length && rows.every((r) => (r.kind === 'model' ? r.model : r.kind === 'instruction' ? r.line.trim() : r.kind === 'skill' ? r.skill.name : r.role))
+          // Only a model setup runs on another engine; the rest run on the original's, which must be able to.
+          const ready = rows.length && rows.every((r) => (r.kind === 'model' ? r.model && !refusedWhy(r.model) : opt.originalRunnable !== false && (r.kind === 'instruction' ? r.line.trim() : r.kind === 'skill' ? r.skill.name : r.role)))
           start.textContent = `Start ${n || ''} run${n === 1 ? '' : 's'}`.replace('  ', ' ')
           start.disabled = !ready || !!opt.sandbox
           const seq = ++estSeq
@@ -231,7 +234,11 @@
         put(body,
           h('div', { class: 'section' }, 'Step 2 of 2 · Setups'),
           opt.sandbox ? sandboxCard(opt.sandbox) : null,
+          !opt.sandbox && opt.originalRefused ? h('div', { class: 'tr-error ex-gap' }, h('div', { class: 'head' }, "This job's engine can't be re-run here"), h('div', {}, opt.originalRefused),
+            h('div', { class: 'small' }, 'You can still compare it with another model that can.')) : null,
           setupBox, addBox,
+          // Added agents that can't be fenced in: why, once (they're greyed out in the model list).
+          opt.models.filter((m) => m.refused && m.id !== o.model).map((m) => h('div', { class: 'hint2 ex-refused ex-pad' }, m.refused)),
           h('div', { class: 'card ex-gap' },
             h('div', { class: 'ex-opt' }, h('div', {}, h('div', { class: 'n' }, 'Runs per setup'), h('div', { class: 'hint2' }, 'More runs, steadier result')),
               select(String(runsPer), [['1', '1'], ['2', '2'], ['3', '3']], (v) => { runsPer = Number(v); paint3() }, 'Runs per setup')),

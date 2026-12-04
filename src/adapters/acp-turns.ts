@@ -66,6 +66,8 @@ export interface AcpTurnsOptions {
   keys?: () => Record<string, string>
   /** Folders outside cwd the agent may read without asking (the uploads folder). */
   addDirs?: readonly string[]
+  /** The keeper's (and agent's) whole environment, nothing of the hub's added: an experiment run's sandbox. */
+  bareEnv?: Record<string, string>
 }
 
 /** An installed package's entry point (dist/index.js). */
@@ -318,7 +320,7 @@ export class AcpTurns implements TurnEngine {
     }
     const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.adapter.bin, ...this.o.adapter.args], {
       cwd: req.cwd ?? this.o.cwd,
-      env: { ...process.env, ...this.o.keys?.(), ...this.o.env, ...turn.env, ...req.env },
+      env: this.o.bareEnv ?? { ...process.env, ...this.o.keys?.(), ...this.o.env, ...turn.env, ...req.env },
       stdio: 'ignore',
       // Its own process, not tied to the hub: a hub restart leaves it (and the adapter) running.
       detached: true,
