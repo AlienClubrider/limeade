@@ -351,3 +351,82 @@ test('a field given as null is cleared, so a reopened job that finishes again ge
     done()
   }
 })
+
+test('the scores API: checks, a job scorecard with the trace, thumbs, the judge and its estimate (§12)', async () => {
+  const KEY = 'k'.repeat(40)
+  const { store, done } = tempStore()
+  loadInsightsFixture(store, Date.now())
+  const settings = memSettings()
+  const insights = new Insights({ store, settings, log: () => {} })
+  const { Scorecards } = await import('../src/app/insights-scores.ts')
+  let doc: any = null
+  const scores = new Scorecards({
+    store: () => insights.store(), doc: { read: () => doc, write: (v) => { doc = v } }, text: { find: async () => 'Done. Left open: none' },
+    oneShot: { claude: { complete: async () => '{"scores":{"did-what-was-asked":5,"right-tools":5,"no-waste":5,"checked-claims":5}}' }, local: { complete: async () => '' } },
+    judgeModels: async () => [{ id: 'claude:haiku', label: 'Haiku', local: false }], bell: async () => {}, changed: () => {}, log: () => {},
+  })
+  const conversations = new Conversations({
+    store: { list: () => [], get: () => null, save: async () => {}, remove: async () => {} },
+    notices: { since: () => [], append: async (n: any) => ({ ...n, seq: 1, at: 'now' }) },
+    engines: { claude: { run: async () => ({ text: '', sessionId: null }) }, local: { run: async () => ({ text: '', sessionId: null }) } },
+    fleet: { lines: async () => [], cursor: async () => 0, lastWake: async () => 0, setLastWake: async () => {} },
+    fleetMode: { get: async () => 'app' as const, set: async () => {} },
+    claudeVersions: { get: () => ({}), set: async () => {} },
+    defaultChatModel: 'local:m',
+  })
+  const hub = createHub({
+    key: KEY, conversations, notices: { since: () => [], append: async (n: any) => ({ ...n, seq: 1, at: 'now' }) },
+    fleetMode: { get: async () => 'app' as const, set: async () => {} }, localModels: { groups: async () => [] },
+    claudeVersions: { get: () => ({}), set: async () => {} }, toolbox: null,
+    oneShot: { claude: { complete: async () => '' }, local: { complete: async () => '' } },
+    workers: { list: async () => [], get: async () => null, stop: async () => {} },
+    settings, insights, scores, version: 'test', log: () => {},
+  })
+  await new Promise<void>((r) => hub.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`
+  const call = (path: string, init: RequestInit = {}) => fetch(base + path, { ...init, headers: { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' } })
+  const body = (b: unknown) => JSON.stringify(b)
+  try {
+    const checks = (await (await call('/insights/checks')).json()).checks
+    assert.equal(checks[0].id, 'left-open')
+    assert.ok(checks.every((c: any) => c.builtIn))
+    const one = await (await call('/insights/traces/job%3Aw1')).json()
+    assert.equal(one.scorecard.summary.total, 6)
+    assert.equal(one.scorecard.thumbs.value, 'up')
+    assert.equal(one.scorecard.judge.score, 4.6)
+    assert.ok(one.scorecard.checks.every((c: any) => c.detail === null))
+    assert.ok((await (await call('/insights/traces/job%3Aw1?text=1')).json()).scorecard.checks.some((c: any) => c.detail))
+    assert.equal((await (await call('/insights/traces/turn%3Aassistant%3Am1')).json()).scorecard, null)
+    const put = await call('/insights/checks/no-push', { method: 'PUT', body: body({ name: 'Never pushes', rule: { type: 'count', match: { category: 'publish' }, max: 0 }, createdBy: 'assistant', asked: 'make sure writers never push' }) })
+    assert.equal(put.status, 200)
+    assert.equal((await put.json()).createdBy, 'assistant')
+    const bad = await call('/insights/checks/no-push', { method: 'PUT', body: body({ name: 'x', rule: { type: 'count', match: {}, max: 0 } }) })
+    assert.equal(bad.status, 400)
+    assert.match((await bad.json()).error, /rule.match/)
+    const ran = await (await call('/insights/checks/run', { method: 'POST', body: body({ traceId: 'job:w1' }) })).json()
+    assert.equal(ran.jobs, 1)
+    assert.ok(ran.results.some((r: any) => r.check === 'no-push'))
+    const week = await (await call('/insights/checks/run', { method: 'POST', body: body({ since: '7d', check: { id: 'any', name: 'Any', rule: { type: 'parallel', minPct: 1 } } }) })).json()
+    assert.ok(week.jobs >= 10)
+    assert.equal((await call('/insights/checks/run', { method: 'POST', body: body({ since: '90d' }) })).status, 400)
+    assert.equal((await call('/insights/checks/run', { method: 'POST', body: body({ traceId: 'job:w12' }) })).status, 400, 'still running')
+    const failing = await (await call('/insights/query', { method: 'POST', body: body({ from: 'checks', measures: ['count'], by: 'check', where: { result: 'fail' } }) })).json()
+    assert.ok(failing.rows.length)
+    assert.equal((await call('/insights/checks/no-push', { method: 'DELETE' })).status, 200)
+    assert.equal((await call('/insights/checks/no-push')).status, 404)
+    const thumbs = await (await call('/insights/traces/job%3Aw2/thumbs', { method: 'PUT', body: body({ value: 'down', note: 'Missed the phone width' }) })).json()
+    assert.equal(thumbs.thumbs.note, 'Missed the phone width')
+    const info = await (await call('/insights/judge')).json()
+    assert.equal(info.default, 'claude:haiku')
+    assert.equal((await call('/insights/judge', { method: 'PUT', body: body({ roles: 'all' }) })).status, 400)
+    const est = await (await call('/insights/judge/estimate', { method: 'POST', body: body({ traceIds: ['job:w1', 'job:w2'] }) })).json()
+    assert.equal(est.jobs, 2)
+    const q = await call('/insights/traces/job%3Aw5/judge', { method: 'POST', body: body({}) })
+    assert.equal(q.status, 202)
+    assert.equal((await q.json()).judge.state, 'queued')
+  } finally {
+    hub.close()
+    hub.closeAllConnections()
+    done()
+  }
+})

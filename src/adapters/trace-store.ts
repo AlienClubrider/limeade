@@ -11,8 +11,9 @@ import {
   storedAttrs, traceTotals, type PlannedQuery, type QueryResult, type Span, type SpanInput, type TextRef, type TotalsSpan, type Trace,
   type TraceInput, type TraceLink, type TraceSettings,
 } from '../domain/traces.ts'
+import type { CheckResult, JudgeScore, Thumbs } from '../domain/insights-checks.ts'
 
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS traces (
@@ -54,6 +55,12 @@ CREATE TABLE IF NOT EXISTS daily (
   PRIMARY KEY (day, kind, role, engine, model)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS annotations (
+  trace_id TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL, span_id TEXT, value REAL, label TEXT, reason TEXT,
+  detail TEXT, version TEXT, data TEXT, at_ms INTEGER NOT NULL,
+  PRIMARY KEY (trace_id, source, name)
+);
+CREATE INDEX IF NOT EXISTS annotations_label ON annotations(source, label);
 `
 
 type Row = Record<string, SQLInputValue>
@@ -79,7 +86,7 @@ const SPAN_COLS: [keyof Span, string, Conv][] = [
 const TRACE_COLS: [keyof TraceInput, string, Conv][] = [
   ['kind', 'kind', oneOf(['job', 'turn'])], ['title', 'title', (v) => clip(str(v) as string, TITLE_MAX)], ['role', 'role', str], ['engine', 'engine', str],
   ['model', 'model', str], ['project', 'project', str], ['chat', 'chat', str], ['worker', 'worker', str],
-  ['startedBy', 'started_by', oneOf(['user', 'worker', 'monitor', 'assistant'])], ['start', 'start_ms', int], ['end', 'end_ms', int],
+  ['startedBy', 'started_by', oneOf(['user', 'worker', 'monitor', 'assistant', 'experiment'])], ['start', 'start_ms', int], ['end', 'end_ms', int],
   ['status', 'status', oneOf(['ok', 'error', 'unset'])], ['outcome', 'outcome', str], ['ref', 'ref', json],
 ]
 
@@ -90,8 +97,13 @@ const VIEW_SQL = {
   jobs: `SELECT trace_id AS traceId, title, role, engine, model, project, started_by AS startedBy, start_ms AS start, end_ms AS "end",
     status, outcome, end_ms - start_ms AS durationMs, end_ms - start_ms - wait_ms AS activeMs, model_ms AS modelMs, tool_ms AS toolMs,
     wait_ms AS waitMs, wait_you_ms AS waitYouMs, spawn_ms AS spawnMs, llm_calls AS llmCalls, tool_calls AS toolCalls, tokens_in AS tokensIn,
-    tokens_out AS tokensOut, tokens_cached AS tokensCached, context_peak AS contextPeak, context_window AS contextWindow, skills
-    FROM traces WHERE kind = 'job'`,
+    tokens_out AS tokensOut, tokens_cached AS tokensCached, context_peak AS contextPeak, context_window AS contextWindow, skills,
+    (SELECT CASE WHEN count(*) = 0 THEN NULL WHEN total(a.label = 'fail') > 0 THEN 'fail' ELSE 'pass' END FROM annotations a
+      WHERE a.trace_id = traces.trace_id AND a.source = 'check') AS checks,
+    (SELECT count(*) FROM annotations a WHERE a.trace_id = traces.trace_id AND a.source = 'check' AND a.label = 'fail') AS checksFailed,
+    (SELECT a.value FROM annotations a WHERE a.trace_id = traces.trace_id AND a.source = 'judge' AND a.label = 'done') AS score,
+    (SELECT a.value FROM annotations a WHERE a.trace_id = traces.trace_id AND a.source = 'you' AND a.name = 'thumbs') AS thumbs
+    FROM traces WHERE kind = 'job' AND trace_id NOT LIKE 'exp:%'`,
   turns: `SELECT s.trace_id AS traceId, s.span_id AS spanId, CASE t.kind WHEN 'turn' THEN 'assistant' ELSE 'worker' END AS chat,
     s.role AS role, s.engine AS engine, s.model AS model, s.effort AS effort,
     COALESCE(json_extract(s.attrs, '$.startedBy'), t.started_by) AS startedBy, s.start_ms AS start, s.end_ms - s.start_ms AS durationMs,
@@ -102,15 +114,23 @@ const VIEW_SQL = {
     (SELECT total(c.tokens_out) FROM spans c WHERE c.trace_id = s.trace_id AND c.parent_id = s.span_id AND c.op = 'llm') AS tokensOut,
     (SELECT c.context_used FROM spans c WHERE c.trace_id = s.trace_id AND c.parent_id = s.span_id AND c.context_used IS NOT NULL ORDER BY c.start_ms DESC LIMIT 1) AS contextUsed,
     (SELECT c.context_window FROM spans c WHERE c.trace_id = s.trace_id AND c.parent_id = s.span_id AND c.context_window IS NOT NULL ORDER BY c.start_ms DESC LIMIT 1) AS contextWindow
-    FROM spans s JOIN traces t ON t.trace_id = s.trace_id WHERE s.op = 'turn'`,
+    FROM spans s JOIN traces t ON t.trace_id = s.trace_id WHERE s.op = 'turn' AND s.trace_id NOT LIKE 'exp:%'`,
   spans: `SELECT trace_id AS traceId, span_id AS spanId, kind, op, name, role, engine, model, start_ms AS start, end_ms - start_ms AS durationMs,
     status, tool, category, skill, waiting_on AS waitingOn, report, tokens_in AS tokensIn, tokens_out AS tokensOut,
-    tokens_cached AS tokensCached, ttft_ms AS ttftMs, context_used AS contextUsed, exit_code AS exitCode FROM spans`,
+    tokens_cached AS tokensCached, ttft_ms AS ttftMs, context_used AS contextUsed, exit_code AS exitCode FROM spans WHERE trace_id NOT LIKE 'exp:%'`,
   skills: `SELECT s.trace_id AS traceId, s.skill AS skill, s.role AS role, s.engine AS engine, s.model AS model, t.project AS project,
-    s.start_ms AS start FROM spans s JOIN traces t ON t.trace_id = s.trace_id WHERE s.op = 'skill' AND s.skill IS NOT NULL`,
+    s.start_ms AS start FROM spans s JOIN traces t ON t.trace_id = s.trace_id WHERE s.op = 'skill' AND s.skill IS NOT NULL AND s.trace_id NOT LIKE 'exp:%'`,
   daily: `SELECT day, kind, role, engine, model, traces, llm_calls AS llmCalls, tool_calls AS toolCalls, tokens_in AS tokensIn,
     tokens_out AS tokensOut, tokens_cached AS tokensCached, duration_ms AS durationMs, model_ms AS modelMs, tool_ms AS toolMs,
     wait_ms AS waitMs, wait_you_ms AS waitYouMs FROM daily`,
+  checks: `SELECT a.trace_id AS traceId, t.title AS title, t.role AS role, t.engine AS engine, t.model AS model, t.project AS project,
+    t.start_ms AS start, a.name AS "check", json_extract(a.data, '$.name') AS name, a.label AS result, a.reason AS reason, a.at_ms AS at
+    FROM annotations a JOIN traces t ON t.trace_id = a.trace_id WHERE a.source = 'check'`,
+  scores: `SELECT t.trace_id AS traceId, t.title AS title, t.role AS role, t.engine AS engine, t.model AS model, t.project AS project,
+    t.start_ms AS start, json_extract(j.data, '$.model') AS judge, CAST(j.version AS INTEGER) AS rubric, j.value AS score, th.value AS thumbs
+    FROM traces t LEFT JOIN annotations j ON j.trace_id = t.trace_id AND j.source = 'judge' AND j.label = 'done'
+    LEFT JOIN annotations th ON th.trace_id = t.trace_id AND th.source = 'you' AND th.name = 'thumbs'
+    WHERE t.kind = 'job' AND (j.trace_id IS NOT NULL OR th.trace_id IS NOT NULL)`,
 } as const
 
 export interface TraceFilter {
@@ -146,8 +166,8 @@ export interface TraceStoreOptions {
   batch?: number
   now?: () => number
   log?: (line: string) => void
-  /** After a flush that changed something: the traces it touched. */
-  onFlush?: (traceIds: string[]) => void
+  /** After a flush that changed something: the traces it touched, and the worker jobs among them that just ended. */
+  onFlush?: (traceIds: string[], endedJobs: string[]) => void
 }
 
 export class TraceStore implements TraceSink {
@@ -201,7 +221,7 @@ export class TraceStore implements TraceSink {
       total(tokens_out) AS tout, total(tokens_cached) AS tcached, total(end_ms - start_ms) AS dur, total(model_ms) AS model_ms,
       total(tool_ms) AS tool_ms, total(wait_ms) AS wait_ms, total(wait_you_ms) AS wait_you_ms
       FROM traces WHERE kind = ? AND COALESCE(role, '') = ? AND COALESCE(engine, '') = ? AND COALESCE(model, '') = ?
-      AND start_ms >= ? AND start_ms < ? AND end_ms IS NOT NULL`)
+      AND start_ms >= ? AND start_ms < ? AND end_ms IS NOT NULL AND trace_id NOT LIKE 'exp:%'`)
     this.st.dailyPut = this.db.prepare(`INSERT OR REPLACE INTO daily (day, kind, role, engine, model, traces, llm_calls, tool_calls, tokens_in,
       tokens_out, tokens_cached, duration_ms, model_ms, tool_ms, wait_ms, wait_you_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     if (o.file !== ':memory:') this.ro = new DatabaseSync(o.file, { readOnly: true })
@@ -244,6 +264,7 @@ export class TraceStore implements TraceSink {
     this.tracesQ = new Map()
     this.linksQ = []
     const touched = new Set<string>()
+    const ended = new Set<string>()
     try {
       this.db.exec('BEGIN')
       for (const t of traces) {
@@ -254,6 +275,7 @@ export class TraceStore implements TraceSink {
           this.st.insTrace!.run(t.traceId, ...vals.map((v, i) => (TRACE_COLS[i]![1] === 'title' ? (v ?? '') : TRACE_COLS[i]![1] === 'status' ? (v ?? 'unset') : v)))
         }
         touched.add(t.traceId)
+        if (typeof t.end === 'number') ended.add(t.traceId)
       }
       for (const s of spans) {
         const vals = SPAN_COLS.map(([f, , conv]) => conv(s[f]) ?? null)
@@ -287,7 +309,11 @@ export class TraceStore implements TraceSink {
       return []
     }
     const ids = [...touched]
-    if (ids.length) this.o.onFlush?.(ids)
+    const jobs = [...ended].filter((id) => {
+      const r = this.st.traceRow!.get(id) as Row | undefined
+      return r?.kind === 'job' && r.end_ms != null
+    })
+    if (ids.length) this.o.onFlush?.(ids, jobs)
     return ids
   }
 
@@ -322,6 +348,7 @@ export class TraceStore implements TraceSink {
       const old = 'SELECT trace_id FROM traces WHERE start_ms < ?'
       this.db.prepare(`DELETE FROM spans WHERE trace_id IN (${old})`).run(c.spans)
       this.db.prepare(`DELETE FROM links WHERE from_trace IN (${old}) OR to_trace IN (${old})`).run(c.spans, c.spans)
+      this.db.prepare(`DELETE FROM annotations WHERE trace_id IN (${old})`).run(c.spans)
       const gone = Number(this.db.prepare('DELETE FROM traces WHERE start_ms < ?').run(c.spans).changes)
       this.db.prepare('DELETE FROM daily WHERE day < ?').run(c.dailyDay)
       this.db.exec('COMMIT')
@@ -359,7 +386,8 @@ export class TraceStore implements TraceSink {
   }
 
   traces(f: TraceFilter = {}): { traces: Trace[]; next: string | null } {
-    const where: string[] = []
+    // Experiment runs open from their experiment, not the list.
+    const where: string[] = ["trace_id NOT LIKE 'exp:%'"]
     const args: SQLInputValue[] = []
     for (const k of ['kind', 'role', 'engine', 'model', 'project', 'status'] as const) {
       if (f[k]) {
@@ -504,6 +532,65 @@ export class TraceStore implements TraceSink {
     return { columns: p.columns, rows: out.slice(0, p.limit), truncated: out.length > p.limit }
   }
 
+  // ---- Scorecards (DESIGN-insights.md §12.5): written straight away, not queued ----
+
+  /** Finished worker jobs that started in [since, until), newest first. */
+  endedJobs(since: number, until: number, limit: number): string[] {
+    return (this.reader.prepare(`SELECT trace_id FROM traces WHERE kind = 'job' AND end_ms IS NOT NULL AND start_ms >= ? AND start_ms < ?
+      ORDER BY start_ms DESC LIMIT ?`).all(since, until, limit) as Row[]).map((r) => String(r.trace_id))
+  }
+
+  /** A job's check results, replacing whatever ran before. */
+  setChecks(traceId: string, results: readonly CheckResult[]) {
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare(`DELETE FROM annotations WHERE trace_id = ? AND source = 'check'`).run(traceId)
+      const ins = this.db.prepare(`INSERT INTO annotations (trace_id, source, name, span_id, value, label, reason, detail, version, data, at_ms)
+        VALUES (?, 'check', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      for (const r of results) {
+        ins.run(traceId, r.check, r.spanId ?? null, r.result === 'pass' ? 1 : r.result === 'fail' ? 0 : null, r.result, r.reason,
+          clip(r.detail ?? null, DETAIL_MAX) ?? null, r.rev, JSON.stringify({ name: r.name }), r.at)
+      }
+      this.db.exec('COMMIT')
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  setJudge(j: JudgeScore & { tries?: number }) {
+    this.db.prepare(`INSERT OR REPLACE INTO annotations (trace_id, source, name, span_id, value, label, reason, detail, version, data, at_ms)
+      VALUES (?, 'judge', 'score', NULL, ?, ?, ?, NULL, ?, ?, ?)`).run(j.traceId, j.score, j.state, j.summary, String(j.rubric),
+      JSON.stringify({ model: j.model, criteria: j.criteria, error: j.error, tokensIn: j.tokensIn, tokensOut: j.tokensOut, tries: j.tries ?? 0 }), j.at)
+  }
+
+  /** Judge scores still to run (queued or cut off mid-run by a restart). */
+  pendingJudges(): (JudgeScore & { tries: number })[] {
+    return (this.reader.prepare(`SELECT * FROM annotations WHERE source = 'judge' AND label IN ('queued', 'running') ORDER BY at_ms`).all() as Row[]).map(judgeFrom)
+  }
+
+  setThumbs(traceId: string, t: Thumbs | null) {
+    if (!t) this.db.prepare(`DELETE FROM annotations WHERE trace_id = ? AND source = 'you' AND name = 'thumbs'`).run(traceId)
+    else this.db.prepare(`INSERT OR REPLACE INTO annotations (trace_id, source, name, value, label, reason, at_ms) VALUES (?, 'you', 'thumbs', ?, ?, ?, ?)`)
+      .run(traceId, t.value === 'up' ? 1 : -1, t.value, t.note, t.at)
+  }
+
+  /** What's stored for a trace's scorecard, in the order written (the app orders checks by the list). */
+  annotations(traceId: string, o: { text?: boolean } = {}): { checks: CheckResult[]; judge: (JudgeScore & { tries: number }) | null; thumbs: Thumbs | null } {
+    const rows = this.reader.prepare('SELECT * FROM annotations WHERE trace_id = ?').all(traceId) as Row[]
+    const checks = rows.filter((r) => r.source === 'check').map((r) => ({
+      traceId, check: String(r.name), name: String(parseObj(r.data).name ?? r.name), result: r.label as CheckResult['result'],
+      reason: String(r.reason ?? ''), detail: o.text ? sOrNull(r.detail) : null, spanId: sOrNull(r.span_id), rev: String(r.version ?? ''), at: Number(r.at_ms),
+    }))
+    const j = rows.find((r) => r.source === 'judge')
+    const th = rows.find((r) => r.source === 'you' && r.name === 'thumbs')
+    return {
+      checks,
+      judge: j ? judgeFrom(j) : null,
+      thumbs: th ? { traceId, value: th.label === 'down' ? 'down' : 'up', note: sOrNull(th.reason), at: Number(th.at_ms) } : null,
+    }
+  }
+
   close() {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
@@ -556,6 +643,25 @@ function parseRef(v: SQLInputValue): TextRef | null {
     return JSON.parse(String(v)) as TextRef
   } catch {
     return null
+  }
+}
+
+function parseObj(v: SQLInputValue): Record<string, unknown> {
+  try {
+    const o = JSON.parse(String(v ?? '{}'))
+    return o && typeof o === 'object' ? o : {}
+  } catch {
+    return {}
+  }
+}
+
+function judgeFrom(r: Row): JudgeScore & { tries: number } {
+  const d = parseObj(r.data)
+  return {
+    traceId: String(r.trace_id), state: r.label as JudgeScore['state'], model: String(d.model ?? ''), rubric: Number(r.version ?? 0),
+    score: nOrNull(r.value), criteria: Array.isArray(d.criteria) ? (d.criteria as JudgeScore['criteria']) : [], summary: sOrNull(r.reason),
+    error: (d.error as JudgeScore['error']) ?? null, tokensIn: (d.tokensIn as number) ?? null, tokensOut: (d.tokensOut as number) ?? null,
+    at: Number(r.at_ms), tries: Number(d.tries ?? 0),
   }
 }
 

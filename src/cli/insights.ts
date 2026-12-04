@@ -23,13 +23,26 @@ const USAGE = `limeade insights: traces of what the Assistant and its workers di
   limeade insights panel remove <board> <panel>
   board set and panel add|edit|remove also take --by <who> (you, assistant, a role) and --asked "<the user's words>":
   the board shows who made it and "You asked: …"; left out, the board keeps what it had.
+Checks, the judge and scores (rules over finished worker jobs; a model's score; your thumbs):
+  limeade insights checks [--json]                       every check, on or off, and what it looks at
+  limeade insights check show <id> [--json]
+  limeade insights check set <id> '<check JSON>'|@file|- [--by <who>] [--asked "<the user's words>"]   tried on last week's jobs first
+  limeade insights check try '<check JSON>'|@file|- [--trace <id> | --since 7d]   results only, nothing saved
+  limeade insights check remove <id>                     (a built-in one goes back to as shipped)
+  limeade insights checks run [--trace <id> | --since 24h]   run the checks that are on and save the results
+  limeade insights scores <traceId> [--text] [--json]    a job's scorecard: checks, judge score, thumbs
+  limeade insights judge [--json]                        judge settings, the models that can judge, the queue
+  limeade insights judge set '<settings JSON>'           {"model": "claude:haiku"|null, "roles": [...], "rubric": {"criteria": [...]}}
+  limeade insights judge run <traceId> [--model <engine:model>]
+  limeade insights judge estimate <traceId>… [--model <engine:model>]
+A check: {"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}
 A query: {"from":"jobs","measures":["count","p50:durationMs"],"by":"role","since":"7d"}`
 
 export class UsageError extends Error {}
 
 // ---- arguments ----
 
-const VALUE_FLAGS = ['by', 'asked', 'kind', 'role', 'engine', 'model', 'project', 'skill', 'status', 'q', 'since', 'until', 'before', 'limit', 'at']
+const VALUE_FLAGS = ['trace', 'by', 'asked', 'kind', 'role', 'engine', 'model', 'project', 'skill', 'status', 'q', 'since', 'until', 'before', 'limit', 'at']
 const BOOL_FLAGS = ['json', 'text']
 
 /** Bare words in order, `--name value` flags, and the switches --json and --text. */
@@ -210,7 +223,7 @@ function spanFacts(s: Span): string {
   return f.join(' · ')
 }
 
-export function traceText(o: { trace: Trace; spans: Span[]; links: TraceLink[] }): string {
+export function traceText(o: { trace: Trace; spans: Span[]; links: TraceLink[]; scorecard?: Obj | null }): string {
   const t = o.trace
   const head = [
     `${t.title}  [${t.traceId}]`,
@@ -237,7 +250,7 @@ export function traceText(o: { trace: Trace; spans: Span[]; links: TraceLink[] }
   }
   walk(null, 0)
   const links = o.links.map((l) => `  ${l.kind}: ${l.from.traceId}${l.from.spanId ? `#${l.from.spanId}` : ''} -> ${l.to.traceId}${l.to.spanId ? `#${l.to.spanId}` : ''}`)
-  return [...head, '', ...(lines.length ? lines : ['(no spans)']), ...(links.length ? ['', 'Links:', ...links] : [])].join('\n')
+  return [...head, '', ...(lines.length ? lines : ['(no spans)']), ...(links.length ? ['', 'Links:', ...links] : []), ...(o.scorecard ? ['', scorecardText(o.scorecard)] : [])].join('\n')
 }
 
 export function fieldsText(f: { views: Record<string, { fields: { name: string; type: FieldType }[]; groupBy: string[] }>; measures: string[] }): string {
@@ -254,6 +267,58 @@ export function boardText(b: BoardLike): string {
   const panels = b.panels.map((p, i) => `  ${i + 1}. ${p.id}  [${p.chart}${p.width ? `, ${p.width}` : ''}] ${p.title}${p.note ? ` — ${p.note}` : ''}\n     ${JSON.stringify(p.query)}`)
   const made = [b.createdBy ? `  made by ${b.createdBy}` : '', b.asked ? `  asked: ${b.asked}` : ''].filter(Boolean)
   return [`${b.title}  [${b.id}]${b.updated ? `  changed ${when(b.updated)}` : ''}`, ...made, ...(panels.length ? panels : ['  (no panels)'])].join('\n')
+}
+
+// ---- checks and scores ----
+
+const MARK: Record<string, string> = { pass: 'pass', fail: 'FAIL', na: 'n/a ', error: 'ERR ' }
+
+export function checksText(checks: Obj[]): string {
+  if (!checks.length) return 'no checks'
+  return checks.map((c) => `${c.on ? 'on ' : 'off'}  ${c.id}  ${c.name}${c.builtIn ? '  (built in)' : ''}${c.notify ? '  · tells you' : ''}\n     for ${c.roles?.length ? c.roles.join(', ') : 'every role'} · ${JSON.stringify(c.rule)}`).join('\n')
+}
+
+export function checkText(c: Obj): string {
+  const made = [c.createdBy ? `  made by ${c.createdBy}` : '', c.asked ? `  asked: ${c.asked}` : ''].filter(Boolean)
+  return [`${c.name}  [${c.id}]${c.builtIn ? '  built in' : ''} · ${c.on ? 'on' : 'off'}${c.notify ? ' · tells you when it fails' : ''}`,
+    `  for ${c.roles?.length ? c.roles.join(', ') : 'every role'}`, `  rule: ${JSON.stringify(c.rule)}`, ...made].join('\n')
+}
+
+export function resultsText(r: { jobs: number; results: Obj[] }): string {
+  const lines = r.results.map((x) => `${MARK[x.result] ?? x.result}  ${x.traceId}  ${x.check}: ${x.reason}`)
+  const fails = r.results.filter((x) => x.result === 'fail').length
+  return [...lines, `${r.jobs} job${r.jobs === 1 ? '' : 's'} · ${r.results.length} results · ${fails} failed`].join('\n')
+}
+
+export function scorecardText(sc: Obj | null): string {
+  if (!sc) return 'no scorecard (Assistant turns have none)'
+  const s = sc.summary
+  const lines = [s ? `checks: ${s.passed} of ${s.total} pass${s.failed ? ` · ${s.failed} failed` : ''}${s.errors ? ` · ${s.errors} couldn't run` : ''}` : 'checks: not run yet']
+  for (const c of sc.checks) lines.push(`  ${MARK[c.result] ?? c.result}  ${c.name}: ${c.reason}${c.detail ? `  ($ ${c.detail})` : ''}`)
+  const j = sc.judge
+  if (!j) lines.push('judge: not scored')
+  else if (j.state === 'done') {
+    lines.push(`judge: ${j.score} of 5 · ${j.model} · rubric v${j.rubric}${j.summary ? ` · ${j.summary}` : ''}`)
+    for (const c of j.criteria) lines.push(`  ${String(c.score).padStart(3)}  ${c.name}${c.why ? `: ${c.why}` : ''}`)
+  } else lines.push(`judge: ${j.state}${j.error ? ` (${j.error.message})` : ''}`)
+  lines.push(`thumbs: ${sc.thumbs ? `${sc.thumbs.value}${sc.thumbs.note ? ` · ${sc.thumbs.note}` : ''}` : 'none'}`)
+  return lines.join('\n')
+}
+
+export function judgeText(j: Obj): string {
+  const s = j.settings
+  return [
+    `model: ${s.model ?? `default (${j.default ?? 'none available'})`}`,
+    `judges by itself: ${!s.roles.length ? 'no role (only when asked)' : s.roles.includes('*') ? 'every role' : s.roles.join(', ')}`,
+    `rubric v${s.rubric.version}: ${s.rubric.criteria.map((c: Obj) => c.name).join(' · ')}`,
+    `can judge: ${j.models.map((m: Obj) => m.id).join(', ') || 'nothing set up'}`,
+    `queued: ${j.queued}${j.problem ? ` · last problem: ${j.problem.message}` : ''}`,
+  ].join('\n')
+}
+
+export function estimateText(e: Obj): string {
+  if (!e.model) return 'no model can judge here: set up Claude or a local model'
+  return `${e.jobs} job${e.jobs === 1 ? '' : 's'} on ${e.model}: about ${count(e.tokensIn)} tokens in, ${count(e.tokensOut)} out (${e.plan === 'local' ? 'on this computer' : 'from your plan'})`
 }
 
 // ---- the command ----
@@ -352,6 +417,75 @@ export async function main(argv: string[]): Promise<number> {
       if (verb === 'remove' || verb === 'rm') {
         if (!a) throw new UsageError('limeade insights panel remove <board> <panel>')
         return saveBoard(removePanel(board, a), json, board, who)
+      }
+      throw new UsageError(USAGE)
+    }
+    case 'checks': {
+      if (words[0] === 'run') {
+        const body = flags.trace ? { traceId: flags.trace } : flags.since ? { since: flags.since } : {}
+        out(await hub('POST', '/insights/checks/run', body), resultsText)
+        return 0
+      }
+      out((await hub('GET', '/insights/checks')).checks, checksText)
+      return 0
+    }
+    case 'check': {
+      const [verb = 'list', id] = words
+      if (verb === 'list') {
+        out((await hub('GET', '/insights/checks')).checks, checksText)
+        return 0
+      }
+      if (verb === 'try') {
+        const c = jsonArg(id, 'the check')
+        if (!c || typeof c !== 'object' || Array.isArray(c)) throw new UsageError('a check is a JSON object: {"name": …, "rule": {…}}')
+        const body = { check: c, ...(flags.trace ? { traceId: flags.trace } : { since: flags.since ?? '7d' }) }
+        out(await hub('POST', '/insights/checks/run', body), resultsText)
+        return 0
+      }
+      if (!id) throw new UsageError(USAGE)
+      const path = `/insights/checks/${enc(id)}`
+      if (verb === 'show') {
+        out(await hub('GET', path), checkText)
+        return 0
+      }
+      if (verb === 'set' || verb === 'put') {
+        const c = jsonArg(words[2], 'the check')
+        if (!c || typeof c !== 'object' || Array.isArray(c)) throw new UsageError('a check is a JSON object: {"name": …, "rule": {…}}')
+        out(await hub('PUT', path, { ...c, ...(who.by ? { createdBy: who.by } : {}), ...(who.asked ? { asked: who.asked } : {}) }), checkText)
+        return 0
+      }
+      if (verb === 'remove' || verb === 'rm') {
+        await hub('DELETE', path)
+        say(`removed ${id}`)
+        return 0
+      }
+      throw new UsageError(USAGE)
+    }
+    case 'scores': {
+      if (!words[0]) throw new UsageError('limeade insights scores <traceId>  (ids come from: limeade insights traces --kind job)')
+      out((await hub('GET', `/insights/traces/${enc(words[0])}${flags.text ? '?text=1' : ''}`)).scorecard ?? null, scorecardText)
+      return 0
+    }
+    case 'judge': {
+      const [verb = 'show', ...ids] = words
+      if (verb === 'show') {
+        out(await hub('GET', '/insights/judge'), judgeText)
+        return 0
+      }
+      if (verb === 'set') {
+        out(await hub('PUT', '/insights/judge', jsonArg(ids[0], 'the settings')), judgeText)
+        return 0
+      }
+      if (verb === 'run') {
+        if (!ids[0]) throw new UsageError('limeade insights judge run <traceId> [--model <engine:model>]')
+        const r = await hub('POST', `/insights/traces/${enc(ids[0])}/judge`, flags.model ? { model: flags.model } : {})
+        out(r, (x) => `queued: ${x.judge.traceId} on ${x.judge.model || 'no model'}${x.judge.error ? ` (${x.judge.error.message})` : ''}; see it with: limeade insights scores ${x.judge.traceId}`)
+        return 0
+      }
+      if (verb === 'estimate') {
+        if (!ids.length) throw new UsageError('limeade insights judge estimate <traceId>… [--model <engine:model>]')
+        out(await hub('POST', '/insights/judge/estimate', { traceIds: ids, ...(flags.model ? { model: flags.model } : {}) }), estimateText)
+        return 0
       }
       throw new UsageError(USAGE)
     }

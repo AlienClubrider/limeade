@@ -23,6 +23,8 @@ import { isEffort } from '../domain/chat.ts'
 import { parseModelId } from '../domain/models.ts'
 import { modelList } from '../app/model-list.ts'
 import type { Roles } from '../app/roles.ts'
+import { ExperimentError } from '../domain/experiments.ts'
+import type { Experiments } from '../app/experiments.ts'
 import { MAX_FILE_BYTES, isPreviewableImage, type StoredAttachment } from '../domain/attachments.ts'
 import type { MachineModels } from '../app/machine-models.ts'
 import type { Agents } from '../app/agents.ts'
@@ -35,8 +37,10 @@ import { InsightsUnavailable, type Insights } from '../app/insights.ts'
 import { traceBatch } from '../domain/trace-batch.ts'
 import { QueryError, VIEWS, VIEW_NAMES, MEASURE_FNS, groupByFields, parseSince } from '../domain/traces.ts'
 import type { InsightsBoards } from '../app/insights-boards.ts'
+import type { Scorecards } from '../app/insights-scores.ts'
 import { claudeOnAcp } from './engine-choice.ts'
-import { cutText, parseTextRef, TEXT_MAX } from '../domain/trace-text.ts'
+import { parseTextRef } from '../domain/trace-text.ts'
+import { InsightsText } from '../app/insights-text.ts'
 
 export interface HttpOptions {
   key: string
@@ -67,6 +71,12 @@ export interface HttpOptions {
   monitors?: Monitors | null
   /** Traces, boards and queries behind Debug mode (DESIGN-insights.md). */
   insights?: Insights | null
+  /** Checks, judge scores and thumbs (DESIGN-insights.md §12). */
+  scores?: Scorecards | null
+  /** Insights › Experiments (DESIGN-experiments.md). */
+  experiments?: Experiments | null
+  /** The text traces point at (defaults to chats and home files; the hub adds worker reports). */
+  text?: InsightsText | null
   /** Insights boards (the Insights page, `limeade insights board`). */
   boards?: InsightsBoards | null
   /** Whether Claude's sign-in and background token work (Settings, the bell). */
@@ -119,6 +129,7 @@ export function createHub(o: HttpOptions): Server {
   const uploads = new SlidingWindowLimit({ max: o.uploadsPerHour ?? 120, windowMs: 3_600_000, now })
   const streams = new Set<ServerResponse>()
   const c = o.conversations
+  const text = o.text ?? new InsightsText({ chat: (id) => c.get(id), files: o.files })
 
   for (const ev of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'chat', 'inbox']) {
     c.on(ev, (data) => broadcast(ev, data))
@@ -128,6 +139,7 @@ export function createHub(o: HttpOptions): Server {
   o.monitors?.on('monitors', (data) => broadcast('monitors', data))
   o.claudeHealth?.on('claude_health', (data) => broadcast('claude_health', data))
   o.insights?.on('insights', (data) => broadcast('insights', data))
+  o.experiments?.on('experiment', (data) => broadcast('experiment', data))
 
   /** What Settings shows besides notifications: this computer's name, the Ollama address (when it's used directly). */
   function hubSettings() {
@@ -404,6 +416,7 @@ export function createHub(o: HttpOptions): Server {
           return json(res, 200, ch.view())
         }
       }
+      if (parts[0] === 'insights' && parts[1] === 'experiments' && o.experiments) return await experimentsRoute(o.experiments, parts.slice(2).map(pathPart), m ?? '', url, req, res)
       if (parts[0] === 'insights' && o.insights) {
         const done = await insightsRoute(o.insights, parts.slice(1).map(pathPart), m ?? '', url, req, res, bearer !== undefined)
         if (done !== false) return
@@ -441,6 +454,34 @@ export function createHub(o: HttpOptions): Server {
   })
 
   /** Insights reads (DESIGN-insights.md §6). False when it's not one of these routes. */
+  /** Insights › Experiments: list, set up, start, stop, retry, compare, apply a line to a role and undo it. */
+  async function experimentsRoute(x: Experiments, p: string[], m: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      const q = url.searchParams
+      if (p.length === 0 && m === 'GET') return json(res, 200, { experiments: x.list(), sandbox: await x.sandboxProblem() })
+      if (p.length === 0 && m === 'POST') return json(res, 201, await x.create(await readJson(req, SMALL)))
+      if (p.length === 1 && p[0] === 'jobs' && m === 'GET') return json(res, 200, { jobs: await x.jobs(q.get('q') || undefined) })
+      if (p.length === 1 && p[0] === 'options' && m === 'GET') return json(res, 200, await x.options(q.get('trace') ?? ''))
+      if (p.length === 1 && p[0] === 'estimate' && m === 'GET') {
+        return json(res, 200, await x.estimate(q.get('trace') ?? '', Math.max(1, Math.min(9, Number(q.get('runs')) || 1)), q.get('judge') === '1'))
+      }
+      const id = p[0]!
+      if (p.length === 1 && m === 'GET') return json(res, 200, await x.detail(id))
+      if (p.length === 2 && p[1] === 'stop' && m === 'POST') return json(res, 200, x.stop(id))
+      if (p.length === 4 && p[1] === 'runs' && p[3] === 'retry' && m === 'POST') return json(res, 200, x.retry(id, p[2]!))
+      if (p.length === 2 && p[1] === 'apply' && m === 'GET') return json(res, 200, await x.preview(id, q.get('setup')))
+      if (p.length === 2 && p[1] === 'apply' && m === 'POST') {
+        const b = await readJson(req, SMALL)
+        return json(res, 200, await x.apply(id, b.setup, b.hash))
+      }
+      if (p.length === 2 && p[1] === 'undo' && m === 'POST') return json(res, 200, await x.undo(id))
+      throw new HubError(404, 'Not found')
+    } catch (err) {
+      if (err instanceof ExperimentError) throw new HubError(err.status, err.message)
+      throw err
+    }
+  }
+
   async function insightsRoute(ins: Insights, p: string[], m: string, url: URL, req: IncomingMessage, res: ServerResponse, viaKey: boolean): Promise<void | false> {
     try {
       // Spans from outside the hub (a server's fleet scripts): the bearer key only.
@@ -483,9 +524,38 @@ export function createHub(o: HttpOptions): Server {
         }))
       }
       if (p[0] === 'traces' && p.length === 2 && m === 'GET') {
-        const t = ins.store().traceDetail(p[1]!, { text: url.searchParams.get('text') === '1' })
+        const text = url.searchParams.get('text') === '1'
+        const t = ins.store().traceDetail(p[1]!, { text })
         if (!t) throw new HubError(404, 'No such trace')
-        return json(res, 200, t)
+        const scorecard = o.scores && t.trace.kind === 'job' ? o.scores.scorecard(p[1]!, { text }) : null
+        return json(res, 200, o.scores ? { ...t, scorecard } : t)
+      }
+      // Phase 2 (§12): checks, the judge and thumbs.
+      const sc = o.scores
+      if (!sc) return false
+      if (p[0] === 'traces' && p.length === 3 && p[2] === 'thumbs' && m === 'PUT') return json(res, 200, sc.thumbs(p[1]!, await readJson(req, 4096)))
+      if (p[0] === 'traces' && p.length === 3 && p[2] === 'judge' && m === 'POST') {
+        const b = await readJson(req, 4096)
+        return json(res, 202, { judge: await sc.judge(p[1]!, { model: b.model }) })
+      }
+      if (p[0] === 'checks') {
+        if (p.length === 1 && m === 'GET') return json(res, 200, { checks: sc.list() })
+        if (p.length === 2 && p[1] === 'run' && m === 'POST') return json(res, 200, await sc.run(await readJson(req, SMALL)))
+        if (p.length === 2 && m === 'GET') return json(res, 200, sc.get(p[1]!))
+        if (p.length === 2 && m === 'PUT') return json(res, 200, await sc.put(p[1]!, await readJson(req, SMALL)))
+        if (p.length === 2 && m === 'DELETE') {
+          sc.remove(p[1]!)
+          return json(res, 200, { ok: true })
+        }
+      }
+      if (p[0] === 'judge') {
+        if (p.length === 1 && m === 'GET') return json(res, 200, await sc.judgeInfo())
+        if (p.length === 1 && m === 'PUT') return json(res, 200, await sc.changeJudge(await readJson(req, SMALL)))
+        if (p.length === 2 && p[1] === 'estimate' && m === 'POST') {
+          const b = await readJson(req, SMALL)
+          if (b.model !== undefined && b.model !== null && typeof b.model !== 'string') throw new HubError(400, '"model" is "<engine>:<model>"')
+          return json(res, 200, await sc.estimate(b.traceIds as string[], b.model as string | undefined))
+        }
       }
       return false
     } catch (err) {
@@ -619,26 +689,8 @@ export function createHub(o: HttpOptions): Server {
   /** Insights: the text a trace points at (a chat message, one step's command, a brief file under home). */
   async function insightsText(url: URL): Promise<{ text: string; truncated: boolean }> {
     const ref = parseTextRef(url.searchParams.get('ref'))
-    if (!ref) throw new HubError(400, 'ref must be a text pointer: {"kind":"message"|"step"|"file",…}')
-    if (ref.kind === 'file') {
-      const path = o.files ? await o.files.resolveFile(ref.path) : null
-      if (!path) throw new HubError(404, 'That file is gone or is not inside your home folder')
-      const fh = await fs.open(path, 'r')
-      try {
-        const buf = Buffer.alloc(TEXT_MAX * 4 + 4)
-        const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-        const cut = cutText(buf.subarray(0, bytesRead).toString('utf8'))
-        return { text: cut.text, truncated: cut.truncated || bytesRead === buf.length }
-      } finally { await fh.close() }
-    }
-    let chat
-    try { chat = c.get(ref.chat) } catch { throw new HubError(404, 'This chat was deleted') }
-    const msg = chat.messages.find((x) => x.id === ref.id)
-    if (!msg) throw new HubError(404, 'This chat message was deleted')
-    if (ref.kind === 'message') return cutText(msg.text)
-    const step = msg.steps?.[ref.index]
-    if (!step) throw new HubError(404, 'That step is no longer in the chat')
-    return cutText(step.text)
+    if (!ref) throw new HubError(400, 'ref must be a text pointer: {"kind":"message"|"step"|"file"|"report",…}')
+    return text.get(ref)
   }
 
   /**

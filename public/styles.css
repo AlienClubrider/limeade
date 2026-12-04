@@ -811,3 +811,111 @@ button.ins-job:hover { background: var(--surface2) }
   body:has(#pages > .page.insights-page) #drawer-insights { background: var(--accentSoft); color: var(--accent2) }
   body:has(#pages > .page.insights-page) #drawer-insights svg { color: var(--accent2) }
 }
+
+/* Insights checks and scores (insights-checks.js): a job's Checks tab, failing checks, a check's page. */
+.tr-jobtabs { margin: 0 14px 14px }
+.ck-tab > * + * { margin-top: 14px }
+.ck-row { display: flex; align-items: flex-start; gap: 14px; width: 100%; text-align: left; padding: 15px 16px }
+.ck-row .grow { flex: 1; min-width: 0 }
+.ck-name { font-size: 16px; line-height: 1.3 }
+.ck-row .small { color: var(--muted); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere }
+.ck-mark { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none; margin-top: -1px }
+.ck-mark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round }
+.ck-mark.m-pass { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good) }
+.ck-mark.m-fail { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger) }
+.ck-mark.m-na { background: var(--accentSoft); color: var(--muted) }
+.ck-mark.m-error { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn) }
+.ck-none { margin: 0 14px; color: var(--muted) } .ck-none p { margin: 0 0 12px }
+.ck-judge { padding: 16px }
+.ck-judge > * + * { border-top: none }
+.ck-jhead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-weight: 600; font-size: 16px }
+.ck-jmeta { color: var(--faint); font-size: 14px; font-weight: 400 }
+.ck-score { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 6px }
+.ck-big { font-size: 44px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums }
+.ck-of { color: var(--muted); font-size: 17px }
+.ck-crit .ck-c { display: flex; justify-content: space-between; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 15.5px }
+.ck-cv { font-variant-numeric: tabular-nums }
+.ck-sum, .ck-jtext { color: var(--muted); margin: 10px 0 4px; line-height: 1.45 }
+.ck-est { color: var(--muted); font-size: 14px; margin: 2px 0 12px }
+.ck-scorebtn { margin: 0 0 4px }
+.ck-thumbs { display: flex; gap: 12px; margin-top: 14px }
+.ck-thumb { flex: 1; height: 48px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 14px; border: 1px solid var(--line2); font-size: 16px; font-weight: 500 }
+.ck-thumb svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round }
+.ck-thumb.up.on { border-color: var(--good); color: var(--good); background: color-mix(in srgb, var(--good) 8%, transparent) }
+.ck-thumb.down.on { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent) }
+.ck-error { margin: 14px 14px 0; padding: 14px 16px; border-radius: 18px; background: color-mix(in srgb, var(--danger) 8%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent) }
+.ck-error-t { color: var(--danger); font-weight: 600; font-size: 16px }
+.ck-error p { margin: 6px 0 0; line-height: 1.45 }
+.ck-error-a { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 10px; font-size: 16px }
+.ck-error-a .link, .ins-link { color: var(--accent2); padding: 0; font: inherit }
+.ins-link { display: inline-block; margin-top: 8px; font-size: 15px }
+.ins-flat { grid-column: span 2; min-width: 0 }
+.ck-failing .card { margin: 0 }
+.ck-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 4px }
+.ck-chips .chip svg { width: 14px; height: 14px }
+.ck-group { display: block; width: 100%; text-align: left; padding: 18px 4px 8px }
+.ck-frow { align-items: flex-start }
+.ck-frow .dot { margin-top: 8px }
+.ck-ft { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.ck-when { color: var(--faint); font-size: 14px; flex: none; margin-top: 2px }
+.ck-allgood { display: flex; align-items: center; gap: 12px; color: var(--muted); margin-top: 12px }
+.ck-allgood svg { width: 22px; height: 22px; fill: none; stroke: var(--good); stroke-width: 2.2; flex: none }
+.ck-allgood p { margin: 0 }
+.ck-page { padding: 14px 0 28px }
+.ck-page > .ins-tabs { margin: 0 14px 4px }
+.ck-switches { margin-top: 14px }
+.ck-page .card.facts { margin: 0 14px }
+.ck-asked { margin: 12px 14px 0 }
+.ck-acts { display: flex; flex-direction: column; gap: 10px; margin: 14px 14px 0 }
+.ck-warn { color: var(--warn) }
+.card.facts .v b { font-weight: 700 }
+.ck-judge > .ck-thumbs:first-child { margin-top: 0 }
+/* Insights › Experiments */
+.ex-pad { margin: 12px 14px 14px }
+.ex-gap { margin-top: 14px }
+.ex-body > .card + .card { margin-top: 14px }
+.ex-bar { height: 6px; border-radius: 3px; background: var(--surface2); margin-top: 10px; overflow: hidden }
+.ex-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 3px }
+.ex-setup { display: flex; gap: 14px; align-items: flex-start; padding: 13px 16px }
+.ex-setup .grow { flex: 1; min-width: 0 }
+.ex-setup .n, .ex-opt .n, .ex-check .n { font-size: 16px; font-weight: 500 }
+.ex-setup .hint2, .ex-opt .hint2, .ex-check .hint2 { color: var(--muted); font-size: 14px; margin-top: 2px }
+.ex-letter { flex: none; width: 30px; height: 30px; border-radius: 9px; background: var(--surface2); display: grid; place-items: center; font-weight: 600; font-size: 14px }
+.ex-head { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.ex-x { color: var(--faint); font-size: 22px; line-height: 1; padding: 0 4px }
+.ex-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px }
+.ex-select { position: relative; display: inline-flex; align-items: center; margin-top: 8px; max-width: 100% }
+.ex-row .ex-select { margin-top: 0 }
+.ex-select select { appearance: none; -webkit-appearance: none; background: var(--accentSoft); color: var(--accent2); font: inherit; font-weight: 500; border: 0; border-radius: 22px; padding: 9px 38px 9px 16px; max-width: 100%; text-overflow: ellipsis }
+.ex-select svg { position: absolute; right: 12px; width: 16px; height: 16px; color: var(--accent2); pointer-events: none }
+.ex-seg { margin: 0; min-width: 110px }
+.ex-seg button { padding: 7px 14px }
+.ex-input { width: 100%; margin-top: 8px; height: 46px; padding: 0 14px; background: var(--surface); color: var(--text); border: 1px solid var(--line2); border-radius: 14px; font: inherit; outline: 0 }
+.ex-input:focus { border-color: var(--accent) }
+.ex-adds { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 14px 0 }
+.ex-adds .chip:disabled { opacity: .45 }
+.ex-opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px }
+.ex-opt .ex-select { margin-top: 0 }
+.ex-note { margin: 14px 14px 0; background: var(--accentSoft); border-radius: 14px; padding: 12px 14px; font-size: 14.5px; line-height: 1.45; color: var(--muted) }
+.ex-note b { color: var(--text) } .ex-note .small { font-size: 13px; margin-top: 6px }
+.ex-foot { color: var(--faint); font-size: 14px; margin: 12px 16px; line-height: 1.45 }
+.ex-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums }
+.ex-table th, .ex-table td { padding: 13px 16px; text-align: right; font-size: 16px; border-top: 1px solid var(--line) }
+.ex-table thead th { border-top: 0; color: var(--muted); font-weight: 600; font-size: 14.5px }
+.ex-table th[scope=row] { text-align: left; color: var(--muted); font-weight: 400 }
+.ex-table td.good { color: var(--good); font-weight: 600 } .ex-table td.bad { color: var(--danger) }
+.ex-summary { padding: 14px 16px } .ex-summary p { margin: 8px 0 12px; line-height: 1.5 } .ex-summary .quiet { color: var(--muted) }
+.ex-summary .hint2 { color: var(--faint); font-size: 14px }
+.ex-acts { display: flex; flex-wrap: wrap; gap: 8px }
+.ex-pill { border: 1.5px solid var(--accent); color: var(--accent2); border-radius: 18px; padding: 6px 14px; font-size: 14.5px; font-weight: 500 }
+.ex-pill.plain { border-color: var(--line2); color: var(--text) }
+.ex-pill.good { border-color: var(--good); color: var(--good) }
+.ex-banner { margin: 0 14px 12px; background: var(--accentSoft); border-radius: 14px; padding: 12px 14px; line-height: 1.45 }
+.ex-banner .good { color: var(--good) }
+.ex-diff { background: var(--surface2); border-radius: 12px; padding: 12px; margin: 0 0 16px; font: 13.5px/1.5 'IBM Plex Mono', ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto }
+.ex-diff .add { color: var(--good) }
+.ex-check { display: flex; gap: 14px; align-items: flex-start; padding: 13px 16px }
+.ex-mark { flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-weight: 700 }
+.ex-mark.ok { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent) }
+.ex-mark.bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent) }
+.ex-table thead th:first-child { text-align: left }

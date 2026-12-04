@@ -3,8 +3,8 @@
 // Pure rules only. The query's fields are checked by the trace store when the panel runs (a bad one shows as
 // that panel's error), so a board stays valid when traces later learn new fields.
 
-export type View = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily'
-export type Chart = 'number' | 'line' | 'bar' | 'table' | 'stack' | 'jobs'
+export type View = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores'
+export type Chart = 'number' | 'line' | 'bar' | 'table' | 'stack' | 'jobs' | 'failing'
 
 /** The query a panel runs (DESIGN-insights.md §5). Only its shape is checked here. */
 export interface PanelQuery {
@@ -26,6 +26,8 @@ export interface Panel {
   query: PanelQuery
   note?: string
   width?: 'full' | 'half'
+  /** A board id: the panel shows "See …›" that opens it. */
+  link?: string
 }
 
 export interface Board {
@@ -41,12 +43,13 @@ export interface Board {
 }
 
 export const OVERVIEW_ID = 'overview'
+export const FAILING_ID = 'failing-checks'
 export const MAX_BOARDS = 50
 export const MAX_PANELS = 24
 
-const VIEWS: readonly View[] = ['jobs', 'turns', 'spans', 'skills', 'daily']
-const CHARTS: readonly Chart[] = ['number', 'line', 'bar', 'table', 'stack', 'jobs']
-const GROUPS = ['role', 'engine', 'model', 'project', 'skill', 'tool', 'category', 'op', 'kind', 'status', 'outcome', 'day', 'hour']
+const VIEWS: readonly View[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores']
+const CHARTS: readonly Chart[] = ['number', 'line', 'bar', 'table', 'stack', 'jobs', 'failing']
+const GROUPS = ['role', 'engine', 'model', 'project', 'skill', 'tool', 'category', 'op', 'kind', 'status', 'outcome', 'day', 'hour', 'checks', 'check', 'result', 'judge']
 const ID = /^[a-z0-9-]{1,40}$/
 const MEASURE = /^(count|(sum|avg|min|max|p50|p90):[A-Za-z]{1,40})$/
 const FIELD = /^[A-Za-z]{1,40}$/
@@ -130,6 +133,10 @@ export function parsePanel(p: unknown, at: string): Panel {
   if (o.width != null) {
     if (o.width !== 'full' && o.width !== 'half') fail(`${at}.width must be "full" or "half"`)
     panel.width = o.width as 'full' | 'half'
+  }
+  if (o.link != null) {
+    if (typeof o.link !== 'string' || !ID.test(o.link)) fail(`${at}.link must be a board id`)
+    panel.link = o.link as string
   }
   return panel
 }
@@ -224,6 +231,14 @@ export const OVERVIEW: Board = {
       query: { from: 'spans', measures: ['p50:durationMs', 'count'], by: 'tool', where: { op: 'tool' }, since: '7d', limit: 6 },
     },
     {
+      id: 'checks',
+      title: 'Jobs passing all checks',
+      chart: 'stack',
+      note: '7 days',
+      link: FAILING_ID,
+      query: { from: 'jobs', measures: ['count'], by: 'checks', where: { checks: ['pass', 'fail'] }, since: '7d' },
+    },
+    {
       id: 'skills',
       title: 'Skills loaded',
       chart: 'bar',
@@ -239,3 +254,20 @@ export const OVERVIEW: Board = {
     },
   ],
 }
+
+/** Failing checks across jobs (DESIGN-insights.md §12.6): grouped by check, newest first, each opening its trace. */
+export const FAILING: Board = {
+  id: FAILING_ID,
+  title: 'Failing checks',
+  panels: [
+    {
+      id: 'failing',
+      title: 'Failing checks',
+      chart: 'failing',
+      query: { from: 'checks', fields: ['traceId', 'title', 'role', 'start', 'check', 'name', 'reason'], where: { result: 'fail' }, since: '7d', limit: 200 },
+    },
+  ],
+}
+
+/** The boards that ship, in the order they're listed. */
+export const BUILT_IN_BOARDS: readonly Board[] = [OVERVIEW, FAILING]

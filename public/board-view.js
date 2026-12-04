@@ -78,6 +78,7 @@
   function groupLabel(by, g, few = true) {
     if (g == null || g === '') return by === 'category' ? 'Model' : by === 'skill' ? 'no skill' : 'none'
     if (by === 'category') return CATEGORY[g] || cap(String(g))
+    if (by === 'checks' || by === 'result') return { pass: 'Passed', fail: 'Failed a check', na: 'Didn’t apply', error: 'Couldn’t run' }[g] || cap(String(g))
     if (by === 'role' || by === 'status' || by === 'outcome' || by === 'kind' || by === 'op') return cap(String(g))
     if (by === 'day' && DAY.test(g)) {
       const d = new Date(`${g}T12:00:00`)

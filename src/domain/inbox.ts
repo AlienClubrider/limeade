@@ -7,13 +7,15 @@
 //              look: a preview to check, a decision to read). The marker is stripped from the text.
 //  - sign-in:  Claude's sign-in stopped working (the hub's own check, not the Assistant's). At most one.
 //  - monitor:  a monitor run failed or needs the user (straight from the hub). At most one per monitor.
+//  - check:    an Insights check the user asked to hear about failed on a job. One per job; never a push.
 // How it goes away:
 //  - approvals: when answered (here or in a notification) or when their turn ends.
 //  - questions/looks: as soon as the user sends the Assistant anything after it, or when they dismiss it.
 //  - sign-in: when the sign-in works again.
 //  - monitor: when the user opens or dismisses it, or the monitor is deleted.
+//  - check: when the user opens or dismisses it, or the job's checks run again and pass.
 
-export type InboxKind = 'approval' | 'question' | 'look' | 'sign-in' | 'monitor'
+export type InboxKind = 'approval' | 'question' | 'look' | 'sign-in' | 'monitor' | 'check'
 
 export interface InboxItem {
   id: string
@@ -29,6 +31,8 @@ export interface InboxItem {
   /** Monitor items: the run it is about, opened on the Monitors page. */
   monitorId?: string
   runId?: string
+  /** Check items: the job's trace, opened on its Checks tab. */
+  traceId?: string
 }
 
 const NEEDS = /^\s*\[needs you\]\s*/i

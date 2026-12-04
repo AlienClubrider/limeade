@@ -93,12 +93,34 @@ export function endpointSettings(name: string, endpoint: LocalEndpoint): { apiKe
   return { apiKeyHelper: '', env: endpointEnv(name, endpoint) }
 }
 
+/** The turn's --settings: a local endpoint's, a sandboxed run's, or both (the sandbox's env added to the endpoint's). */
+export function turnSettings(req: Pick<TurnRequest, 'model' | 'sandbox'>, endpoint: LocalEndpoint | undefined): Record<string, unknown> | null {
+  const ep = endpoint ? endpointSettings(req.model, endpoint) : null
+  if (!req.sandbox) return ep
+  return { ...req.sandbox.settings, ...(ep ? { apiKeyHelper: ep.apiKeyHelper, env: ep.env } : {}) }
+}
+
+/**
+ * A model call's output tokens from the CLI's partial-message stream: message_start names the call,
+ * message_delta carries its running output count. `calls` keeps the current call per subagent.
+ */
+export function usageOf(msg: any, calls: Map<string, string>, onUsage: (u: { call: string; out: number }) => void): void {
+  const ev = msg?.event
+  const who = String(msg?.parent_tool_use_id ?? '')
+  if (ev?.type === 'message_start' && typeof ev.message?.id === 'string') {
+    calls.set(who, ev.message.id)
+    onUsage({ call: ev.message.id, out: Number(ev.message.usage?.output_tokens) || 0 })
+  } else if (ev?.type === 'message_delta' && calls.has(who) && typeof ev.usage?.output_tokens === 'number') {
+    onUsage({ call: calls.get(who)!, out: ev.usage.output_tokens })
+  }
+}
+
 /** Claude Code's subagent tool (named Task before it was Agent). */
 export const SUBAGENT_TOOLS = ['Agent', 'Task'] as const
 
 /** Builds the CLI arguments for one turn. Never bypassPermissions. */
 export function claudeArgs(
-  req: Pick<TurnRequest, 'model' | 'effort' | 'mode' | 'sessionId' | 'agent' | 'appendSystemPrompt' | 'noSubagents'>,
+  req: Pick<TurnRequest, 'model' | 'effort' | 'mode' | 'sessionId' | 'agent' | 'appendSystemPrompt' | 'noSubagents' | 'sandbox'>,
   addDirs: readonly string[] = [],
   /** A settings file for the turn (a local model's endpoint): --settings, above the user's own. */
   settingsFile?: string,
@@ -119,7 +141,8 @@ export function claudeArgs(
     ...(req.appendSystemPrompt ? ['--append-system-prompt', req.appendSystemPrompt] : []),
     ...(req.noSubagents ? ['--disallowedTools', SUBAGENT_TOOLS.join(',')] : []),
     ...(req.sessionId ? ['--resume', req.sessionId] : []),
-    ...addDirs.flatMap((d) => ['--add-dir', d]),
+    // A sandboxed run: no other folder, no user/project settings (their hooks and allow rules), no MCP servers.
+    ...(req.sandbox ? ['--setting-sources', '', '--strict-mcp-config'] : addDirs.flatMap((d) => ['--add-dir', d])),
     ...(settingsFile ? ['--settings', settingsFile] : []),
   ]
 }
@@ -196,13 +219,17 @@ export class ClaudeCli implements TurnEngine, OneShot {
       writeLimit(dir, req.timeoutMs)
       allowSteers(dir)
       // A file, not inline JSON, so an endpoint key isn't in the process list.
-      if (this.o.endpoint) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(endpointSettings(req.model, this.o.endpoint)), { mode: 0o600 })
+      const settings = turnSettings(req, this.o.endpoint)
+      if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, this.o.endpoint ? join(dir, KEEPER_FILES.settings) : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined)], {
       cwd: req.cwd ?? this.o.cwd,
-      env: { ...process.env, ...this.o.keys?.(), ...this.o.env, ...(this.o.endpoint ? endpointEnv(req.model, this.o.endpoint) : {}), ...req.env },
+      // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
+      env: req.sandbox
+        ? { ...req.sandbox.env, ...(this.o.endpoint ? endpointEnv(req.model, this.o.endpoint) : {}) }
+        : { ...process.env, ...this.o.keys?.(), ...this.o.env, ...(this.o.endpoint ? endpointEnv(req.model, this.o.endpoint) : {}), ...req.env },
       stdio: 'ignore',
       // Its own process, not tied to the hub: a hub restart leaves it (and the CLI) running.
       detached: true,
@@ -258,6 +285,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
       let finished = false
       let live = !resumed
       const replaySteps: Step[] = []
+      const calls = new Map<string, string>() // the model call streaming now, per subagent ('' = the agent)
       const waiting: any[] = []
       const answered = resumed ? answeredIds(file(KEEPER_FILES.answered)) : new Set<string>()
       // His messages sent into this turn (steering) and those Claude has taken in (it echoes them back).
@@ -308,6 +336,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
         stopNow()
       }, Math.max(0, startedAt + limitMs - Date.now()))
       req.signal.addEventListener('abort', stopNow, { once: true })
+      if (req.signal.aborted) stopNow()
 
       const onLine = (line: string) => {
         let msg: any
@@ -323,6 +352,8 @@ export class ClaudeCli implements TurnEngine, OneShot {
           told.delete(msg.uuid)
           return
         }
+        // Output tokens per model call as they stream (subagents' too: they count against a run's cap).
+        if (msg.type === 'stream_event' && live && req.onUsage) usageOf(msg, calls, req.onUsage)
         // Which Claude version an alias is (for the picker); a local model's name says nothing about that.
         if (msg.type === 'system' && msg.subtype === 'init' && typeof msg.model === 'string' && !this.o.endpoint) {
           req.onEvent({ type: 'model', alias: req.model, modelId: msg.model })

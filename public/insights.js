@@ -72,10 +72,9 @@ function showInsightsTab(tab) {
     INS.stopTab = () => t?.stop?.()
     return
   }
-  INS.body.append(h('div', { class: 'ins-soon' },
-    svg('<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/>'),
-    h('h3', {}, 'Experiments are coming'),
-    h('p', {}, 'Run the same job on two engines or models and compare time, tokens and checks side by side.')))
+  if (!window.insightsExperiments) return INS.body.append(h('div', { class: 'ins-soon' }, h('p', {}, 'Experiments aren’t in this version yet.')))
+  const x = window.insightsExperiments.mount(INS.body, { setSub: INS.setSub })
+  INS.stopTab = () => x?.stop?.()
 }
 
 // Live: the hub says traces (or a board) changed, at most every 5 s. Only the board on screen re-fetches.
@@ -117,7 +116,8 @@ async function loadBoards({ quiet = false } = {}) {
   const results = {}
   const head = board.id === 'overview' ? overviewHead() : Promise.resolve(null)
   await Promise.all(board.panels.map(async (p) => {
-    try { results[p.id] = { result: await api('POST', '/insights/query', p.query) } } catch (e) { results[p.id] = { error: e.message, status: e.status } }
+    const query = window.insightsChecks?.panelQuery(p) ?? p.query
+    try { results[p.id] = { result: await api('POST', '/insights/query', query) } } catch (e) { results[p.id] = { error: e.message, status: e.status } }
   }))
   const line = await head
   if (seq !== INS.loadSeq || INS.editing) return
@@ -159,13 +159,15 @@ function paintBoards() {
   }
   const failed = board ? board.panels.filter((p) => INS.results[p.id]?.error).length : 0
   const done = board && board.panels.every((p) => INS.results[p.id])
-  INS.setSub(loading || !done ? 'Loading…' : board.id === 'overview' && !failed ? (INS.head || BV.boardSub(board, 0)) : BV.boardSub(board, failed))
+  const failingBoard = done && !failed && board.panels.length === 1 && board.panels[0].chart === 'failing' && window.insightsChecks
+  INS.setSub(loading || !done ? 'Loading…' : failingBoard ? window.insightsChecks.failingSub(INS.results[board.panels[0].id].result)
+    : board.id === 'overview' && !failed ? (INS.head || BV.boardSub(board, 0)) : BV.boardSub(board, failed))
   const title = board?.title || 'Overview'
-  const meta = !done ? 'loading…' : board.id === 'overview' ? (board.updated ? 'edited · live' : 'default · live') : [BV.madeBy(board), 'live'].filter(Boolean).join(' · ')
+  const meta = !done ? 'loading…' : failingBoard ? 'built in' : board.id === 'overview' ? (board.updated ? 'edited · live' : 'default · live') : [BV.madeBy(board), 'live'].filter(Boolean).join(' · ')
   const head = h('div', { class: 'ins-head' },
     h('button', { class: 'ins-pick', 'aria-label': `Board: ${title}. Change board`, onclick: boardPicker }, h('span', {}, title), svg(ICON.chevD)),
     h('span', { class: 'ins-meta' }, meta),
-    board ? h('button', { class: 'ins-edit', 'aria-label': 'Edit board', title: 'Edit board', onclick: () => editBoard() }, svg(ICON.pencil)) : null)
+    board && !failingBoard ? h('button', { class: 'ins-edit', 'aria-label': 'Edit board', title: 'Edit board', onclick: () => editBoard() }, svg(ICON.pencil)) : null)
   const grid = h('div', { class: 'ins-grid' })
   for (const p of board?.panels || []) grid.append(panelCard(p, INS.results[p.id]))
   if (board && !board.panels.length) {
@@ -219,8 +221,19 @@ function panelCard(p, state) {
       h('div', { class: 'ins-figure' }, m.figure),
       h('div', { class: 'ins-numfoot' }, h('span', { class: 'ins-note' }, m.sub), m.spark.length > 1 ? sparkline(m.spark) : null))
   }
-  if (empty) return h('div', { class: cls }, titleRow(p.note), h('p', { class: 'ins-none' }, 'Nothing in this window yet.'))
-  if (p.chart === 'stack') return h('div', { class: cls }, titleRow(p.note), stackBar(BV.stackModel(p, r)))
+  if (p.chart === 'failing') {
+    return window.insightsChecks ? h('div', { class: 'ins-flat full' }, window.insightsChecks.failingPanel(p, r, () => loadBoards({ quiet: true }))) : h('div', { class: cls }, titleRow(p.note))
+  }
+  const link = p.link && INS.boards?.some((b) => b.id === p.link)
+    ? h('button', { class: 'link ins-link', onclick: () => chooseBoard(p.link) }, `See ${(INS.boards.find((b) => b.id === p.link).title || '').toLowerCase()} ›`)
+    : null
+  if (empty) return h('div', { class: cls }, titleRow(p.note), h('p', { class: 'ins-none' }, p.query.by === 'checks' ? 'No checked jobs in this window yet.' : 'Nothing in this window yet.'))
+  if (p.chart === 'stack') {
+    const m = BV.stackModel(p, r)
+    // Checks: the share that passed is the headline, by the title.
+    const pass = p.query.by === 'checks' ? m.parts.find((x) => x.key === 'pass')?.pct ?? 0 : null
+    return h('div', { class: cls }, titleRow(pass != null ? `${pass}%` : p.note), stackBar(m, pass != null), link)
+  }
   if (p.chart === 'bar') return h('div', { class: cls }, titleRow(p.note), barChart(BV.seriesModel(p, r)))
   if (p.chart === 'line') return h('div', { class: cls }, titleRow(p.note), lineChart(BV.seriesModel(p, r)))
   if (p.chart === 'jobs') return h('div', { class: `${cls} flush` }, titleRow(p.note), ...BV.jobCards(r).map(jobCard))
@@ -308,8 +321,9 @@ function lineChart({ points }) {
 
 /** Colours follow the group: the same category is the same colour on every board. */
 /** 1 blue, 2 teal, 3 amber, 4 violet, 5 neutral grey (CI, Other), 6 pink. */
-const STACK_COLOURS = { null: 1, test: 2, read: 2, build: 2, server: 3, screenshot: 4, web: 4, ci: 5, other: 5, __other: 5, edit: 6, search: 6, mcp: 6, publish: 6, delegate: 3 }
-function stackBar({ parts }) {
+const STACK_COLOURS = { pass: 2, fail: 3, null: 1, test: 2, read: 2, build: 2, server: 3, screenshot: 4, web: 4, ci: 5, other: 5, __other: 5, edit: 6, search: 6, mcp: 6, publish: 6, delegate: 3 }
+/** `counts`: the legend says how many (jobs passing checks), not what share. */
+function stackBar({ parts }, counts = false) {
   const used = new Set()
   const colour = (p, i) => {
     let c = STACK_COLOURS[p.key] ?? null
@@ -321,7 +335,7 @@ function stackBar({ parts }) {
   return h('div', { class: 'ins-stack' },
     h('div', { class: 'ins-stackbar', role: 'img', 'aria-label': parts.map((p) => `${p.label} ${p.pct}%`).join(', ') },
       ...parts.map((p, i) => h('span', { class: `c${tones[i]}`, style: `flex:${p.value}`, title: `${p.label} ${p.pct}%` }))),
-    h('div', { class: 'ins-legend' }, ...parts.map((p, i) => h('span', {}, h('i', { class: `c${tones[i]}` }), `${p.label} ${p.pct}%`))))
+    h('div', { class: 'ins-legend' }, ...parts.map((p, i) => h('span', {}, h('i', { class: `c${tones[i]}` }), counts ? `${p.label} ${p.value}` : `${p.label} ${p.pct}%`))))
 }
 
 function jobCard(j) {
@@ -572,4 +586,5 @@ function panelSheet(panel) {
 
 window.openInsights = openInsights
 window.insightsTabBar = insightsTabBar
+window.insightsAsk = askAssistant
 })()

@@ -30,7 +30,7 @@ export interface TraceCollectorDeps {
 /** A turn about to run, as the hub knows it. */
 export interface TurnStart {
   chatId: string
-  kind: 'assistant' | 'worker' | 'monitor'
+  kind: 'assistant' | 'worker' | 'monitor' | 'experiment'
   /** Unique per turn and kept with it, so a turn picked up after a restart carries on its own trace. */
   key: string
   at: number
@@ -51,6 +51,8 @@ export interface TurnStart {
   /** Workers: its name, folder and when it was made. */
   worker?: { slug: string; title: string; folder: string | null; createdAt?: number }
   monitor?: { id: string; name: string; runId: string }
+  /** An experiment run: its own job-like trace (exp:<experiment>:<run>), kept out of boards. */
+  experiment?: { traceId: string; title: string; folder: string | null; ref: TextRef | null }
   /** A worker's first turn (its brief). */
   first?: boolean
   /** A turn picked up after a hub restart: its spans are rebuilt from the engine's replay. */
@@ -173,6 +175,16 @@ export class TraceCollector {
       this.endWait(job, t.at)
       this.d.sink.trace({ traceId, end: null, status: 'unset' })
       this.span({ traceId, spanId: 'job', end: null })
+    } else if (t.kind === 'experiment' && t.experiment) {
+      const x = t.experiment
+      traceId = x.traceId
+      spanId = `turn:${t.key}`
+      parentId = 'job'
+      this.d.sink.trace({
+        traceId, kind: 'job', start: t.at, end: null, status: 'unset', title: title(x.title), role: t.role ?? null, engine, model: t.model,
+        project: project(x.folder), startedBy: 'experiment', ref: x.ref,
+      })
+      this.span({ traceId, spanId: 'job', parentId: null, kind: 'AGENT', op: 'job', name: 'Experiment run', start: t.at, end: null, status: 'unset', role: t.role ?? null, engine, model: t.model, ref: x.ref })
     } else {
       traceId = t.kind === 'monitor' ? `turn:monitor:${t.monitor!.id}:${t.monitor!.runId}` : `turn:assistant:${t.key}`
       spanId = 'turn'
@@ -263,6 +275,7 @@ export class TraceCollector {
         job.waitNext = null
       }
     } else {
+      if (live.start.kind === 'experiment') this.span({ traceId: live.traceId, spanId: 'job', end: at, status })
       this.d.sink.trace({ traceId: live.traceId, end: at, status, ...(live.tracer.reportedModel ? { model: live.tracer.reportedModel } : {}) })
     }
     void this.extras(live, r.sessionId ?? live.start.sessionId)
@@ -367,7 +380,7 @@ export class TraceCollector {
     const at = Date.parse(line.at) || this.now()
     const job = this.job(w.chatId, w.slug, w.createdAt ?? at)
     const spanId = `handoff:${w.index}`
-    this.span({ traceId: job.traceId, spanId, parentId: 'job', kind: 'AGENT', op: 'handoff', name: line.state, start: at, end: at, status: line.state === 'failed' ? 'error' : 'ok', report: line.state })
+    this.span({ traceId: job.traceId, spanId, parentId: 'job', kind: 'AGENT', op: 'handoff', name: line.state, start: at, end: at, status: line.state === 'failed' ? 'error' : 'ok', report: line.state, ref: { kind: 'report', worker: w.slug, index: w.index } })
     job.handoff = spanId
     if (line.state !== 'working') {
       job.outcome = line.state

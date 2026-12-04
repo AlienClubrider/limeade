@@ -408,7 +408,7 @@ function connect() {
     // EventSource retries on its own; if it gave up (e.g. Access signed out), try again later.
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 5000)
   }
-  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights']) {
+  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights', 'experiment']) {
     es.addEventListener(name, (e) => {
       let data = {}
       try { data = JSON.parse(e.data) } catch {}
@@ -426,6 +426,7 @@ function onEvent(name, d) {
   if (name === 'monitors') return monitorsChanged()
   // Traces or a board changed: the open Insights page and trace pages listen for this.
   if (name === 'insights') return void document.dispatchEvent(new CustomEvent('insights', { detail: d }))
+  if (name === 'experiment') return void document.dispatchEvent(new CustomEvent('experiment', { detail: d }))
   if (name === 'inbox') { setInbox(d.items || []); return }
   if (name === 'chat') return chatChanged(d)
   if (name === 'approval_done') {
@@ -2588,6 +2589,9 @@ function openSettings() {
           on && days !== undefined ? h('button', { class: 'cardrow', onclick: () => insightsTraces.keepDaysSheet(days, (r) => { hubSettings = S.hub = { ...hubSettings, ...r }; readInsights() }) },
             h('span', { class: 'grow' }, h('div', {}, 'Keep traces'),
               h('div', { class: 'small' }, [`${days} days`, insightsStatus?.bytes != null ? `${gb(insightsStatus.bytes)} now` : null].filter(Boolean).join(' · '))),
+            svg(ICON.chevR)) : null,
+          on && window.insightsChecks ? h('button', { class: 'cardrow', onclick: () => window.insightsChecks.openSettings() },
+            h('span', { class: 'grow' }, h('div', {}, 'Checks and judge'), h('div', { class: 'small' }, 'Rules every finished job is checked against, and the judge')),
             svg(ICON.chevR)) : null),
         h('div', { class: 'hint' }, 'Per device. Traces stay on this computer; text is looked up only while Debug mode is on.'),
       ]
@@ -3371,6 +3375,8 @@ async function openItem(item) {
   if (item.kind === 'sign-in') { closeNotifications(item); bellSheet?.close(); return openAgentSetup('claude') }
   // A monitor run: its conversation on the Monitors page. Seen once opened.
   if (item.kind === 'monitor') { bellSheet?.close(); dismissItem(item); return openMonitorRun(item.monitorId, item.runId) }
+  // A failing Insights check: the job's Checks tab. Seen once opened.
+  if (item.kind === 'check') { bellSheet?.close(); dismissItem(item); return window.insightsTraces?.openTrace(item.traceId, null, null, 'checks') }
   setTab('assistant')
   closeNotifications(item)
   const box = $('#thread')

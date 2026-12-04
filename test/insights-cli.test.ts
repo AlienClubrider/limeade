@@ -13,6 +13,7 @@ import { TraceStore } from '../src/adapters/trace-store.ts'
 import { Insights } from '../src/app/insights.ts'
 import { Conversations } from '../src/app/conversations.ts'
 import { createHub } from '../src/adapters/http.ts'
+import { Scorecards } from '../src/app/insights-scores.ts'
 import { planQuery } from '../src/domain/traces.ts'
 import { KEPT_UP_TO_DATE } from '../src/domain/bundled-skills.ts'
 import { addPanel, cell, changedPanels, count, duration, editPanel, jsonArg, parseArgs, queryText, removePanel, UsageError } from '../src/cli/insights.ts'
@@ -89,6 +90,12 @@ async function hubWithFixture() {
   const settings = { get: () => data, set: async (k: string, v: string) => { data = { ...data, [k]: v } } }
   const insights = new Insights({ store, settings, log: () => {} })
   const notices = { since: () => [], append: async (n: any) => ({ ...n, seq: 1, at: 'now' }) }
+  let checksDoc: any = null
+  const scores = new Scorecards({
+    store: () => insights.store(), doc: { read: () => checksDoc, write: (v) => { checksDoc = v } }, text: { find: async () => 'Done. Left open: none' },
+    oneShot: { claude: { complete: async () => '{"scores":{"did-what-was-asked":4,"right-tools":4,"no-waste":4,"checked-claims":4}}' }, local: { complete: async () => '' } },
+    judgeModels: async () => [{ id: 'claude:haiku', label: 'Haiku', local: false }], bell: async () => {}, changed: () => {}, log: () => {},
+  })
   const conversations = new Conversations({
     store: { list: () => [], get: () => null, save: async () => {}, remove: async () => {} },
     notices,
@@ -104,7 +111,7 @@ async function hubWithFixture() {
     claudeVersions: { get: () => ({}), set: async () => {} }, toolbox: null,
     oneShot: { claude: { complete: async () => '' }, local: { complete: async () => '' } },
     workers: { list: async () => [], get: async () => null, stop: async () => {} },
-    settings, insights, version: 'test', log: () => {},
+    settings, insights, scores, version: 'test', log: () => {},
   })
   // Boards (row 4) answer here as the contract says until they share the hub in this test: same routes and shapes.
   const boards = new Map<string, any>([['overview', { id: 'overview', title: 'Overview', panels: [{ id: 'jobs', title: 'Jobs', chart: 'number', query: { from: 'jobs', measures: ['count'] } }] }]])
@@ -232,6 +239,44 @@ test('the command makes and changes boards, trying each panel query before it sa
     assert.equal((await run(h.env, ['board', 'rm', 'speed'])).code, 0)
     assert.equal(h.boards.has('speed'), false)
     assert.equal((await run(h.env, ['board', 'show', 'speed'])).code, 1)
+  } finally {
+    h.close()
+  }
+})
+
+test('the command lists, tries, sets and removes checks, runs them, and shows scores and the judge (§12)', async () => {
+  const h = await hubWithFixture()
+  try {
+    const list = await run(h.env, ['checks'])
+    assert.equal(list.code, 0, list.err)
+    assert.match(list.out, /^on {3}left-open {2}Reported done with what’s left open {2}\(built in\)\n {5}for every role · \{"type":"report"/)
+    const draft = '{"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}'
+    const tried = await run(h.env, ['check', 'try', draft, '--since', '7d'])
+    assert.equal(tried.code, 0, tried.err)
+    assert.match(tried.out, /\d+ jobs? · \d+ results · \d+ failed$/m)
+    const set = await run(h.env, ['check', 'set', 'no-push', draft, '--by', 'assistant', '--asked', 'writers must never push'])
+    assert.equal(set.code, 0, set.err)
+    assert.match(set.out, /Never pushes {2}\[no-push\] · on\n {2}for writer\n {2}rule: .*\n {2}made by assistant\n {2}asked: writers must never push/)
+    const broken = await run(h.env, ['check', 'set', 'bad', '{"name":"Bad","rule":{"type":"report","text":"("}}'])
+    assert.equal(broken.code, 1)
+    assert.match(broken.err, /rule.text/)
+    const ran = await run(h.env, ['checks', 'run', '--trace', 'job:w5'])
+    assert.equal(ran.code, 0, ran.err)
+    assert.match(ran.out, /^pass {2}job:w5 {2}left-open: The done report has it$/m)
+    assert.match(ran.out, /no-push: 0 matching steps/)
+    const sc = await run(h.env, ['scores', 'job:w1'])
+    assert.equal(sc.code, 0, sc.err)
+    assert.match(sc.out, /^checks: \d of 6 pass/)
+    assert.match(sc.out, /^judge: 4\.6 of 5 · claude:haiku · rubric v1 · Fixed and verified/m)
+    assert.match(sc.out, /^thumbs: up$/m)
+    assert.match((await run(h.env, ['trace', 'job:w1'])).out, /\n\nchecks: \d of 6 pass/)
+    const judge = await run(h.env, ['judge'])
+    assert.match(judge.out, /^model: default \(claude:haiku\)\njudges by itself: no role \(only when asked\)\nrubric v1: Did what was asked/)
+    const est = await run(h.env, ['judge', 'estimate', 'job:w1', 'job:w2'])
+    assert.match(est.out, /^2 jobs on claude:haiku: about [\d.k]+ tokens in, \d+ out \(from your plan\)$/m)
+    assert.match((await run(h.env, ['judge', 'run', 'job:w5'])).out, /^queued: job:w5 on claude:haiku/)
+    assert.equal((await run(h.env, ['check', 'remove', 'no-push'])).code, 0)
+    assert.equal((await run(h.env, ['check', 'show', 'no-push'])).code, 1)
   } finally {
     h.close()
   }

@@ -402,6 +402,10 @@ npm run check        # typecheck, web syntax check, tests
 DEV_LOGIN=1 PORT=8798 STATE_DIR=/tmp/limeade-dev CONFIG_DIR=/tmp/limeade-dev node src/main.ts
 ```
 
+A second hub on the same home (like this dev one) leaves the shared `~/.claude` and `~/.codex` alone: only the
+first hub that started there writes Limeade's skills and default Assistant (the mark is in
+`~/.config/limeade-shared-owner.json`; `LIMEADE_SHARED=take` moves it). Give a throwaway hub its own `HOME` too.
+
 Node runs the TypeScript directly; there is no build step. Rules in `src/domain`, the conversation core in
 `src/app`, I/O behind the ports in `src/ports.ts`, adapters in `src/adapters`, the web app in `public/`.
 

@@ -1,10 +1,10 @@
 // Wires the hub together from environment settings and starts it.
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { homedir, totalmem } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { homedir, tmpdir, totalmem } from 'node:os'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { applyEnvFiles, expandHome, hubConfig } from './config.ts'
 import { Conversations } from './app/conversations.ts'
@@ -47,6 +47,7 @@ import { ASSISTANT_ID } from './domain/chat.ts'
 import { DEFAULT_ASSISTANT_MODEL, parseModelId } from './domain/models.ts'
 import { displayFolder } from './domain/places.ts'
 import { launcherScript, renderSkill, shellWord } from './domain/bundled-skills.ts'
+import { parseOwnerMark, sharedOwner } from './domain/shared-owner.ts'
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers } from './app/workers.ts'
@@ -62,6 +63,10 @@ import { ClaudeTokenFile } from './adapters/claude-token-file.ts'
 import { isAuthFailure } from './domain/claude-health.ts'
 import { TraceStore } from './adapters/trace-store.ts'
 import { Insights } from './app/insights.ts'
+import { Experiments } from './app/experiments.ts'
+import { GitRunWorkspace, OsSandboxCheck } from './adapters/run-workspace.ts'
+import { InsightsText } from './app/insights-text.ts'
+import { Scorecards } from './app/insights-scores.ts'
 import { TraceCollector } from './app/trace-collector.ts'
 import { SessionFiles } from './adapters/session-records.ts'
 
@@ -244,7 +249,7 @@ const agents = new Agents({
   keys: process.platform === 'darwin' ? new Keychain() : new KeyFile(join(configDir, 'agent-keys.json')),
   keyEnv: { claude: [claudeEnv, claudeAcpEnv], codex: [codexEnv] },
   installed: (agent) => {
-    if (agent === 'codex') quietCodex(cfg.codexHome ?? join(home, '.codex'))
+    if (agent === 'codex' && ownsShared) quietCodex(cfg.codexHome ?? join(home, '.codex'))
     defaultAssistant()
     bundledSkills()
   },
@@ -336,6 +341,19 @@ const registry = new AgentRegistry({
   ],
   log: (line) => console.log(line),
 })
+// Only one hub per home looks after the shared ~/.claude and ~/.codex (the skills name its own `limeade`
+// command). A scratch or test hub with its own CONFIG_DIR leaves them alone; give it its own HOME as well.
+const ownerFile = join(home, '.config', 'limeade-shared-owner.json')
+const owner = sharedOwner(parseOwnerMark(existsSync(ownerFile) ? readFileSync(ownerFile, 'utf8') : null), resolve(configDir), {
+  exists: (dir) => existsSync(dir),
+  take: env.LIMEADE_SHARED === 'take',
+})
+const ownsShared = owner.owns
+if (owner.claim) {
+  mkdirSync(dirname(ownerFile), { recursive: true, mode: 0o700 })
+  writeFileSync(ownerFile, JSON.stringify({ configDir: resolve(configDir), at: new Date().toISOString() }), { mode: 0o600 })
+}
+if (!ownsShared) console.log(`shared skills and agents: another Limeade on this home looks after them (${ownerFile}); this one leaves them alone (LIMEADE_SHARED=take moves them here)`)
 const shared = new SharedConfig({
   claude: new ClaudeShelf({ home, bin: acpOptions.claudeBin, trash }),
   codex: codexShelf,
@@ -346,6 +364,7 @@ const shared = new SharedConfig({
 // an Assistant that's there is never replaced. Again after Settings › Agents installs an agent.
 const defaultAssistantFile = new URL('../defaults/assistant.md', import.meta.url)
 function defaultAssistant() {
+  if (!ownsShared) return
   void shared.installDefault(ASSISTANT_ID, readFileSync(defaultAssistantFile, 'utf8'))
     .then((wrote) => wrote.length && console.log(`default Assistant added to ${wrote.join(' and ')}`))
     .catch((err) => console.error(`default Assistant: ${(err as Error).message}`))
@@ -361,6 +380,7 @@ writeFileSync(launcher, launcherScript({ node: process.execPath, cli: join(appDi
 chmodSync(launcher, 0o755)
 const launcherWord = /\s/.test(launcher) ? shellWord(launcher) : displayFolder(home, launcher)
 function bundledSkills() {
+  if (!ownsShared) return
   const dir = new URL('../defaults/skills/', import.meta.url)
   for (const id of readdirSync(dir)) {
     const text = renderSkill(readFileSync(new URL(`${id}/SKILL.md`, dir), 'utf8'), launcherWord)
@@ -377,7 +397,13 @@ const insights = (() => {
   let store: TraceStore | null = null
   let problem: string | undefined
   try {
-    store = new TraceStore({ file: join(stateDir, 'traces.db'), onFlush: (ids) => insights.flushed(ids) })
+    store = new TraceStore({
+      file: join(stateDir, 'traces.db'),
+      onFlush: (ids, ended) => {
+        insights.flushed(ids)
+        if (ended.length) scores.jobsEnded(ended)
+      },
+    })
   } catch (err) {
     problem = (err as Error).message
     console.error(`traces: can't open traces.db: ${problem}`)
@@ -385,6 +411,8 @@ const insights = (() => {
   return new Insights({ store, problem, settings })
 })()
 insights.start()
+// The text traces point at: chats, brief files and workers' report lines (GET /insights/text, checks, the judge).
+const insightsText = new InsightsText({ chat: (id) => conversations.get(id), files: homeFolders, reports: fleet })
 // Its collectors: the Assistant's and workers' turns, spawns, reports and monitor runs, plus per-call tokens
 // from Claude Code's and Codex's own session files (read only).
 const traces = new TraceCollector({
@@ -488,6 +516,74 @@ conversations.on('turn_failed', ({ chatId, model, error }: { chatId: string; mod
 agents.on('signed-in', ({ agent }: { agent: string }) => {
   if (agent === 'claude') void claudeHealth.check()
 })
+// Insights checks, the judge and thumbs (DESIGN-insights.md §12): checks run as jobs end; the judge runs on
+// the user's own engine, only where asked; failing checks the user wants to hear about go to the bell.
+const scores = new Scorecards({
+  store: () => insights.store(),
+  doc: new JsonDoc(join(stateDir, 'insights-checks.json')),
+  text: insightsText,
+  oneShot: { claude: claudeCli, local: localModels },
+  judgeModels: async () => {
+    const list = await modelList({ localModels, claudeVersions, codex: codexSetup, claude: claudeSetup, registry })
+    const claudeOk = list.agents.claude?.installed !== false && list.agents.claude?.signedIn !== false
+    return list.groups
+      .filter((g) => (g.engine === 'claude' && claudeOk) || (g.engine === 'local' && g.online))
+      .flatMap((g) => g.models.map((m) => ({ id: m.id, label: g.engine === 'local' ? `${m.label} · ${g.title}` : m.label, local: g.engine === 'local' })))
+  },
+  // Experiment runs are scored like jobs but never ring the bell: the experiment itself says how they did.
+  bell: (traceId, a) => (traceId.startsWith('exp:') ? Promise.resolve() : conversations.checkAlert(traceId, a)),
+  authFailed: () => void claudeHealth.reported('login', { what: 'The Insights judge' }),
+  changed: (traceId) => insights.flushed([traceId]),
+})
+scores.start()
+// Insights › Experiments: re-runs of a job in a throwaway copy inside Claude Code's OS sandbox. Only the CLI
+// engines (never the ACP route): they're the ones that take the sandbox settings.
+const experiments = new Experiments({
+  doc: new JsonDoc(join(stateDir, 'experiments.json')),
+  // Outside the state folder (a run can't read that), one folder per hub so two hubs never clean up each other's.
+  dir: join(tmpdir(), `limeade-experiments-${createHash('sha256').update(stateDir).digest('hex').slice(0, 10)}`),
+  denyRead: [stateDir, configDir],
+  home,
+  env: process.env,
+  trace: (id) => insights.store().traceDetail(id),
+  jobs: (q) => insights.store().traces({ kind: 'job', q, limit: 100 }).traces,
+  chat: (id) => {
+    try {
+      const c = conversations.get(id)
+      return c.worker && c.where?.folder ? { folder: c.where.folder, agent: c.agent ?? 'claude', model: c.model, effort: c.effort } : null
+    } catch {
+      return null
+    }
+  },
+  text: (ref) => insightsText.find(ref),
+  engines: { claude: claudeCli, local: localCli },
+  hasRole: (id) => shared.hasAgent(id, 'claude'),
+  roleFile: {
+    read: async (id) => (await shared.read('agent', id)).content,
+    write: async (id, text) => void (await shared.save('agent', id, text)),
+  },
+  workspace: new GitRunWorkspace(),
+  sandbox: new OsSandboxCheck(),
+  collector: traces,
+  scores,
+  oneShot: claudeCli,
+  judgeModel: async () => {
+    const j = await scores.judgeInfo()
+    return j.settings.model ?? j.default
+  },
+  models: async () => {
+    const m = await modelList({ localModels, claudeVersions, codex: codexSetup, claude: claudeSetup, registry })
+    return m.groups.flatMap((g) => g.models.filter((x) => !x.chatOnly).map((x) => ({ id: x.id, label: x.label, available: g.online })))
+  },
+  roles: async () => (await shared.agents()).map((a) => ({ id: a.id, name: a.name })),
+  skills: async () => (await shared.items()).skill.map((x) => x.id),
+  notify: (title, body) => void conversations.remind(title, body).catch(() => undefined),
+  log: (line) => console.error(line),
+})
+void experiments.start().catch((err) => console.error(`experiments: ${(err as Error).message}`))
+claudeHealth.on('claude_health', (h: { login?: { state?: string } }) => {
+  if (h?.login?.state === 'ok') scores.retry()
+})
 await monitors.load()
 monitors.start()
 if (cfg.claudeCheckMs > 0) claudeHealth.start(cfg.claudeCheckMs)
@@ -506,6 +602,7 @@ const pushOut = new PushOut(subscribers, webPushSender({ subject: cfg.pushSubjec
 conversations.on('notice', (n) => void pushOut.notice(n))
 conversations.on('approval', (a: { id: string; chatId: string }) => traces.approval(a.chatId, a.id))
 conversations.on('approval_done', (a: { id: string; decision: string }) => traces.approvalDone(a.id, a.decision))
+
 
 createHub({
   access,
@@ -545,6 +642,9 @@ createHub({
   boards: new InsightsBoards({ doc: new JsonDoc(join(stateDir, 'insights-boards.json')) }),
   claudeHealth,
   insights,
+  scores,
+  experiments,
+  text: insightsText,
   shared,
   toolbox: toolboxKey ? { url: cfg.toolboxUrl, key: toolboxKey } : null,
   version,
@@ -556,6 +656,7 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.once(sig, () => {
     console.log(`${sig}: handing running turns to the next hub`)
     void Promise.race([conversations.close(), new Promise((r) => setTimeout(r, 10_000))]).finally(() => {
+      scores.stop()
       insights.stop()
       process.exit(0)
     })

@@ -285,18 +285,26 @@
    * A trace's page: a worker job, or an Assistant turn. `summary`: the list row it came from, so the title
    * shows while the spans load. `focus`: a span id to open as its own page (a spawn).
    */
-  function openTrace(traceId, summary = null, focus = null) {
+  function openTrace(traceId, summary = null, focus = null, tab = 'timeline') {
     openPage(async (page) => {
       page.classList.add('full-page', 'insights-page', 'trace-page')
       const sub = h('div', { class: 'sub' }, 'Loading…')
       const head = pageBar(summary?.title && summary.kind === 'job' ? summary.title : focus ? 'Spawn' : 'Trace', sub)
       const body = h('div', { class: 'pagebody tr-body' })
       page.append(head, body)
-      const tabs = typeof insightsTabBar === 'function' ? insightsTabBar('traces') : null
+      // A worker job has its own tabs (Timeline / Checks / Details); anything else keeps Insights' tabs.
+      const tabsEl = h('div', {})
+      const insightsTabs = () => (typeof insightsTabBar === 'function' ? insightsTabBar('traces') : null)
       const chipsEl = h('div', { class: 'tr-facts' }, summary ? whoChip(summary) : null,
         summary?.spans ? h('span', { class: 'tr-fact' }, `loading ${summary.spans.toLocaleString()} spans…`) : null)
       const main = h('div', {}, skeleton(8, false))
-      put(body, tabs, chipsEl, main)
+      put(body, tabsEl, chipsEl, main)
+      put(tabsEl, insightsTabs())
+      const IC = window.insightsChecks
+      let jobTab = tab
+      const jobTabs = () => h('div', { class: 'seg2 ins-tabs tr-jobtabs', role: 'tablist' },
+        [['timeline', 'Timeline'], ['checks', 'Checks'], ['details', 'Details']].map(([id, label]) =>
+          h('button', { role: 'tab', 'aria-selected': String(id === jobTab), class: id === jobTab ? 'on' : '', onclick: () => { jobTab = id; paint() } }, label)))
 
       let data = null
       let opened = null // the run tapped open below the timeline
@@ -325,8 +333,19 @@
         } else {
           titleEl.textContent = t.title || 'Worker'
           const outcome = t.end == null ? 'Running' : cap(t.outcome || (t.status === 'error' ? 'failed' : 'done'))
-          put(sub, h('span', { class: `dot st-${t.end == null ? 'working' : t.status === 'error' ? 'failed' : 'done'}` }),
+          if (IC && jobTab === 'checks') put(sub, IC.scoreDot(data.scorecard), IC.scoreLine(data.scorecard))
+          else put(sub, h('span', { class: `dot st-${t.end == null ? 'working' : t.status === 'error' ? 'failed' : 'done'}` }),
             `${outcome} · ${TV.long(TV.length(t, now()))}${t.startedBy === 'user' ? ' from your message' : ''}`)
+        }
+        const isJob = !focusSpan && t.kind === 'job' && !!IC
+        put(tabsEl, isJob ? jobTabs() : insightsTabs())
+        if (isJob && jobTab === 'checks') {
+          put(chipsEl)
+          return put(main, IC.checksTab(t, data.scorecard, load))
+        }
+        if (isJob && jobTab === 'details') {
+          put(chipsEl)
+          return put(main, asked(t), details(t, spans))
         }
         const scoped = focusSpan ? subtree(spans, focusSpan) : spans
         put(chipsEl, facts(t, scoped, focusSpan))
@@ -358,7 +377,7 @@
       }
       const onLive = (e) => {
         if (!page.isConnected) return document.removeEventListener('insights', onLive)
-        if (data && data.trace.end == null && (e.detail?.traces || []).includes(traceId)) load()
+        if (data && (data.trace.end == null || jobTab === 'checks') && (e.detail?.traces || []).includes(traceId)) load()
       }
       document.addEventListener('insights', onLive)
       load()
@@ -398,6 +417,24 @@
       t.tokensOut ? fact(`${TV.tokens(t.tokensOut)} out`) : null,
       ctx ? fact(t.kind === 'turn' ? `context ${ctx}` : ctx) : null,
       !t.llmCalls && t.toolCalls ? fact('no model detail from this engine') : null,
+    ]
+  }
+
+  /** A job's Details tab: who ran it, when, what it took. */
+  function details(t, spans) {
+    const row = (k, v) => (v ? h('div', { class: 'cardrow' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v)) : null)
+    const fmt = (ms) => new Date(ms).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    return [
+      h('div', { class: 'card facts tr-details' },
+        row('Role', roleLabel(t.role)), row('Engine', engineName(t.engine)), row('Model', modelName(t.model)), row('Project', t.project),
+        row('Started', `${fmt(t.start)}${t.startedBy ? ` · by ${(STARTED[t.startedBy] || t.startedBy).toLowerCase()}` : ''}`),
+        row('Took', t.end == null ? 'running' : `${TV.long(t.end - t.start)}${t.waitYouMs ? ` · ${TV.long(t.waitYouMs)} waiting on you` : ''}`),
+        row('Outcome', t.outcome ? cap(t.outcome) : null),
+        row('Calls', [t.llmCalls ? `${t.llmCalls} model` : null, t.toolCalls ? `${t.toolCalls} tool` : null].filter(Boolean).join(' · ')),
+        row('Tokens', t.tokensOut ? `${TV.tokens(t.tokensIn)} in · ${TV.tokens(t.tokensOut)} out` : null),
+        row('Context', t.contextPeak ? `peak ${TV.tokens(t.contextPeak)}${t.contextWindow ? ` of ${TV.tokens(t.contextWindow)}` : ''}` : null),
+        row('Skills', t.skills?.length ? t.skills.join(', ') : null),
+        row('Spans', String(spans.length))),
     ]
   }
 

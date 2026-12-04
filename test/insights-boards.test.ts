@@ -48,12 +48,12 @@ function store() {
 
 test('boards store: Overview first; saving it keeps a copy, removing the copy brings the built-in back', () => {
   const s = store()
-  assert.deepEqual(s.list().map((b) => b.id), ['overview'])
+  assert.deepEqual(s.list().map((b) => b.id), ['overview', 'failing-checks'])
   assert.equal(s.list()[0]!.updated, undefined)
   s.put('speed', { title: 'Speed', panels: [panel()] })
   const mine = s.put('overview', { title: 'Overview', panels: [panel()] })
   assert.equal(mine.updated, 1000)
-  assert.deepEqual(s.list().map((b) => b.id), ['overview', 'speed'])
+  assert.deepEqual(s.list().map((b) => b.id), ['overview', 'failing-checks', 'speed'])
   assert.equal(s.get('overview').panels.length, 1)
   s.remove('overview')
   assert.equal(s.get('overview').panels.length, OVERVIEW.panels.length)
@@ -85,7 +85,8 @@ test('boards: every Overview panel runs on the fixture and draws without gaps', 
         assert.notEqual(m.figure, '–', `${p.id} has a figure`)
         assert.ok(m.spark.length > 1, `${p.id} has a sparkline`)
       }
-      if (p.chart === 'stack') assert.ok(bv.stackModel(p, r).parts.some((x: any) => x.label === 'Model'))
+      if (p.id === 'time') assert.ok(bv.stackModel(p, r).parts.some((x: any) => x.label === 'Model'))
+      if (p.id === 'checks') assert.deepEqual(bv.stackModel(p, r).parts.map((x: any) => x.label).sort(), ['Failed a check'])
       if (p.chart === 'bar' || p.chart === 'line') assert.ok(bv.seriesModel(p, r).points.every((x: any) => typeof x.value === 'number'))
       if (p.chart === 'table') assert.ok(bv.tableModel(p, r).every((x: any) => x.label && x.count && x.right))
       if (p.chart === 'jobs') assert.ok(bv.jobCards(r).every((j: any) => j.traceId && j.title && j.chips.length))

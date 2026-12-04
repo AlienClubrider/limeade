@@ -3,7 +3,9 @@
 // copy puts the built-in one back.
 
 import { HubError } from './conversations.ts'
-import { BoardError, MAX_BOARDS, OVERVIEW, OVERVIEW_ID, parseBoard, type Board } from '../domain/insights-boards.ts'
+import { BoardError, BUILT_IN_BOARDS, MAX_BOARDS, parseBoard, type Board } from '../domain/insights-boards.ts'
+
+const builtIn = (id: string) => BUILT_IN_BOARDS.some((b) => b.id === id)
 
 interface Doc<T> {
   read(): T | null
@@ -26,10 +28,10 @@ export class InsightsBoards {
     return Array.isArray(boards) ? boards : []
   }
 
-  /** The Overview first (the user's copy if they changed it), then the others as they were made. */
+  /** The built-in boards first, Overview leading (the user's copy if they changed one), then the others as they were made. */
   list(): Board[] {
     const all = this.stored()
-    return [all.find((b) => b.id === OVERVIEW_ID) ?? OVERVIEW, ...all.filter((b) => b.id !== OVERVIEW_ID)]
+    return [...BUILT_IN_BOARDS.map((b) => all.find((x) => x.id === b.id) ?? b), ...all.filter((b) => !builtIn(b.id))]
   }
 
   get(id: string): Board {
@@ -48,7 +50,7 @@ export class InsightsBoards {
     }
     const all = this.stored()
     const at = all.findIndex((b) => b.id === id)
-    if (at < 0 && all.filter((b) => b.id !== OVERVIEW_ID).length >= MAX_BOARDS && id !== OVERVIEW_ID) {
+    if (at < 0 && all.filter((b) => !builtIn(b.id)).length >= MAX_BOARDS && !builtIn(id)) {
       throw new HubError(400, `There are already ${MAX_BOARDS} boards; remove one first`)
     }
     // Who made it and what was asked stay when a change doesn't say (a hand edit keeps "You asked: …").
@@ -66,7 +68,7 @@ export class InsightsBoards {
     const all = this.stored()
     const rest = all.filter((b) => b.id !== id)
     if (rest.length === all.length) {
-      if (id === OVERVIEW_ID) return
+      if (builtIn(id)) return
       throw new HubError(404, `No board "${id}"`)
     }
     this.d.doc.write({ boards: rest })

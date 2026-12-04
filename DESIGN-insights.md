@@ -1,10 +1,10 @@
 # Insights: traces, boards and experiments (design + contract)
 
-Status: phase 1 contract, 2026-12-04. Phase 1 = trace core, collectors, trace viewer, Insights page, agent
-access. Phase 2 = checks, judge, thumbs and experiments (only the parts the contract must leave room for are
-described here).
+Status: phase 1 contract, 2026-12-04; phase 2 scores contract (checks, judge, thumbs: §12) added 2026-12-04.
+Phase 1 = trace core, collectors, trace viewer, Insights page, agent access. Phase 2 = checks, judge, thumbs
+(§12) and experiments (built against §12's shapes).
 
-This file is the contract the phase 1 workers build against. Change it only through the Insights lead
+This file is the contract the Insights workers build against. Change it only through the Insights lead
 (integrator); every change lands here first, in the same commit as the code that needs it.
 
 ## 1. What it is
@@ -66,6 +66,7 @@ type TextRef =
   | { kind: 'message'; chat: string; id: string }        // a chat message (the Assistant's, a worker's)
   | { kind: 'file'; path: string }                        // a brief file, under the user's home
   | { kind: 'step'; chat: string; id: string; index: number } // one step of a reply (its masked command)
+  | { kind: 'report'; worker: string; index: number }    // a worker's status report line (phase 2: handoff spans)
 
 interface Span {
   traceId: string            // e.g. "job:<workerId>" or "turn:<chatId>:<messageId>"; any unique string
@@ -135,7 +136,7 @@ interface Trace {
   project: string | null     // the folder's last part ("my-app"), never a full path
   chat: string | null        // the chat id (the Assistant's, or the worker's chat)
   worker: string | null      // the worker id, for jobs
-  startedBy: 'user' | 'worker' | 'monitor' | 'assistant' | null
+  startedBy: 'user' | 'worker' | 'monitor' | 'assistant' | 'experiment' | null   // experiment: §13
   start: number
   end: number | null
   status: SpanStatus
@@ -219,8 +220,8 @@ CREATE TABLE daily (
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);  -- 'fixture' = '1' when loaded from the fixture
 ```
 
-Phase 2 adds (version 2, not created in phase 1): `annotations(trace_id, span_id, name, value, label, reason,
-source 'check'|'judge'|'you', at_ms)` and the experiment tables.
+Phase 2 (schema version 2) adds the `annotations` table (§12.5); a version-1 file is upgraded in place on
+open. Experiments keep no tables here: they live in `<STATE_DIR>/experiments.json` (§13).
 
 ### Writing
 
@@ -263,21 +264,23 @@ At start and then every hour: delete traces (and their spans and links) whose `s
 
 ## 5. Read model: views for boards and checks
 
-Boards and checks never write SQL. A query is a small JSON spec over five named views; the store turns it into
+Boards and checks never write SQL. A query is a small JSON spec over seven named views; the store turns it into
 a parameterised SELECT on the read-only connection. Unknown views, fields or measures are refused with a 400
 that names what is allowed.
 
 | View | One row per | Fields |
 |---|---|---|
-| `jobs` | worker trace | traceId, title, role, engine, model, project, startedBy, start, end, status, outcome, durationMs, activeMs (duration − wait), modelMs, toolMs, waitMs, waitYouMs, spawnMs, llmCalls, toolCalls, tokensIn, tokensOut, tokensCached, contextPeak, contextWindow, skills |
+| `jobs` | worker trace | traceId, title, role, engine, model, project, startedBy, start, end, status, outcome, durationMs, activeMs (duration − wait), modelMs, toolMs, waitMs, waitYouMs, spawnMs, llmCalls, toolCalls, tokensIn, tokensOut, tokensCached, contextPeak, contextWindow, skills, checks (`pass` \| `fail` \| null: not checked), checksFailed, score (judge, 1–5), thumbs (1 \| -1 \| null) |
 | `turns` | `turn` span (Assistant turns and worker turns) | traceId, spanId, chat (`assistant` or `worker`), role, engine, model, effort, startedBy, start, durationMs, ttftMs (first LLM's), llmCalls, toolCalls, tokensIn, tokensOut, contextUsed (last), contextWindow |
 | `spans` | span | traceId, spanId, kind, op, name, role, engine, model, start, durationMs, status, tool, category, skill, waitingOn, report, tokensIn, tokensOut, tokensCached, ttftMs, contextUsed, exitCode |
 | `skills` | `skill` span | traceId, skill, role, engine, model, project, start |
+| `checks` | check result (§12) | traceId, title, role, engine, model, project, start (the job's), check, result, reason, at |
+| `scores` | judged job (§12) | traceId, title, role, engine, model, project, start (the job's), judge, rubric, score, thumbs |
 | `daily` | daily total row | day, kind, role, engine, model, traces, llmCalls, toolCalls, tokensIn, tokensOut, tokensCached, durationMs, modelMs, toolMs, waitMs, waitYouMs |
 
 ```ts
 interface InsightsQuery {
-  from: 'jobs' | 'turns' | 'spans' | 'skills' | 'daily'
+  from: 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores'
   /** Grouped: measures per group. Absent: plain rows (fields). */
   measures?: Measure[]               // e.g. ['count', 'p50:durationMs', 'sum:tokensOut']
   by?: GroupBy | null                // role | engine | model | project | skill | tool | category | op | kind | status | outcome | day | hour
@@ -319,10 +322,19 @@ result when nothing is recorded; the store being unusable (disk, corrupt file) a
 | GET | `/insights/boards` | | `{ boards: Board[] }` (Overview first) | row 4 |
 | GET / PUT / DELETE | `/insights/boards/:id` | PUT: `Board` | the board / `{ ok: true }`; PUT on the Overview saves your own copy; DELETE on it drops that copy, so the built-in one shows again (it can't be removed); a PUT without `createdBy`/`asked` keeps the board's earlier ones | row 4 |
 | POST | `/insights/spans` | `{ spans?: SpanInput[], traces?: TraceInput[], links?: TraceLink[] }` (≤ 1000 items) | 202 `{ ok: true }`; bearer key only | row 2 |
+| GET | `/insights/traces/:id` (phase 2) | | adds `scorecard: Scorecard \| null` (null for Assistant turns) | row 6 |
+| GET | `/insights/checks` | | `{ checks: Check[] }` built-in ones first, as shipped in order, then yours | row 6 |
+| GET / PUT / DELETE | `/insights/checks/:id` | PUT: `Check` | the check / `{ ok: true }`; PUT on a built-in saves your copy; DELETE on a built-in puts it back as shipped (turn one off with `on: false`) | row 6 |
+| POST | `/insights/checks/run` | `{ traceId?: string, since?: string, check?: Check }` | `{ jobs: number, results: CheckResult[] }` §12.2 | row 6 |
+| PUT | `/insights/traces/:id/thumbs` | `{ value: 'up' \| 'down' \| null, note?: string }` | `Scorecard` | row 6 |
+| POST | `/insights/traces/:id/judge` | `{ model?: string }` | 202 `{ judge: JudgeScore }` (queued) | row 6 |
+| GET / PUT | `/insights/judge` | PUT: `Partial<JudgeSettings>` | `JudgeInfo` §12.3 | row 6 |
+| POST | `/insights/judge/estimate` | `{ traceIds: string[], model?: string }` (≤ 50) | `JudgeEstimate` | row 6 |
 
 Live updates: after a flush that changed anything, the hub broadcasts `insights` on `/stream`
 (`{ at: <ms>, traces: [<changed trace ids, at most 50>] }`), at most once every 5 s. Open boards and an open
-trace re-fetch on it; nothing else listens.
+trace re-fetch on it; nothing else listens. A scorecard change (checks ran, a judge score landed, thumbs) is
+broadcast the same way with the trace's id.
 
 ## 7. CLI and the limeade-insights skill (row 5)
 
@@ -344,6 +356,25 @@ limeade insights panel add <board> '<Panel JSON>'|@file|- [--at <n>]
 limeade insights panel edit <board> <panel> '<changes JSON>'|@file|-   query keys merge; null removes one
 limeade insights panel remove <board> <panel>
 ```
+
+Phase 2 (row 6, §12):
+
+```
+limeade insights checks [--json]                        every check, on or off, and what it looks at
+limeade insights check show <id> [--json]
+limeade insights check set <id> '<Check JSON>'|@file|-  tried on the last 7 days of jobs first; --by, --asked as for boards
+limeade insights check try '<Check JSON>'|@file|- [--trace <id> | --since 7d]   results, nothing saved
+limeade insights check remove <id>                      a built-in goes back to as shipped
+limeade insights checks run [--trace <id> | --since 7d] run the checks that are on, and save the results
+limeade insights scores <traceId> [--json]              a job's scorecard: checks, judge score, thumbs
+limeade insights judge [--json]                         judge settings, models, queue
+limeade insights judge set '<Partial JudgeSettings JSON>'
+limeade insights judge run <traceId> [--model <engine:model>]
+limeade insights judge estimate <traceId>… [--model <engine:model>]
+```
+
+Failing checks and scores are also plain queries (`from: 'checks'`, `from: 'scores'`, or the `checks` /
+`score` fields of `jobs`), so boards and `query` cover them. Thumbs are the user's own: no CLI.
 
 `board set` and `panel add|edit|remove` also take `--by <who>` and `--asked "<text>"`, which set the board's
 `createdBy` and `asked` (§8); left out, the board keeps what it had.
@@ -373,11 +404,12 @@ interface Board {
 interface Panel {
   id: string                 // [a-z0-9-]{1,40}, unique on the board
   title: string              // <= 80
-  chart: 'number' | 'line' | 'bar' | 'table' | 'stack' | 'jobs'
+  chart: 'number' | 'line' | 'bar' | 'table' | 'stack' | 'jobs' | 'failing'
   query: InsightsQuery
   /** number: which measure is the big figure, and an optional second line ("p90", "of window"). */
   note?: string              // <= 80, shown small under the title
   width?: 'full' | 'half'    // default: number half, others full
+  link?: string              // phase 2: a board id; the panel shows "See …›" that opens it
 }
 ```
 
@@ -387,13 +419,17 @@ interface Panel {
 - `stack`: one bar split by group (where worker time goes).
 - `table`: rows as they come.
 - `jobs`: plain `jobs` rows drawn as the recent-jobs cards (title, asked, time split, chips).
+- `failing` (phase 2): plain `checks` rows with `result: 'fail'`, drawn grouped by check, newest first, each
+  row opening its trace (mock-up 26). The board shows Role and Rule chips that narrow the query.
 
 The built-in Overview (defined in code, `src/domain/insights-boards.ts`, row 4) is: message → worker working
 (p50 spawnMs), Assistant reply (p50 / p90 turn durationMs, chat assistant), worker job active (p50 activeMs,
 plus waitYouMs), Assistant context (last contextUsed of contextWindow), where worker time goes (stack of
 spans.durationMs by category plus model time), recent jobs, by role (jobs count, p50 durationMs, avg llmCalls
 by role), slowest tools (p50 span durationMs by tool), skills loaded (skills count by skill), trends by day
-(daily).
+(daily). Phase 2 adds, after slowest tools, "Jobs passing all checks" (stack of jobs count by `checks`, `link:
+'failing-checks'`), and a second built-in board `failing-checks` ("Failing checks", one `failing` panel over 7
+days). Built-in boards are listed first and follow the Overview's rules (PUT keeps your copy, DELETE restores).
 
 The board shows who made it: `asked` as "You asked: …", and `createdBy` other than "you" as "made by …". The
 app sets `createdBy: "you"` on boards made by hand; agents pass `--by` and `--asked` (§7).
@@ -411,7 +447,7 @@ Load it into a **throwaway** state folder, never the live one:
 
 ```
 node test/fixtures/load-insights.ts /tmp/limeade-ui-state     # writes /tmp/limeade-ui-state/traces.db
-STATE_DIR=/tmp/limeade-ui-state CONFIG_DIR=/tmp/limeade-ui-config PORT=8899 node src/main.ts
+HOME=/tmp/limeade-ui-home STATE_DIR=/tmp/limeade-ui-state CONFIG_DIR=/tmp/limeade-ui-config PORT=8899 node src/main.ts
 ```
 
 The loader refuses a folder whose traces.db already holds non-fixture data, and marks the file
@@ -431,10 +467,243 @@ The loader refuses a folder whose traces.db already holds non-fixture data, and 
 | collectors (`src/app/trace-*.ts`) | ACP events, fleet spawn/handoff, Claude/Codex session files | 2 |
 | `public/insights*.js` | Insights page, trace viewer, Settings switch | 3, 4 |
 | `src/cli/insights.ts`, `defaults/skills/limeade-insights` | agent access | 5 |
+| `src/domain/insights-checks.ts` | §12 types, check parsing, rules (pure: a trace in, results out), rubric, judge prompt and answer parsing | 6 |
+| `src/app/insights-scores.ts` | `Scorecards`: checks file, run on finish and on demand, judge queue, thumbs, bell items | 6 |
+| `public/insights-checks.js` | job Checks tab (25, 38), failing checks (26), a check (27), judge settings | 6 |
 
 ## 11. Limits
 
 - Debug mode off: no visible change anywhere; the only cost is the batched writer.
-- No text leaves its own store; no network calls; no telemetry.
+- No text leaves its own store; no network calls; no telemetry. The one exception is the judge (§12.3): opt-in,
+  it sends a job's brief, last report and masked step list to the judge model the user picked, on the user's
+  own engine (the same place the job itself ran).
 - `detail` is masked by the same masking the activity rows use before it reaches the sink (collectors' job),
   and the store cuts it to 200 characters regardless.
+
+## 12. Phase 2: checks, judge and thumbs (the scores contract)
+
+A finished worker job gets a **scorecard**: each **check** (a rule over its trace) passed, failed or didn't
+apply; optionally a **judge score** from a model reading the job against a versioned rubric; and the user's
+**thumbs**. Experiments (row 7) compare runs by the same scorecard. Types live in `src/domain/insights-checks.ts`.
+
+### 12.1 Checks
+
+```ts
+/** Which spans a rule looks at. Every key given must match; patterns are case-insensitive regexes, <= 200 chars. */
+interface SpanMatch {
+  op?: SpanOp | SpanOp[]
+  category?: ToolCategory | ToolCategory[]
+  tool?: string | string[]
+  skill?: string | string[]
+  name?: string              // pattern on the span's name
+  detail?: string            // pattern on the masked detail (the command, the file)
+  status?: SpanStatus
+  label?: string             // <= 60, how results name it: "edit to a code file"; default from category/tool/op
+}
+
+type CheckRule =
+  /** The job's last report with this state (default 'done') has text matching `text`. N/a: never reported it. */
+  | { type: 'report'; state?: string; text: string }
+  /** After the last span matching `after`, a span matching `require` ran (and before the last done report).
+   *  N/a: nothing matched `after` ("no code edits"). Tests after the last edit; a screenshot after a UI change. */
+  | { type: 'after'; after: SpanMatch; require: SpanMatch }
+  /** Each listed skill whose `when` (pattern on the job's title; absent = always) matches was loaded. N/a: none apply. */
+  | { type: 'skills'; require: { skill: string; when?: string }[] }
+  /** Each given figure of the job is at most this. contextPct = contextPeak / contextWindow × 100. */
+  | { type: 'limits'; max: Partial<Record<'durationMs' | 'activeMs' | 'llmCalls' | 'toolCalls' | 'tokensIn' | 'tokensOut' | 'contextPeak' | 'contextPct', number>> }
+  /** At least minPct % of tool calls ran side by side with another (overlapping in time). N/a: fewer than minCalls (default 10). */
+  | { type: 'parallel'; minPct: number; minCalls?: number }
+  /** The number of spans matching `match` is within [min, max]. N/a: `when` given and no span matches it. */
+  | { type: 'count'; match: SpanMatch; min?: number; max?: number; when?: SpanMatch }
+
+interface Check {
+  id: string                 // [a-z0-9-]{1,40}
+  name: string               // <= 80: "Ran tests before saying done"
+  roles: string[]            // role names as agents report them; [] = every role ("Applies to")
+  rule: CheckRule
+  on: boolean                // "Run on every finished job"
+  notify: boolean            // "Tell me when it fails": a bell item, never a push notification
+  builtIn?: boolean          // set by the hub: shipped with Limeade (DELETE puts it back as shipped)
+  createdBy?: string         // <= 40, as for boards
+  asked?: string             // <= 300, as for boards
+  updated?: number           // set by the hub
+}
+```
+
+Stored in `<STATE_DIR>/insights-checks.json` (`{ checks: Check[], judge: JudgeSettings }`), not traces.db. At
+most 40 checks. Shipped (built-in), generic for any roles: `left-open` (report done with "Left open:"),
+`tests-before-done` (a `test` or `build` tool after the last edit to a code file), `screenshot-ui` (a
+`screenshot` tool after the last edit to a UI file), `batches` (parallel, 10 %), `limits` (40 min active, 150
+model calls), `skills` (no skills required until you add some: n/a). A PUT that changes `rule` is tried on the
+last 7 days of jobs first; a rule that can't be read is a 400 that says why.
+
+### 12.2 Check results
+
+```ts
+type CheckOutcome = 'pass' | 'fail' | 'na' | 'error'
+
+interface CheckResult {
+  traceId: string
+  check: string              // the check's id
+  name: string               // its name when it ran
+  result: CheckOutcome       // na: the rule didn't apply ("no code edits"); error: it couldn't run (says why)
+  reason: string             // <= 120, plain words, no commands or text: "21.7 min · 129 calls", "no test ran after the last edit"
+  detail?: string | null     // <= 200, masked evidence (the command, the matching report line); only with text=1
+  spanId?: string | null     // the span it points at, if one
+  rev: string                // the rule's revision (a short hash) when it ran, so a result from an older rule shows as such
+  at: number
+}
+
+interface CheckSummary { total: number; passed: number; failed: number; errors: number }  // passed counts 'na': "5 of 6 checks"
+```
+
+- **When**: every check that is `on` and applies to the job's role runs when a job trace ends (its `end` is
+  set; a reopened job that ends again runs again, replacing the results), and on demand (`POST
+  /insights/checks/run`, `limeade insights checks run`). Running jobs are not checked.
+- `POST /insights/checks/run`: `traceId` = one job; else `since` (default `"24h"`, max `"30d"`, at most 500
+  jobs). Without `check`, every check that's on runs and results are saved. With `check` (a draft, need not be
+  saved) only it runs and nothing is saved: the way to try a rule.
+- Rules are pure functions of the trace, its spans and its report lines (`domain/insights-checks.ts`
+  `runCheck(check, job)`); report text is read in process through the `report` TextRef and never stored, only
+  the masked matching line as `detail`.
+- A failing check with `notify` adds one bell item per job ("<check name> failed" / "<job title>: <reason>"),
+  never a push.
+
+### 12.3 Judge
+
+```ts
+interface Rubric {
+  version: number            // goes up by one whenever criteria change; scores keep the version they used
+  criteria: { id: string; name: string; ask: string }[]   // 1–8; id [a-z0-9-]{1,40}, name <= 40, ask <= 300
+}
+/** Built in, version 1: did-what-was-asked "Did what was asked", right-tools "Right skills and tools",
+ *  no-waste "No wasted steps", checked-claims "Claims it checked". */
+
+interface JudgeSettings {
+  model: string | null       // "<engine>:<model>": "claude:haiku", "local:qwen2.5-7b"; null = the default
+  roles: string[]            // judge every finished job of these roles; [] = only when asked; ['*'] = all. Opt-in.
+  rubric: Rubric
+}
+
+type JudgeErrorCode = 'no-model' | 'signed-out' | 'unavailable' | 'bad-answer'
+interface JudgeScore {
+  traceId: string
+  state: 'queued' | 'running' | 'done' | 'error'
+  model: string              // engine:model it ran (or will run) on
+  rubric: number             // the rubric version
+  score: number | null       // mean of the criteria, one decimal, 1–5
+  criteria: { id: string; name: string; score: number; why: string }[]   // score 1–5 in halves; why <= 200
+  summary: string | null     // <= 300: "Fixed and verified; lost time restarting a scratch server 4 times."
+  error: { code: JudgeErrorCode; message: string } | null   // state 'error', or 'queued' waiting to retry
+  tokensIn: number | null    // what it took (estimated from length when the engine doesn't say)
+  tokensOut: number | null
+  at: number
+}
+
+interface JudgeInfo {
+  settings: JudgeSettings
+  default: string | null     // the model used when settings.model is null; null: none available
+  models: { id: string; label: string; local: boolean }[]   // what can judge here
+  queued: number
+  problem: { code: JudgeErrorCode; message: string } | null // the last run's failure, while it lasts
+}
+
+interface JudgeEstimate {
+  model: string | null
+  jobs: number
+  tokensIn: number           // about, all jobs together
+  tokensOut: number
+  plan: 'subscription' | 'local' | null   // where the tokens come from: your engine's plan, or this computer
+}
+```
+
+- **Default model**: the cheapest capable one the user has: `claude:haiku` when Claude is set up here, else the
+  first local model, else none (`no-model`: checks still run, the judge waits).
+- **What it reads**: the brief (the trace's `ref`), the last report line, and an outline of the job (each
+  step's category, tool, masked detail, time, exit code; skills; totals), cut to ~24k characters (the outline is
+  shortened first). One one-shot call, no tools, through the `OneShot` port (`src/ports.ts`), on the user's
+  own engine.
+- **Queue**: one at a time. A failure the user can fix (`signed-out`, `unavailable`, `no-model`) leaves the score
+  `queued` with its `error` and retries when the hub hears the sign-in is back, or every 10 min (at most 6
+  tries); `bad-answer` retries once, then `error`. Mock-up 38: "No judge score yet… Scores are queued and fill
+  in after." with Renew token / Pick another judge.
+- A Claude auth failure is also reported to Claude's sign-in health (one bell item, as monitors do).
+- Cost is shown before anything runs: `POST /insights/judge/estimate` (the setup screen of experiments uses it,
+  and the job's "Score this job" and the judge settings show it).
+
+### 12.4 Thumbs
+
+```ts
+interface Thumbs { traceId: string; value: 'up' | 'down'; note: string | null; at: number }   // note <= 200
+
+interface Scorecard {
+  traceId: string
+  checks: CheckResult[]      // in the order of the checks list
+  summary: CheckSummary | null   // null: not checked yet (running, or finished before checks existed)
+  judge: JudgeScore | null
+  thumbs: Thumbs | null
+}
+```
+
+"Good job" / "Not right" under the judge card (mock-up 25); tapping the chosen one again clears it.
+
+### 12.5 Storage (traces.db, schema version 2)
+
+```sql
+CREATE TABLE annotations (
+  trace_id TEXT NOT NULL,
+  source TEXT NOT NULL,          -- 'check' | 'judge' | 'you'
+  name TEXT NOT NULL,            -- check: the check's id; judge: 'score'; you: 'thumbs'
+  span_id TEXT,                  -- check: the span it points at
+  value REAL,                    -- check: 1 pass, 0 fail, null na/error; judge: the score; thumbs: 1 / -1
+  label TEXT,                    -- check: the CheckOutcome; judge: the state; thumbs: up / down
+  reason TEXT,                   -- check: reason; judge: summary; thumbs: note
+  detail TEXT,                   -- check: masked evidence (text=1 only)
+  version TEXT,                  -- check: rule revision; judge: the rubric version ("1")
+  data TEXT,                     -- check: {"name"}; judge: {"model","criteria","error","tokensIn","tokensOut","tries"}
+  at_ms INTEGER NOT NULL,
+  PRIMARY KEY (trace_id, source, name)
+);
+CREATE INDEX annotations_label ON annotations(source, label);
+```
+
+Annotations go when their trace goes (retention §4). Running a job's checks replaces all its `check` rows
+(a check removed since leaves no stale row). Experiment runs are ordinary job traces: their scorecards use the
+same rows, and the experiments worker calls the same app methods (`Scorecards.runChecks(traceId)`,
+`.judge(traceId, { model })`, `.scorecard(traceId)`, `.estimate(traceIds, model)`) rather than HTTP.
+
+### 12.6 Screens (Debug mode only, mock-ups 25–27, 38)
+
+- A job's page gets **Timeline / Checks / Details** (Details: what was asked and the facts). Its subtitle shows
+  "5 of 6 checks · judge 4.6" (or "judge waiting"). Checks: one row per result (✓ pass, ✕ fail, grey ✓ n/a),
+  reason under the name and, with Debug text, the evidence; then the judge card (model · rubric vN, the score
+  "of 5", each criterion, the summary, thumbs), or "Score this job" with its estimate, or the error card (38).
+- **Failing checks** (26): the built-in `failing-checks` board; chips 7 days / Role / Rule; groups by check.
+- **A check** (27): Name, Applies to, Passes when (the rule in words), Failing jobs (n in 7 days); switches Run
+  on every finished job / Tell me when it fails; "Ask the Assistant to change this rule". Reached from a
+  result row, a failing group's header, and Settings › Debug › Checks (the list, plus Judge settings).
+
+## 13. Phase 2: experiments
+
+Re-run a finished worker job from its brief under changed setups and compare (mock-ups 28–35, 37). Full
+design: `DESIGN-experiments.md`. What the rest of Insights must know:
+
+- **Traces.** Each run is a job-like trace: `traceId = "exp:<experiment>:<run>"`, `kind: 'job'`,
+  `startedBy: 'experiment'`, a root `job` span ("Experiment run") and the run's turn under it, written by the
+  same collector (`TurnStart.kind: 'experiment'`). The trace viewer opens them as usual.
+- **Kept out.** Every trace whose id starts with `exp:` is left out of the five query views (§5), the daily
+  totals, `GET /insights/traces` and so boards, the Overview and the trace list: they show real work only.
+  `POST /insights/spans` can't write `startedBy: 'experiment'`.
+- **Scores.** Run traces get scorecards like any job (§12): checks run as they end, and the experiment asks
+  `Scorecards.runChecks / judge / scorecard / estimate` in process. Their failing checks never ring the bell.
+- **Storage.** `<STATE_DIR>/experiments.json` (experiments, setups, runs, the judge's verdict, applied lines);
+  run copies in a private folder under the system temp folder, deleted as each run ends.
+- **HTTP** (normal sign-in, Debug-mode UI only), under `/insights/experiments`: `GET` (list + `sandbox`: null
+  or why experiments can't run here), `POST` (create and start), `GET jobs?q=`, `GET options?trace=`,
+  `GET estimate?trace=&runs=&judge=1`, `GET /:id` (the experiment, labels, caps, the compare columns, marks,
+  failed checks, rubric), `POST /:id/stop`, `POST /:id/runs/:run/retry`, `GET /:id/apply?setup=` (the diff and
+  its hash), `POST /:id/apply {setup, hash}`, `POST /:id/undo`. Live: `experiment` on `/stream` (`{ ids }`).
+- **Safety** (enforced by the engine, not the prompt): only Claude Code (on Claude or local models) runs
+  experiments, with its OS sandbox required (`sandbox.failIfUnavailable`; bubblewrap + socat on Linux,
+  Seatbelt on macOS), no network, writes only in the copy, no MCP servers, hooks, user settings or keys, every
+  permission prompt answered no, a time and output-token cap. No OS sandbox: experiments refuse to start.

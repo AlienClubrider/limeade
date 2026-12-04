@@ -620,6 +620,16 @@ export class Conversations extends EventEmitter {
     await this.notify({ kind: 'needs', title: a.title, body: a.body, chatId: `monitor:${monitorId}`, inboxId: item?.id })
   }
 
+  /**
+   * Insights checks that failed on a job, for checks set to tell the user: one bell item per job (a newer run
+   * replaces it, null clears it), and no notification: a failing check is never worth a buzz.
+   */
+  async checkAlert(traceId: string, a: { title: string; body: string } | null): Promise<void> {
+    const open = this.d.inbox?.all().some((i) => i.kind === 'check' && i.traceId === traceId)
+    if (open) await this.clearInbox((i) => i.kind === 'check' && i.traceId === traceId)
+    if (a) await this.addInbox({ kind: 'check', traceId, ...a })
+  }
+
   private async addInbox(item: Omit<InboxItem, 'id' | 'at'>): Promise<InboxItem | null> {
     if (!this.d.inbox) return null
     const saved: InboxItem = { ...item, id: randomUUID(), at: this.now().toISOString() }

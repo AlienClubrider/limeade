@@ -117,10 +117,18 @@ export interface TurnRequest {
   lean?: { mcpServers: readonly string[] }
   /** Extra environment for this turn's agent (a worker's FLEET_SLUG). */
   env?: Record<string, string>
+  /**
+   * An experiment run: Claude Code's settings that turn its OS sandbox on (no network, writes only in cwd,
+   * refuses to start without it), and the whole environment the engine gets (nothing else is inherited). No
+   * user or project settings, hooks or MCP servers load. Engines that can't enforce this must not be given it.
+   */
+  sandbox?: { settings: Record<string, unknown>; env: Record<string, string> }
   /** This turn's own time limit (a worker's); the engine's own limit when absent. */
   timeoutMs?: number
   signal: AbortSignal
   onEvent: (e: EngineEvent) => void
+  /** Each model call's output tokens so far (`call` is its message id), as they stream; engines that can't tell never call it. */
+  onUsage?: (u: { call: string; out: number }) => void
   /** What happened when, for Insights traces; engines that can't tell never call it. */
   onTrace?: (s: TraceSignal) => void
   /** The turn is running somewhere that outlives the hub; `handle` picks it up again (reattach). */
@@ -486,4 +494,30 @@ export interface TraceSink {
   /** A trace started or changed: upsert; the store keeps the totals itself. */
   trace(t: import('./domain/traces.ts').TraceInput): void
   link(l: import('./domain/traces.ts').TraceLink): void
+}
+
+// ---------- Insights experiments ----------
+
+/** Throwaway copies of a job's folder for experiment runs. */
+export interface RunWorkspace {
+  /** The commit the folder was at when the job started (worked out from its time); null: not a git folder. */
+  startCommit(folder: string, at: number): Promise<string | null>
+  /** A copy at `<dest>/work`: a clone at `commit` with no remotes, or a plain copy when commit is null. */
+  prepare(folder: string, commit: string | null, dest: string): Promise<void>
+  /** What the run changed since `base` ("2 files changed, 9 insertions(+)"), before the copy goes. */
+  diffStat(dest: string, base: string | null): Promise<string | null>
+  remove(dest: string): Promise<void>
+}
+
+/** Whether runs can be fenced in by an OS sandbox here: null when they can, else why not. */
+export interface SandboxCheck {
+  problem(): Promise<string | null>
+}
+
+/** The checks worker's Scorecards (DESIGN-insights.md §12.5), as experiments use it. */
+export interface RunScores {
+  runChecks(traceId: string): Promise<unknown>
+  judge(traceId: string, o?: { model?: string | null }): Promise<unknown>
+  scorecard(traceId: string): Promise<import('./domain/insights-checks.ts').Scorecard | null> | import('./domain/insights-checks.ts').Scorecard | null
+  estimate(traceIds: string[], model?: string | null): Promise<import('./domain/insights-checks.ts').JudgeEstimate> | import('./domain/insights-checks.ts').JudgeEstimate
 }

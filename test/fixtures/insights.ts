@@ -191,7 +191,7 @@ export function insightsFixture(now: number): InsightsFixture {
     if (!running) {
       turn.end = end
       turn.status = j.outcome === 'failed' ? 'error' : 'ok'
-      span(traceId, 'handoff', 'job', 'AGENT', 'handoff', `Handoff: ${j.outcome}`, end!, end! + r.int(2, 9) * SEC, { report: j.outcome! })
+      span(traceId, 'handoff', 'job', 'AGENT', 'handoff', `Handoff: ${j.outcome}`, end!, end! + r.int(2, 9) * SEC, { report: j.outcome!, ref: { kind: 'report', worker: traceId.slice(4), index: 0 } })
       const caused = assistantTurn(msg++, end! + 10 * SEC, { startedBy: 'worker' })
       links.push({ from: { traceId, spanId: 'handoff' }, to: { traceId: caused.traceId, spanId: 'turn' }, kind: 'caused' })
       const root = spans.find((s) => s.traceId === traceId && s.spanId === 'job')!

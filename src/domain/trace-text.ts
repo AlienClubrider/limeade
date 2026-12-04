@@ -6,6 +6,7 @@ export type TextRef =
   | { kind: 'message'; chat: string; id: string }
   | { kind: 'file'; path: string }
   | { kind: 'step'; chat: string; id: string; index: number }
+  | { kind: 'report'; worker: string; index: number }
 
 /** The most text /insights/text answers with. */
 export const TEXT_MAX = 20_000
@@ -22,6 +23,9 @@ export function parseTextRef(json: string | null): TextRef | null {
   if (r.kind === 'message' && id(r.chat) && id(r.id)) return { kind: 'message', chat: r.chat, id: r.id }
   if (r.kind === 'step' && id(r.chat) && id(r.id) && Number.isInteger(r.index) && (r.index as number) >= 0) {
     return { kind: 'step', chat: r.chat, id: r.id, index: r.index as number }
+  }
+  if (r.kind === 'report' && id(r.worker) && Number.isInteger(r.index) && (r.index as number) >= 0) {
+    return { kind: 'report', worker: r.worker, index: r.index as number }
   }
   if (r.kind === 'file' && typeof r.path === 'string' && r.path.length > 0 && r.path.length <= 1000 && !r.path.includes('\0')) {
     return { kind: 'file', path: r.path }

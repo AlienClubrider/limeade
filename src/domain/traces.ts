@@ -7,7 +7,9 @@ export type SpanStatus = 'ok' | 'error' | 'unset'
 export type ToolCategory = 'read' | 'edit' | 'test' | 'build' | 'screenshot' | 'server' | 'ci' | 'publish' | 'search' | 'web' | 'delegate' | 'mcp' | 'other'
 export type WaitingOn = 'you' | 'ci' | 'worker' | 'other'
 export type TraceKind = 'job' | 'turn'
-export type StartedBy = 'user' | 'worker' | 'monitor' | 'assistant'
+export type StartedBy = 'user' | 'worker' | 'monitor' | 'assistant' | 'experiment'
+/** Experiment runs' traces start with this; boards, daily totals and the trace list leave them out. */
+export const EXPERIMENT_TRACE = 'exp:'
 
 export const SPAN_KINDS: readonly SpanKind[] = ['AGENT', 'CHAIN', 'LLM', 'TOOL']
 export const SPAN_OPS: readonly SpanOp[] = ['job', 'spawn', 'turn', 'llm', 'tool', 'skill', 'handoff', 'wait', 'step']
@@ -17,6 +19,7 @@ export type TextRef =
   | { kind: 'message'; chat: string; id: string }
   | { kind: 'file'; path: string }
   | { kind: 'step'; chat: string; id: string; index: number }
+  | { kind: 'report'; worker: string; index: number }
 
 export type Attrs = Record<string, string | number | boolean>
 
@@ -218,8 +221,8 @@ export function dayBounds(day: string): [number, number] {
 // ---- Views and queries (boards, checks, the CLI) ----
 
 export type FieldType = 'text' | 'number' | 'time' | 'list'
-export type ViewName = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily'
-export const VIEW_NAMES: readonly ViewName[] = ['jobs', 'turns', 'spans', 'skills', 'daily']
+export type ViewName = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores'
+export const VIEW_NAMES: readonly ViewName[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores']
 
 const T = 'text' as const
 const N = 'number' as const
@@ -229,7 +232,7 @@ export const VIEWS: Record<ViewName, Record<string, FieldType>> = {
   jobs: {
     traceId: T, title: T, role: T, engine: T, model: T, project: T, startedBy: T, start: TM, end: TM, status: T, outcome: T,
     durationMs: N, activeMs: N, modelMs: N, toolMs: N, waitMs: N, waitYouMs: N, spawnMs: N, llmCalls: N, toolCalls: N,
-    tokensIn: N, tokensOut: N, tokensCached: N, contextPeak: N, contextWindow: N, skills: 'list',
+    tokensIn: N, tokensOut: N, tokensCached: N, contextPeak: N, contextWindow: N, skills: 'list', checks: T, checksFailed: N, score: N, thumbs: N,
   },
   turns: {
     traceId: T, spanId: T, chat: T, role: T, engine: T, model: T, effort: T, startedBy: T, start: TM, durationMs: N, ttftMs: N,
@@ -244,11 +247,13 @@ export const VIEWS: Record<ViewName, Record<string, FieldType>> = {
     day: T, kind: T, role: T, engine: T, model: T, traces: N, llmCalls: N, toolCalls: N, tokensIn: N, tokensOut: N, tokensCached: N,
     durationMs: N, modelMs: N, toolMs: N, waitMs: N, waitYouMs: N,
   },
+  checks: { traceId: T, title: T, role: T, engine: T, model: T, project: T, start: TM, check: T, name: T, result: T, reason: T, at: TM },
+  scores: { traceId: T, title: T, role: T, engine: T, model: T, project: T, start: TM, judge: T, rubric: N, score: N, thumbs: N },
 }
 
 /** The fields a view can be grouped by: its text fields, a job's skills, and day/hour (except daily: day). */
 export function groupByFields(view: ViewName): string[] {
-  const text = Object.entries(VIEWS[view]).filter(([k, t]) => t === 'text' && !['traceId', 'spanId', 'title', 'name', 'day'].includes(k)).map(([k]) => k)
+  const text = Object.entries(VIEWS[view]).filter(([k, t]) => t === 'text' && !['traceId', 'spanId', 'title', 'name', 'day', 'reason'].includes(k)).map(([k]) => k)
   if (view === 'jobs') text.push('skill')
   return [...text, ...(view === 'daily' ? ['day'] : ['day', 'hour'])]
 }

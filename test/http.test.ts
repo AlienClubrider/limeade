@@ -585,7 +585,7 @@ test('insights boards: list, save, show and remove over HTTP; a change reaches o
   try {
     const stream = await h.call('/stream', { signal: ctl.signal })
     const reader = stream.body!.getReader()
-    assert.deepEqual((await (await h.call('/insights/boards')).json()).boards.map((b: any) => b.id), ['overview'])
+    assert.deepEqual((await (await h.call('/insights/boards')).json()).boards.map((b: any) => b.id), ['overview', 'failing-checks'])
     const board = { title: 'Speed', panels: [{ id: 'a', title: 'Jobs', chart: 'number', query: { from: 'jobs', measures: ['count'] } }] }
     const put = await h.call('/insights/boards/speed', { method: 'PUT', body: JSON.stringify(board) })
     assert.equal(put.status, 200)

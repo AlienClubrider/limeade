@@ -1,6 +1,6 @@
 ---
 name: limeade-insights
-description: Answer questions about how Limeade's Assistant and workers spend their time, tokens and context, and make or change Insights boards (dashboards of charts). Use when the user asks "how long do my workers take", "why was that slow", "where does the time go", "how many tokens", "which skills get used", "what did that worker do", or asks to make, add to, change or tidy a board or the Overview in Insights.
+description: Answer questions about how Limeade's Assistant and workers spend their time, tokens and context, and make or change Insights boards (dashboards of charts). Use when the user asks "how long do my workers take", "why was that slow", "where does the time go", "how many tokens", "which skills get used", "what did that worker do", or asks to make, add to, change or tidy a board or the Overview in Insights. Also for checks and scores: "which jobs failed their checks", "did the worker run its tests", "add a check that…", "change that rule", "how did the judge score it", "turn the judge on for writers".
 ---
 <!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
 
@@ -33,6 +33,13 @@ If it says Limeade isn't answering, Limeade isn't running: tell the user. Exit c
 {{limeade}} insights panel add <board> '<panel JSON>' [--at <n>]
 {{limeade}} insights panel edit <board> <panel> '<changes JSON>'
 {{limeade}} insights panel remove <board> <panel>
+{{limeade}} insights checks                   # the checks every finished job is held to
+{{limeade}} insights check show|remove <id>
+{{limeade}} insights check try '<check JSON>' [--trace <id> | --since 7d]   # results only, nothing saved
+{{limeade}} insights check set <id> '<check JSON>' --by <who> --asked "<their words>"
+{{limeade}} insights checks run [--trace <id> | --since 24h]
+{{limeade}} insights scores <traceId>         # a job's checks, judge score and the user's thumbs
+{{limeade}} insights judge [set '<settings JSON>' | run <traceId> | estimate <traceId>…]
 ```
 
 Start with `status`. If recording is off or there are no traces, say so and that it's turned on in Settings › Debug mode › Record traces; don't guess numbers. If it says the data is made-up test data, say that too.
@@ -48,6 +55,10 @@ A query reads one **view** and either lists rows or measures groups. Never write
 | `spans` | single step | where time goes (`category`: read, edit, test, build, web, …), which tools fail (`status`, `exitCode`) |
 | `skills` | skill loaded | which skills get used, by whom |
 | `daily` | day total | trends over months (`traces`, tokens, time) |
+| `checks` | one check's result on one job | what fails (`result`: pass, fail, na, error; `check`; `reason`) |
+| `scores` | judged or thumbed job | the judge's `score` (1–5), `judge` model, `rubric` version, `thumbs` (1 up, -1 down) |
+
+`jobs` also has `checks` (`pass`, `fail`, or empty when not checked), `checksFailed`, `score` and `thumbs`.
 
 Shape: `{"from": view, "measures": [...], "by": field, "where": {...}, "since": "7d", "limit": 50}`.
 - `measures`: `count`, or `sum|avg|min|max|p50|p90:<number field>`. Leave measures out to list plain rows (pick `fields`).
@@ -119,6 +130,42 @@ Always pass `--by` (`assistant`, or your role if you're a worker) and `--asked` 
 ```
 
 `panel edit` replaces the keys you give; inside `query` it changes only the keys you give, and `null` removes one. The Overview is built in: changing it keeps the user's own copy, and `board remove overview` puts it back as shipped. Ask before removing a board or panel you didn't just make. Afterwards, tell the user the board's name and that it's in Insights › Boards (it updates by itself).
+
+## Checks and the judge
+
+Every worker job is checked when it ends against **checks**: rules over its trace (did its done report say what's left open, did a test run after the last code edit, a screenshot after a UI edit, limits on time and calls, skills it should load). Results sit with the trace. The **judge** is a model (on the user's own engine, the cheapest by default) that scores a job 1–5 against a rubric; it runs only for roles the user picked or when asked, and it costs tokens, so give the estimate before running it on many jobs. **Thumbs** are the user's own; never set them.
+
+"Which jobs failed their checks this week?"
+```
+{{limeade}} insights query '{"from":"checks","fields":["traceId","title","role","check","reason"],"where":{"result":"fail"},"since":"7d"}'
+```
+"Which check fails most, per role?"
+```
+{{limeade}} insights query '{"from":"checks","measures":["count"],"by":"check","where":{"result":"fail"},"since":"30d"}'
+```
+"How do the judge's scores compare by model?"
+```
+{{limeade}} insights query '{"from":"scores","measures":["count","avg:score"],"by":"model","since":"30d"}'
+```
+
+A check: `{"name": "…", "roles": [...], "rule": {...}, "on": true, "notify": false}`. `roles` empty means every role; `notify` puts a bell item (never a push) on the user's bell when it fails. Rules (`{{limeade}} insights check show tests-before-done` shows a real one):
+
+- `{"type":"report","state":"done","text":"<pattern>"}`: the last report in that state matches the pattern.
+- `{"type":"after","after":<match>,"require":<match>}`: after the last step matching `after`, one matching `require` ran (before the done report). Doesn't apply when nothing matched `after`.
+- `{"type":"skills","require":[{"skill":"<name>","when":"<pattern on the title>"}]}`
+- `{"type":"limits","max":{"activeMs":2400000,"llmCalls":150,"contextPct":80}}` (also durationMs, toolCalls, tokensIn, tokensOut, contextPeak).
+- `{"type":"parallel","minPct":10}`: that share of tool calls ran side by side.
+- `{"type":"count","match":<match>,"min":n,"max":n,"when":<match>}`
+- A match: any of `op`, `category`, `tool`, `skill` (a name or a list), `name`, `detail` (case-insensitive patterns on the step's name or masked command/file), `status`, and `label` (how results name it, like "edit to a code file").
+
+**"Add a check that writers never push"**: try it first, then save it with who asked:
+```
+{{limeade}} insights check try '{"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}' --since 30d
+{{limeade}} insights check set no-push --by assistant --asked "writers should never push" '{"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}'
+```
+To change a built-in check, `check show` it, change what was asked and `check set` the whole thing; `check remove` puts a built-in one back as shipped. Ask before removing a check you didn't just make. Turn one off with `"on": false`.
+
+The judge: `{{limeade}} insights judge` shows its model, which roles it scores by itself, the rubric and what's waiting. `judge set '{"roles":["developer"]}'` (or `["*"]` for all, `[]` for only when asked), `judge set '{"model":"claude:haiku"}'` (`null` = the cheapest here). Changing `rubric.criteria` makes a new rubric version. A score waiting with an error (signed out, no model) fills in by itself once that's fixed; tell the user what to fix.
 
 ## Commands and text
 
