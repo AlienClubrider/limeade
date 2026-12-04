@@ -11,6 +11,7 @@ import type { AdoptWorker, FleetRecords, StartWorker, WorkerSource } from '../po
 import { HubError, type ChatState, type Conversations, type PendingApproval } from './conversations.ts'
 import { pickedByFrom } from '../domain/roles.ts'
 import type { Roles } from './roles.ts'
+import type { TraceCollector } from './trace-collector.ts'
 
 /** What a restarted worker is told when the Assistant gives no words of its own. */
 export const CARRY_ON = 'Your last turn was stopped and restarted. Carry on where you left off.'
@@ -28,6 +29,8 @@ interface Deps {
   engineName?: (id: string) => string | null
   /** A busy worker with no new step or text for this long gets one "stuck" event (default 30 min). */
   stuckMs?: number
+  /** Insights: spawns, status reports and stops as spans. */
+  traces?: TraceCollector | null
   now?: () => number
 }
 
@@ -117,7 +120,8 @@ export class HubWorkers implements WorkerSource {
       const lines = await this.d.records.statusLines(slug)
       const seen = await this.d.records.seen(slug)
       if (lines.length === seen) continue
-      for (const l of lines.slice(Math.min(seen, lines.length))) {
+      for (const [i, l] of lines.slice(Math.min(seen, lines.length)).entries()) {
+        if (!chat.worker!.stopped) this.d.traces?.workerReported({ chatId: chat.id, slug, index: Math.min(seen, lines.length) + i, busy: chat.busy, createdAt: Date.parse(chat.createdAt) || undefined }, l)
         if (reportsToAssistant(l.state, l.text) && !chat.worker!.stopped) await this.d.records.addEvent(slug, 'reported', `${l.state}: ${l.text}`)
         this.d.roles?.reported(slug, l.state)
       }
@@ -151,6 +155,7 @@ export class HubWorkers implements WorkerSource {
     if (persona && !(await this.d.hasPersona(persona, agent))) throw new HubError(400, `There's no agent named ${persona}; use one from the Agents page, or - for none`)
     const taken = new Set(this.workers().map((c) => c.worker!.slug))
     const slug = workerSlug(title, taken)
+    const mark = this.d.traces?.spawnMark()
     const chat = await this.d.conversations.createWorker({
       title,
       worker: { slug, ...(persona ? { persona } : {}) },
@@ -159,6 +164,12 @@ export class HubWorkers implements WorkerSource {
       ...(engineAsk !== undefined ? { agent: engineAsk } : {}),
       ...(modelAsk !== undefined ? { model: modelAsk } : {}),
     })
+    if (mark) {
+      this.d.traces!.workerStarted(mark, {
+        chatId: chat.id, slug, title, role: persona || null, agent: chat.agent ?? 'claude', model: parseModelId(chat.model)?.name ?? chat.model,
+        folder: chat.where?.folder ?? null, briefId: chat.messages.find((m) => m.role === 'user')?.id ?? null, escalates: old?.worker!.slug ?? null,
+      })
+    }
     // Its reports start counting from now.
     await this.d.records.setSeen(slug, (await this.d.records.statusLines(slug)).length)
     if (this.d.roles) {
@@ -170,6 +181,7 @@ export class HubWorkers implements WorkerSource {
     if (old) {
       this.d.roles?.escalated(old.worker!.slug, slug)
       if (!old.worker!.stopped) {
+        this.d.traces?.workerStopped(old.id)
         this.d.conversations.stop(old.id)
         await this.d.conversations.setWorker(old.id, { ...old.worker!, stopped: true })
       }
@@ -181,6 +193,7 @@ export class HubWorkers implements WorkerSource {
   async send(slug: string, text: unknown): Promise<void> {
     const chat = this.bySlug(slug)
     if (!chat || chat.worker!.stopped) throw new HubError(404, 'No such worker')
+    this.d.traces?.workerTold(chat.id)
     await this.d.conversations.send(chat.id, text)
   }
 
@@ -198,6 +211,7 @@ export class HubWorkers implements WorkerSource {
     if (this.d.conversations.stop(chat.id)) {
       for (let i = 0; i < 300 && this.d.conversations.get(chat.id).busy; i++) await new Promise((r) => setTimeout(r, 50))
     }
+    this.d.traces?.workerTold(chat.id)
     await this.d.conversations.send(chat.id, say)
   }
 
@@ -286,6 +300,7 @@ export class HubWorkers implements WorkerSource {
   async stop(id: string): Promise<void> {
     const chat = this.bySlug(id)
     if (!chat) throw new Error('No such worker')
+    this.d.traces?.workerStopped(chat.id)
     this.d.conversations.stop(chat.id)
     await this.d.conversations.setWorker(chat.id, { ...chat.worker!, stopped: true })
     this.d.roles?.stopped(id)

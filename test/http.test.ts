@@ -554,3 +554,52 @@ test('engines, a role\'s combos and the run log over HTTP; a hub without roles s
     none.close()
   }
 })
+
+test('insights text: a message, a brief file under home, and nothing outside home', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hub-text-')))
+  const home = join(root, 'home')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'brief.md'), 'Do the thing')
+  writeFileSync(join(root, 'outside.md'), 'no')
+  const h = await start({ files: new HomeFolderTree(home) })
+  const text = (ref: unknown) => h.call(`/insights/text?ref=${encodeURIComponent(JSON.stringify(ref))}`)
+  try {
+    const chat = await (await h.call('/chats', { method: 'POST', body: '{}' })).json()
+    const sent = await (await h.call(`/chats/${chat.id}/messages`, { method: 'POST', body: JSON.stringify({ text: 'What was asked' }) })).json()
+    assert.deepEqual(await (await text({ kind: 'message', chat: chat.id, id: sent.id })).json(), { text: 'What was asked', truncated: false })
+    assert.equal((await text({ kind: 'message', chat: chat.id, id: 'gone' })).status, 404)
+    assert.equal((await text({ kind: 'step', chat: chat.id, id: sent.id, index: 0 })).status, 404)
+    assert.deepEqual(await (await text({ kind: 'file', path: join(home, 'brief.md') })).json(), { text: 'Do the thing', truncated: false })
+    assert.equal((await text({ kind: 'file', path: join(root, 'outside.md') })).status, 404)
+    assert.equal((await h.call('/insights/text?ref=nope')).status, 400)
+  } finally {
+    h.close()
+  }
+})
+
+test('insights boards: list, save, show and remove over HTTP; a change reaches open pages', async () => {
+  const { InsightsBoards } = await import('../src/app/insights-boards.ts')
+  let data: any = null
+  const h = await start({ boards: new InsightsBoards({ doc: { read: () => data, write: (v: unknown) => { data = v } } }) })
+  const ctl = new AbortController()
+  try {
+    const stream = await h.call('/stream', { signal: ctl.signal })
+    const reader = stream.body!.getReader()
+    assert.deepEqual((await (await h.call('/insights/boards')).json()).boards.map((b: any) => b.id), ['overview'])
+    const board = { title: 'Speed', panels: [{ id: 'a', title: 'Jobs', chart: 'number', query: { from: 'jobs', measures: ['count'] } }] }
+    const put = await h.call('/insights/boards/speed', { method: 'PUT', body: JSON.stringify(board) })
+    assert.equal(put.status, 200)
+    assert.equal((await put.json()).title, 'Speed')
+    let seen = ''
+    while (!seen.includes('event: insights')) seen += new TextDecoder().decode((await reader.read()).value)
+    assert.equal((await (await h.call('/insights/boards/speed')).json()).panels[0].id, 'a')
+    const bad = await h.call('/insights/boards/speed', { method: 'PUT', body: JSON.stringify({ title: 'x', panels: [{}] }) })
+    assert.equal(bad.status, 400)
+    assert.match((await bad.json()).error, /panels\[0\]/)
+    assert.equal((await h.call('/insights/boards/speed', { method: 'DELETE' })).status, 200)
+    assert.equal((await h.call('/insights/boards/speed')).status, 404)
+  } finally {
+    ctl.abort()
+    h.close()
+  }
+})

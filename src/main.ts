@@ -55,10 +55,15 @@ import { modelList } from './app/model-list.ts'
 import { Monitors } from './app/monitors.ts'
 import { AgentMonitorTurns } from './app/monitor-turns.ts'
 import { MonitorFiles, ShellCheck } from './adapters/monitor-files.ts'
+import { InsightsBoards } from './app/insights-boards.ts'
 import { ClaudeHealth } from './app/claude-health.ts'
 import { ClaudeProbe } from './adapters/claude-probe.ts'
 import { ClaudeTokenFile } from './adapters/claude-token-file.ts'
 import { isAuthFailure } from './domain/claude-health.ts'
+import { TraceStore } from './adapters/trace-store.ts'
+import { Insights } from './app/insights.ts'
+import { TraceCollector } from './app/trace-collector.ts'
+import { SessionFiles } from './adapters/session-records.ts'
 
 // limeade.env wins over a variable the service or shell already had (a stale provider key, say).
 applyEnvFiles(process.env, process.execArgv, (path) => {
@@ -367,6 +372,28 @@ function bundledSkills() {
 bundledSkills()
 
 const localTurns = new LocalTurns({ withTools: localWithTools, chatOnly: localModels, usesTools: (m) => localModels.usesTools(m), gate: litellmGate })
+// Insights traces (DESIGN-insights.md): one SQLite file here; collectors write through insights.sink.
+const insights = (() => {
+  let store: TraceStore | null = null
+  let problem: string | undefined
+  try {
+    store = new TraceStore({ file: join(stateDir, 'traces.db'), onFlush: (ids) => insights.flushed(ids) })
+  } catch (err) {
+    problem = (err as Error).message
+    console.error(`traces: can't open traces.db: ${problem}`)
+  }
+  return new Insights({ store, problem, settings })
+})()
+insights.start()
+// Its collectors: the Assistant's and workers' turns, spawns, reports and monitor runs, plus per-call tokens
+// from Claude Code's and Codex's own session files (read only).
+const traces = new TraceCollector({
+  sink: insights.sink,
+  recording: () => insights.settings().recording,
+  records: new SessionFiles({ claudeHome: env.CLAUDE_CONFIG_DIR ? expandHome(env.CLAUDE_CONFIG_DIR, home) : join(home, '.claude'), codexHome: cfg.codexHome ?? join(home, '.codex') }),
+  log: (line) => console.log(line),
+})
+
 const conversations = new Conversations({
   store: new ChatFiles(join(stateDir, 'chats')),
   notices,
@@ -389,6 +416,7 @@ const conversations = new Conversations({
   machineName: cfg.machineName,
   workerTurnTimeoutMs: cfg.workerTurnTimeoutMs,
   workersNotify: cfg.workersNotify,
+  traces,
   // How the Assistant reaches its workers, as it's told in its instructions.
   fleetNotes: fl.kind === 'builtin'
     ? { kind: 'builtin', handoff: fl.handoff ? displayFolder(home, fl.handoff) : null }
@@ -416,6 +444,7 @@ const workers = fl.kind === 'scripts'
       hasPersona: async (id, agent) => (agent !== 'claude' ? (await shared.instructions(id)) !== null : shared.hasAgent(id, 'claude')),
       roles,
       engineName: (id) => registry.nameOf(id),
+      traces,
     })
 
 // Monitors: recurring agent jobs, each run one turn on the Assistant's agent and model (like its workers).
@@ -434,6 +463,11 @@ const monitors = new Monitors({
   defaultFolder: workDir,
   hasAgent: async (id) => (await shared.hasAgent(id, 'claude')) || (await shared.instructions(id)) !== null,
   authFailed: (m) => void claudeHealth.reported('background', { what: `Monitor "${m.name}"`, monitorId: m.id }),
+  traces,
+  runsOn: () => {
+    const a = conversations.get(ASSISTANT_ID)
+    return { agent: a.agent ?? 'claude', model: a.model, effort: a.effort }
+  },
 })
 
 // Claude's sign-in and token: checked now and then, and whenever something fails on them. When one stops
@@ -470,6 +504,8 @@ const subscribers = new SubscriberFile(join(stateDir, 'push-subscribers.json'))
 const watchers = new ChatWatchers()
 const pushOut = new PushOut(subscribers, webPushSender({ subject: cfg.pushSubject, keys: vapid }), console.log, (chatId) => watchers.anyWatching(chatId, Date.now()))
 conversations.on('notice', (n) => void pushOut.notice(n))
+conversations.on('approval', (a: { id: string; chatId: string }) => traces.approval(a.chatId, a.id))
+conversations.on('approval_done', (a: { id: string; decision: string }) => traces.approvalDone(a.id, a.decision))
 
 createHub({
   access,
@@ -506,7 +542,9 @@ createHub({
   workers,
   roles,
   monitors,
+  boards: new InsightsBoards({ doc: new JsonDoc(join(stateDir, 'insights-boards.json')) }),
   claudeHealth,
+  insights,
   shared,
   toolbox: toolboxKey ? { url: cfg.toolboxUrl, key: toolboxKey } : null,
   version,
@@ -517,7 +555,10 @@ createHub({
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.once(sig, () => {
     console.log(`${sig}: handing running turns to the next hub`)
-    void Promise.race([conversations.close(), new Promise((r) => setTimeout(r, 10_000))]).finally(() => process.exit(0))
+    void Promise.race([conversations.close(), new Promise((r) => setTimeout(r, 10_000))]).finally(() => {
+      insights.stop()
+      process.exit(0)
+    })
   })
 }
 

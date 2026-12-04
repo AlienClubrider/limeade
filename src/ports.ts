@@ -34,6 +34,54 @@ export type EngineEvent =
   /** A turn picked up after a hub restart: everything it had said and done so far. */
   | { type: 'resumed'; text: string; steps: Step[] }
 
+/**
+ * What a turn's engine saw, as it happened, for Insights traces (app/trace-collector.ts). `at` is when it
+ * came (ms). No text: only that output came, which tool ran on what, and how much it cost.
+ */
+export type TraceSignal =
+  /** The engine's session is open: the agent is up. */
+  | { type: 'ready'; at: number }
+  /** The model's words (or thinking) came; `call` is its message id when the engine says it. */
+  | { type: 'output'; at: number; thought?: boolean; call?: string }
+  | { type: 'tool'; at: number; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_end'; at: number; id: string; ok: boolean; exitCode?: number | null }
+  /** Context in use after a model call, of the window. */
+  | { type: 'usage'; at: number; used: number; size: number; model?: string }
+  /** Tokens of one model call (`call`), or of the whole turn when that's all the engine says. */
+  | { type: 'tokens'; at: number; scope: 'call' | 'turn'; call?: string; model?: string; usage: CallTokens }
+
+export interface CallTokens {
+  /** Prompt tokens including cached ones. */
+  in: number
+  out: number
+  cached?: number
+  cacheWrite?: number
+  thinking?: number
+}
+
+/**
+ * An engine's own record of its sessions (Claude Code's transcripts, Codex's rollouts), read for Insights:
+ * each model call's tokens, and what a new session started with. Engines without one are left out.
+ */
+export interface SessionRecords {
+  /** How far a session's record goes now (bytes), so a turn later reads only its own part; 0 when there's none yet. */
+  mark(engine: string, sessionId: string): Promise<number>
+  /** What was recorded from `from` on; null when this engine keeps no record here (or it can't be read). */
+  read(engine: string, sessionId: string, from: number): Promise<SessionRecord | null>
+}
+
+export interface SessionRecord {
+  calls: import('./domain/trace-turn.ts').CallUsage[]
+  /** Read from the record's start: what the session's first call was given, by kind. */
+  startup: StartupContext | null
+}
+
+/** A session's start-up context: measured in all (its first call's prompt), estimated by kind from sizes. */
+export interface StartupContext {
+  tokens: number | null
+  parts: Partial<import('./domain/context-budget.ts').ContextSizes> & { other?: number }
+}
+
 /** Fits an agent turn on a local model into the model's context window (app/local-context.ts). */
 export interface ContextFit {
   /** The request to send (lean when only that fits), or why it can't be sent at all. */
@@ -73,6 +121,8 @@ export interface TurnRequest {
   timeoutMs?: number
   signal: AbortSignal
   onEvent: (e: EngineEvent) => void
+  /** What happened when, for Insights traces; engines that can't tell never call it. */
+  onTrace?: (s: TraceSignal) => void
   /** The turn is running somewhere that outlives the hub; `handle` picks it up again (reattach). */
   onStart?: (handle: string) => void
   /**
@@ -418,6 +468,7 @@ export interface MonitorTurn {
   note: string
   signal: AbortSignal
   onEvent: (e: EngineEvent) => void
+  onTrace?: (s: TraceSignal) => void
   /** The turn runs in a process that outlives the hub; `handle` picks it up again. */
   onStart?: (handle: string) => void
 }
@@ -426,4 +477,13 @@ export interface MonitorTurns {
   run(t: MonitorTurn): Promise<TurnResult>
   /** Follows a turn an earlier hub started to its end; null when there's nothing to pick up. */
   reattach(handle: string, t: MonitorTurn): Promise<TurnResult | null>
+}
+
+/** Where collectors write Insights traces (DESIGN-insights.md §4). Calls queue and never throw. */
+export interface TraceSink {
+  /** A span started or changed: upsert by (traceId, spanId); fields not given keep their value, null clears one. */
+  span(s: import('./domain/traces.ts').SpanInput): void
+  /** A trace started or changed: upsert; the store keeps the totals itself. */
+  trace(t: import('./domain/traces.ts').TraceInput): void
+  link(l: import('./domain/traces.ts').TraceLink): void
 }

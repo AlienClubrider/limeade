@@ -46,6 +46,7 @@ export class AgentMonitorTurns implements MonitorTurns {
       appendSystemPrompt: t.note,
       signal: t.signal,
       onEvent: t.onEvent,
+      ...(t.onTrace ? { onTrace: t.onTrace } : {}),
     }
   }
 

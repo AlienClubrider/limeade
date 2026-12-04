@@ -102,6 +102,8 @@ export interface LiveTurn {
    * of its steps were already landed above his latest one. replyId is then the reply after it.
    */
   cut?: TurnCut
+  /** Insights: the turn's trace key and start, so a hub that picks it up carries on the same trace. */
+  trace?: { key: string; at: number }
 }
 
 /** Where a running turn's reply was split by a message he sent into it: its text length and step count. */

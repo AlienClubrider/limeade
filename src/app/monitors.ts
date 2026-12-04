@@ -14,6 +14,8 @@ import type { CheckRunner, EngineEvent, MonitorStore, MonitorTurn, MonitorTurns,
 import { HubError } from './conversations.ts'
 import { isAuthFailure } from '../domain/claude-health.ts'
 import type { Message } from '../domain/chat.ts'
+import { parseModelId } from '../domain/models.ts'
+import type { TraceCollector } from './trace-collector.ts'
 
 interface Deps {
   store: MonitorStore
@@ -28,6 +30,9 @@ interface Deps {
   hasAgent?: (name: string) => Promise<boolean>
   /** A run failed because Claude's credential didn't work (the sign-in check takes it from here). */
   authFailed?: (m: { id: string; name: string }) => void
+  /** Insights: each run as a trace, and what it runs on (the Assistant's agent and model). */
+  traces?: TraceCollector | null
+  runsOn?: () => { agent?: string; model: string; effort: string }
   now?: () => number
   log?: (line: string) => void
 }
@@ -183,13 +188,23 @@ export class Monitors extends EventEmitter {
   private execute(m: Monitor, run: MonitorRun, prompt: string, handle?: string): void {
     const live: Live = { runId: run.id, ctl: new AbortController(), log: '', askedApproval: false }
     this.live.set(m.id, live)
+    const on = this.d.runsOn?.()
+    const tap = this.d.traces?.turn({
+      chatId: `monitor:${m.id}`, kind: 'monitor', key: run.id, at: Date.parse(run.startedAt) || Date.now(), agent: on?.agent ?? 'claude',
+      model: (on && parseModelId(on.model)?.name) ?? null, effort: on?.effort ?? null, role: m.agent, startedBy: 'monitor', sessionId: null,
+      monitor: { id: m.id, name: m.name, runId: run.id }, ...(handle ? { resumed: true } : {}),
+    }) ?? null
     const t: MonitorTurn = {
       prompt,
       cwd: m.cwd,
       agent: m.agent,
       note: monitorNote(m.name),
       signal: live.ctl.signal,
-      onEvent: (e) => this.onEvent(live, e),
+      onEvent: (e) => {
+        tap?.event(e)
+        this.onEvent(live, e)
+      },
+      ...(tap ? { onTrace: tap.signal } : {}),
       onStart: (h) => {
         run.handle = h
         void this.save(m).catch(() => undefined)
@@ -203,6 +218,7 @@ export class Monitors extends EventEmitter {
         result = { text: '', sessionId: null, error: (err as Error).message }
       }
       if (!result) result = { text: '', sessionId: null, error: 'The hub restarted during this run and it could not be picked up' }
+      tap?.end({ error: result.error ?? null, stopped: live.ctl.signal.aborted, sessionId: result.sessionId })
       if (live.ctl.signal.aborted && !result.error) result.error = 'Stopped'
       // Engines that don't stream (or not all of it) still hand back the reply: the log ends with it.
       const reply = result.text.trim()

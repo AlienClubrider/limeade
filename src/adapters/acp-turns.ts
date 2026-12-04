@@ -11,7 +11,7 @@ import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { stepFor, type Step } from '../domain/chat.ts'
-import type { ApprovalDecision, ApprovalRequest, EngineEvent, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
+import type { ApprovalDecision, ApprovalRequest, CallTokens, EngineEvent, SteerMessage, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { userContent } from './claude-cli.ts'
 import { KEEPER_FILES, allowSteers, recordSteer, steerIds, turnLimit, writeLimit } from './turn-files.ts'
@@ -201,6 +201,82 @@ export class AcpReplyReader {
   }
 }
 
+/**
+ * Turns the adapter's lines into trace signals: when the session opened and output came, each tool call's
+ * start (when the agent first named it) and end, context in use, and the turn's tokens from the prompt's
+ * answer. Subagents' own calls stay inside their step, as in the reply.
+ */
+export class AcpTraceReader {
+  private tools = new Map<string, { at: number; started: boolean; ended: boolean; input: string }>()
+  private agent: Pick<AcpAgent, 'tool'>
+  constructor(agent: Pick<AcpAgent, 'tool'>) {
+    this.agent = agent
+  }
+
+  read(msg: any, at: number): TraceSignal[] {
+    if (msg?.keeper === true) return typeof msg.sessionId === 'string' && msg.sessionId ? [{ type: 'ready', at }] : []
+    // The prompt's answer: how the turn stopped and, from most agents, what it cost.
+    if (msg?.result && typeof msg.result.stopReason === 'string') {
+      const usage = acpTokens(msg.result.usage)
+      return usage ? [{ type: 'tokens', at, scope: 'turn', usage }] : []
+    }
+    if (msg?.method !== 'session/update') return []
+    const u = msg.params?.update
+    const kind = u?.sessionUpdate
+    if ((kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') && u.content?.type === 'text' && u.content.text) {
+      return [{ type: 'output', at, ...(kind === 'agent_thought_chunk' ? { thought: true } : {}), ...(typeof u.messageId === 'string' ? { call: u.messageId } : {}) }]
+    }
+    if (kind === 'usage_update' && typeof u.used === 'number' && typeof u.size === 'number') {
+      const model = u._meta?.['_claude/model']
+      return [{ type: 'usage', at, used: u.used, size: u.size, ...(typeof model === 'string' && model ? { model } : {}) }]
+    }
+    if ((kind !== 'tool_call' && kind !== 'tool_call_update') || !u.toolCallId) return []
+    const id = String(u.toolCallId)
+    const tool = this.agent.tool(u)
+    if (!tool || tool.child) return []
+    let t = this.tools.get(id)
+    if (!t) this.tools.set(id, (t = { at, started: false, ended: false, input: '' }))
+    const out: TraceSignal[] = []
+    const done = u.status === 'completed' || u.status === 'failed'
+    const input = JSON.stringify(tool.input)
+    // Started once its input is known (or it runs); said again when a later update fills the input in.
+    if (!t.ended && (t.started ? input !== t.input && input !== '{}' : input !== '{}' || u.status === 'in_progress' || done)) {
+      t.started = true
+      t.input = input
+      out.push({ type: 'tool', at: t.at, id, name: tool.name, input: tool.input })
+    }
+    if (done && t.started && !t.ended) {
+      t.ended = true
+      const exitCode = exitCodeOf(u)
+      // A command that exits non-zero failed, whatever the agent calls the call itself.
+      out.push({ type: 'tool_end', at, id, ok: u.status === 'completed' && !exitCode, exitCode })
+    }
+    return out
+  }
+}
+
+/** ACP's Usage as tokens; prompt tokens count the cached ones too. */
+export function acpTokens(u: any): CallTokens | null {
+  if (!u || typeof u !== 'object') return null
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
+  const cached = n(u.cachedReadTokens)
+  const cacheWrite = n(u.cachedWriteTokens)
+  const t: CallTokens = { in: n(u.inputTokens) + cached + cacheWrite, out: n(u.outputTokens), cached, cacheWrite }
+  if (typeof u.thoughtTokens === 'number') t.thinking = n(u.thoughtTokens)
+  return t.in || t.out ? t : null
+}
+
+/** A finished command's exit code, where the agent gives one (Codex: rawOutput or its terminal's exit; OpenCode: its metadata; Claude: "Exit code N"). */
+function exitCodeOf(u: any): number | null {
+  const raw = u.rawOutput
+  const code = raw && typeof raw === 'object' ? raw.exit_code ?? raw.exitCode ?? raw.metadata?.exit : undefined
+  if (typeof code === 'number') return code
+  const term = u._meta?.terminal_exit?.exit_code
+  if (typeof term === 'number') return term
+  const m = typeof raw === 'string' ? /^Exit code (\d+)/.exec(raw) : null
+  return m ? Number(m[1]) : null
+}
+
 /** One agent's turns through its ACP adapter, each in a keeper that outlives the hub. */
 export class AcpTurns implements TurnEngine {
   protected o: AcpTurnsOptions
@@ -275,6 +351,9 @@ export class AcpTurns implements TurnEngine {
     return new Promise((resolve) => {
       const file = (f: string) => join(dir, f)
       const reader = new AcpReplyReader({ alias: req.model, reportModel: this.reportsModel(req), agent: this.agent })
+      const tracer = req.onTrace ? new AcpTraceReader(this.agent) : null
+      // When the line being read came: the keeper's time marks, else now (a keeper from before them).
+      let lineAt = 0
       let session: string | null = req.sessionId
       let end: { stopReason?: string; error?: string; stage?: string; code?: number; modes?: string[]; mode?: string } | null = null
       let killTimer: NodeJS.Timeout | undefined
@@ -357,6 +436,11 @@ export class AcpTurns implements TurnEngine {
         } catch {
           return
         }
+        if (msg?.keeper === true && typeof msg.at === 'number' && Object.keys(msg).length === 2) {
+          lineAt = msg.at
+          return
+        }
+        if (tracer) for (const sig of tracer.read(msg, lineAt || Date.now())) req.onTrace!(sig)
         if (msg?.keeper === true) {
           if (typeof msg.steered === 'string') {
             unanswered.delete(msg.steered)

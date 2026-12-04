@@ -31,7 +31,12 @@ import { homedir } from 'node:os'
 import type { ClaudeHealth } from '../app/claude-health.ts'
 import type { SharedConfig } from '../app/shared-config.ts'
 import type { Monitors } from '../app/monitors.ts'
+import { InsightsUnavailable, type Insights } from '../app/insights.ts'
+import { traceBatch } from '../domain/trace-batch.ts'
+import { QueryError, VIEWS, VIEW_NAMES, MEASURE_FNS, groupByFields, parseSince } from '../domain/traces.ts'
+import type { InsightsBoards } from '../app/insights-boards.ts'
 import { claudeOnAcp } from './engine-choice.ts'
+import { cutText, parseTextRef, TEXT_MAX } from '../domain/trace-text.ts'
 
 export interface HttpOptions {
   key: string
@@ -60,6 +65,10 @@ export interface HttpOptions {
   roles?: Roles | null
   /** Recurring, unattended agent jobs (the Monitors page). */
   monitors?: Monitors | null
+  /** Traces, boards and queries behind Debug mode (DESIGN-insights.md). */
+  insights?: Insights | null
+  /** Insights boards (the Insights page, `limeade insights board`). */
+  boards?: InsightsBoards | null
   /** Whether Claude's sign-in and background token work (Settings, the bell). */
   claudeHealth?: ClaudeHealth | null
   /** Folders a plain chat can work in (under home on this box). */
@@ -93,6 +102,8 @@ export interface HttpOptions {
 }
 
 const SMALL = 64 * 1024
+/** POST /insights/spans: up to 1000 small items. */
+const SPANS_BODY_MAX = 2 * 1024 * 1024
 const TOOLBOX_BODY_MAX = 2 * 1024 * 1024
 
 function givenKey(req: IncomingMessage): string | undefined {
@@ -116,6 +127,7 @@ export function createHub(o: HttpOptions): Server {
   o.agents?.on('agents', (data) => broadcast('agents', data))
   o.monitors?.on('monitors', (data) => broadcast('monitors', data))
   o.claudeHealth?.on('claude_health', (data) => broadcast('claude_health', data))
+  o.insights?.on('insights', (data) => broadcast('insights', data))
 
   /** What Settings shows besides notifications: this computer's name, the Ollama address (when it's used directly). */
   function hubSettings() {
@@ -125,6 +137,7 @@ export function createHub(o: HttpOptions): Server {
       // No Cloudflare Access: Limeade is only on this computer, and phone access is the user's own setup.
       localOnly: !o.access,
       ...(o.ollama ? { ollamaUrl: o.ollama.url() } : {}),
+      ...(o.insights ? traceFields(o.insights) : {}),
     }
   }
 
@@ -279,6 +292,7 @@ export function createHub(o: HttpOptions): Server {
         broadcast('fleet_mode', { mode })
         return json(res, 200, { mode })
       }
+      if (route === '/insights/text' && m === 'GET') return json(res, 200, await insightsText(url))
       if (route === '/settings' && m === 'GET') return json(res, 200, hubSettings())
       if (route === '/settings' && m === 'PUT') {
         const body = await readJson(req, 1024)
@@ -288,6 +302,14 @@ export function createHub(o: HttpOptions): Server {
           if (!url) throw new HubError(400, 'That is not an address like http://localhost:11434')
           await o.ollama.setUrl(url)
           broadcast('local_models', {})
+          return json(res, 200, hubSettings())
+        }
+        if (o.insights && ['traces', 'tracesKeepDays', 'tracesDailyDays'].some((k) => body[k] !== undefined)) {
+          try {
+            await o.insights.change(body)
+          } catch (err) {
+            throw new HubError(400, (err as Error).message)
+          }
           return json(res, 200, hubSettings())
         }
         const { claudeAcp } = body
@@ -345,6 +367,23 @@ export function createHub(o: HttpOptions): Server {
         if (p.length === 2 && p[1] === 'run' && m === 'POST') return json(res, 202, await mon.runNow(p[0]!))
         if (p.length === 3 && p[1] === 'runs' && m === 'GET') return json(res, 200, await mon.runLog(p[0]!, p[2]!))
       }
+      // Insights boards: panels of charts over the traces. A change tells open boards to re-fetch.
+      if (o.boards && parts[0] === 'insights' && parts[1] === 'boards') {
+        const b = o.boards
+        const p = parts.slice(2).map(pathPart)
+        if (p.length === 0 && m === 'GET') return json(res, 200, { boards: b.list() })
+        if (p.length === 1 && m === 'GET') return json(res, 200, b.get(p[0]!))
+        if (p.length === 1 && m === 'PUT') {
+          const saved = b.put(p[0]!, await readJson(req, SMALL))
+          broadcast('insights', { at: now(), traces: [] })
+          return json(res, 200, saved)
+        }
+        if (p.length === 1 && m === 'DELETE') {
+          b.remove(p[0]!)
+          broadcast('insights', { at: now(), traces: [] })
+          return json(res, 200, { ok: true })
+        }
+      }
       // Claude's sign-in check (Settings; `limeade claude-sign-in` for workers and other apps).
       if (o.claudeHealth && parts[0] === 'claude-health') {
         const ch = o.claudeHealth
@@ -364,6 +403,10 @@ export function createHub(o: HttpOptions): Server {
           await ch.reported(cred, { what })
           return json(res, 200, ch.view())
         }
+      }
+      if (parts[0] === 'insights' && o.insights) {
+        const done = await insightsRoute(o.insights, parts.slice(1).map(pathPart), m ?? '', url, req, res, bearer !== undefined)
+        if (done !== false) return
       }
       if (parts[0] === 'push' && o.push) return await pushRoute(parts[1] ?? '', m ?? '', req, res)
       if (m === 'GET' && route === '/stream') return liveStream(url, res)
@@ -396,6 +439,61 @@ export function createHub(o: HttpOptions): Server {
       if (!(err instanceof HubError)) log(`error on ${redact(route)}: ${(err as Error).message}`)
     }
   })
+
+  /** Insights reads (DESIGN-insights.md §6). False when it's not one of these routes. */
+  async function insightsRoute(ins: Insights, p: string[], m: string, url: URL, req: IncomingMessage, res: ServerResponse, viaKey: boolean): Promise<void | false> {
+    try {
+      // Spans from outside the hub (a server's fleet scripts): the bearer key only.
+      if (p.length === 1 && p[0] === 'spans' && m === 'POST') {
+        if (!viaKey) throw new HubError(403, 'Spans are sent with the bearer key')
+        let batch: ReturnType<typeof traceBatch>
+        try {
+          batch = traceBatch(await readJson(req, SPANS_BODY_MAX))
+        } catch (err) {
+          if (err instanceof HubError) throw err
+          throw new HubError(400, (err as Error).message)
+        }
+        for (const t of batch.traces) ins.sink.trace(t)
+        for (const s of batch.spans) ins.sink.span(s)
+        for (const l of batch.links) ins.sink.link(l)
+        return json(res, 202, { ok: true })
+      }
+      if (p.length === 1 && p[0] === 'status' && m === 'GET') return json(res, 200, ins.status())
+      if (p.length === 1 && p[0] === 'fields' && m === 'GET') {
+        const views = Object.fromEntries(VIEW_NAMES.map((v) => [v, {
+          fields: Object.entries(VIEWS[v]).map(([name, type]) => ({ name, type })),
+          groupBy: groupByFields(v),
+        }]))
+        return json(res, 200, { views, measures: ['count', ...MEASURE_FNS.map((f) => `${f}:<field>`)] })
+      }
+      if (p.length === 1 && p[0] === 'query' && m === 'POST') return json(res, 200, ins.store().query(await readJson(req, SMALL)))
+      if (p[0] === 'traces' && p.length === 1 && m === 'GET') {
+        const q = url.searchParams
+        const f = (k: string) => q.get(k) || undefined
+        const time = (k: string) => {
+          const v = f(k)
+          if (v === undefined) return undefined
+          const t = parseSince(v, now())
+          if (t == null) throw new HubError(400, `${k} is like "24h", "7d" or an ISO time`)
+          return t
+        }
+        return json(res, 200, ins.store().traces({
+          kind: f('kind'), role: f('role'), engine: f('engine'), model: f('model'), project: f('project'), skill: f('skill'),
+          status: f('status'), q: f('q'), before: f('before'), since: time('since'), until: time('until'), limit: Number(q.get('limit')) || undefined,
+        }))
+      }
+      if (p[0] === 'traces' && p.length === 2 && m === 'GET') {
+        const t = ins.store().traceDetail(p[1]!, { text: url.searchParams.get('text') === '1' })
+        if (!t) throw new HubError(404, 'No such trace')
+        return json(res, 200, t)
+      }
+      return false
+    } catch (err) {
+      if (err instanceof QueryError) throw new HubError(400, err.message)
+      if (err instanceof InsightsUnavailable) throw new HubError(503, err.message)
+      throw err
+    }
+  }
 
   /** The agent registry (schema.md §6): list, check, add, change, turn on or off, remove, test, and its MCP servers. */
   async function registryRoute(p: string[], m: string, req: IncomingMessage, res: ServerResponse) {
@@ -516,6 +614,31 @@ export function createHub(o: HttpOptions): Server {
       parent: parent ? show(parent) : null,
       folders: (await f.list(dir, { hidden: url.searchParams.get('hidden') === '1' })).map(show),
     }
+  }
+
+  /** Insights: the text a trace points at (a chat message, one step's command, a brief file under home). */
+  async function insightsText(url: URL): Promise<{ text: string; truncated: boolean }> {
+    const ref = parseTextRef(url.searchParams.get('ref'))
+    if (!ref) throw new HubError(400, 'ref must be a text pointer: {"kind":"message"|"step"|"file",…}')
+    if (ref.kind === 'file') {
+      const path = o.files ? await o.files.resolveFile(ref.path) : null
+      if (!path) throw new HubError(404, 'That file is gone or is not inside your home folder')
+      const fh = await fs.open(path, 'r')
+      try {
+        const buf = Buffer.alloc(TEXT_MAX * 4 + 4)
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+        const cut = cutText(buf.subarray(0, bytesRead).toString('utf8'))
+        return { text: cut.text, truncated: cut.truncated || bytesRead === buf.length }
+      } finally { await fh.close() }
+    }
+    let chat
+    try { chat = c.get(ref.chat) } catch { throw new HubError(404, 'This chat was deleted') }
+    const msg = chat.messages.find((x) => x.id === ref.id)
+    if (!msg) throw new HubError(404, 'This chat message was deleted')
+    if (ref.kind === 'message') return cutText(msg.text)
+    const step = msg.steps?.[ref.index]
+    if (!step) throw new HubError(404, 'That step is no longer in the chat')
+    return cutText(step.text)
   }
 
   /**
@@ -758,6 +881,11 @@ function sameOrigin(req: IncomingMessage): boolean {
   } catch {
     return false
   }
+}
+
+function traceFields(ins: Insights) {
+  const s = ins.settings()
+  return { traces: s.recording, tracesKeepDays: s.keepDays, tracesDailyDays: s.dailyDays }
 }
 
 function pathPart(p: string): string {

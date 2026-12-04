@@ -17,6 +17,14 @@ import type {
   TurnRequest, TurnResult,
 } from '../ports.ts'
 import { offeredChoices } from '../ports.ts'
+import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
+
+/** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
+interface TurnTrace {
+  tap: TurnTap | null
+  key: string
+  at: number
+}
 
 /** What the Assistant is told about how it's reached, on Claude Code or Codex alike. */
 const APP_NOTE = [
@@ -168,6 +176,8 @@ interface Deps {
   workerTurnTimeoutMs?: number
   /** Workers' chats send notifications too; off (the default): their news goes only to the Assistant. */
   workersNotify?: boolean
+  /** Insights: the Assistant's and workers' turns as traces. */
+  traces?: TraceCollector | null
   now?: () => Date
 }
 
@@ -747,7 +757,8 @@ export class Conversations extends EventEmitter {
     const parsed = parseModelId(chat.model)
     const replyId = randomUUID()
     const isAssistant = chat.kind === 'assistant'
-    await this.drive(id, chat, { replyId, source, events, model: chat.model }, async (signal, onEvent) => {
+    const trace: TurnTrace = { tap: null, key: replyId, at: this.now().getTime() }
+    await this.drive(id, chat, { replyId, source, events, model: chat.model, trace }, async (signal, onEvent) => {
       await this.markTurn(id, true)
       if (!parsed) throw new Error(`Unknown model ${chat.model}`)
       const agent: AgentId = chat.agent ?? 'claude'
@@ -769,6 +780,7 @@ export class Conversations extends EventEmitter {
       const session = handover ? null : chat.claudeSession
       const fleet = this.d.fleetNotes
       const firstPrompt = handover ? handoverPrompt(history, prompt, this.labelOf(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
+      trace.tap = this.traceTurn(chat, { key: replyId, at: trace.at, agent, model: parsed.name, source, events, promptId: userMessageId ?? null, asked: source === 'chat' ? prompt : null, sessionId: session })
       const attempt = (sessionId: string | null) =>
         engine.run({
           prompt: sessionId ? prompt : isAssistant ? freshStart(fleet) + firstPrompt : firstPrompt,
@@ -787,10 +799,14 @@ export class Conversations extends EventEmitter {
           ...(chat.worker && this.d.workerTurnTimeoutMs ? { timeoutMs: this.d.workerTurnTimeoutMs } : {}),
           signal,
           onEvent,
+          ...(trace.tap ? { onTrace: trace.tap.signal } : {}),
           // It runs on without the hub: remember how to pick it up after a restart.
           onStart: (handle) => {
             this.kept.add(id)
-            const live: LiveTurn = { engine: key, handle, replyId, source, model: chat.model, ...(events.length ? { events: [...events] } : {}) }
+            const live: LiveTurn = {
+              engine: key, handle, replyId, source, model: chat.model, ...(events.length ? { events: [...events] } : {}),
+              ...(trace.tap ? { trace: { key: trace.key, at: trace.at } } : {}),
+            }
             void this.save(id, (c) => (c.turnRunning ? { ...c, liveTurn: live } : c)).catch(() => undefined)
           },
           onSteerable: (steer) => this.steers.set(id, steer),
@@ -813,11 +829,16 @@ export class Conversations extends EventEmitter {
         const chat = this.get(id)
         const parsed = parseModelId(live.model)
         const agent = agentOfEngine(live.engine)
-        const t = { replyId: live.replyId, source: live.source, events: live.events ?? [], model: live.model, ...(live.cut ? { cut: live.cut } : {}) }
+        const sessionId = (chat.sessionAgent ?? 'claude') === agent ? chat.claudeSession : null
+        const trace: TurnTrace | undefined = live.trace && {
+          key: live.trace.key, at: live.trace.at,
+          tap: this.traceTurn(chat, { key: live.trace.key, at: live.trace.at, agent, model: parsed?.name ?? live.model, source: live.source, events: live.events ?? [], promptId: null, asked: null, sessionId, resumed: true }),
+        }
+        const t = { replyId: live.replyId, source: live.source, events: live.events ?? [], model: live.model, ...(live.cut ? { cut: live.cut } : {}), ...(trace ? { trace } : {}) }
         await this.drive(id, chat, t, async (signal, onEvent) => {
           const result = await engine.reattach!(live.handle, {
             prompt: '', history: [], model: parsed?.name ?? live.model, effort: chat.effort, mode: chat.mode,
-            sessionId: (chat.sessionAgent ?? 'claude') === agent ? chat.claudeSession : null, signal, onEvent,
+            sessionId, signal, onEvent, ...(trace?.tap ? { onTrace: trace.tap.signal } : {}),
             onSteerable: (steer) => this.steers.set(id, steer),
           })
           return result && { ...result, agent }
@@ -835,7 +856,7 @@ export class Conversations extends EventEmitter {
   private async drive(
     id: string,
     chat: Chat,
-    t: { replyId: string; source: Source; events: readonly FleetEvent[]; model: string; cut?: TurnCut },
+    t: { replyId: string; source: Source; events: readonly FleetEvent[]; model: string; cut?: TurnCut; trace?: TurnTrace },
     go: (signal: AbortSignal, onEvent: TurnRequest['onEvent']) => Promise<AgentResult | null>,
   ): Promise<void> {
     const { source } = t
@@ -845,8 +866,13 @@ export class Conversations extends EventEmitter {
     // The reply so far (after his latest message sent into the turn, if any).
     const now = (): LiveText => this.live.get(id) ?? { messageId: t.replyId, text: '', steps: [], source, model: t.model }
     let handedOver = false
+    let ended: { error?: string | null; sessionId?: string | null } = {}
     try {
-      const result = await go(ctl.signal, (e) => this.onEngineEvent(id, chat.title, e))
+      const result = await go(ctl.signal, (e) => {
+        t.trace?.tap?.event(e)
+        this.onEngineEvent(id, chat.title, e)
+      })
+      ended = result ? { error: result.error ?? null, sessionId: result.sessionId } : { error: 'lost with an earlier hub' }
       const { messageId: replyId, steps, text: said } = now()
       // The hub is going down and the turn runs on: the next hub lands it.
       if (this.closing && this.kept.has(id)) {
@@ -867,9 +893,11 @@ export class Conversations extends EventEmitter {
       const cut = now().cut
       await this.land(id, chat, { ...t, replyId, steps, said, stopped: ctl.signal.aborted, cut: !!cut }, cut ? { ...result, text: said } : result)
     } catch (err) {
+      ended = { error: (err as Error).message }
       await this.addTurnMessage(id, { ...this.newMessage('error', source, `That didn't work: ${(err as Error).message}`), id: now().messageId })
     } finally {
       this.steers.delete(id)
+      if (!handedOver) t.trace?.tap?.end({ ...ended, stopped: ctl.signal.aborted, replyId: now().messageId })
       if (!handedOver) {
         this.running.delete(id)
         this.live.delete(id)
@@ -884,6 +912,23 @@ export class Conversations extends EventEmitter {
         }
       }
     }
+  }
+
+  /** Insights: the Assistant's and workers' turns are traced (plain chats aren't). */
+  private traceTurn(chat: Chat, o: Omit<TurnStart, 'chatId' | 'kind' | 'startedBy' | 'role' | 'worker' | 'effort'> & { source: Source }): TurnTap | null {
+    const traces = this.d.traces
+    if (!traces || (chat.kind !== 'assistant' && !chat.worker)) return null
+    const { source, ...rest } = o
+    return traces.turn({
+      ...rest,
+      chatId: chat.id,
+      kind: chat.kind === 'assistant' ? 'assistant' : 'worker',
+      effort: chat.effort,
+      role: chat.kind === 'assistant' ? 'assistant' : chat.worker?.persona ?? null,
+      startedBy: source === 'fleet' ? 'worker' : source === 'system' ? 'assistant' : 'user',
+      first: !!chat.worker && !chat.messages.some((m) => m.role === 'assistant'),
+      ...(chat.worker ? { worker: { slug: chat.worker.slug, title: chat.title, folder: chat.where?.folder ?? null, createdAt: Date.parse(chat.createdAt) || o.at } } : {}),
+    })
   }
 
   /** A finished turn: its reply (or failure) into the thread, the bell and a notification. */

@@ -167,12 +167,12 @@ test('a whole-width page like Settings scrolls with the pointer over its side ma
   assert.doesNotMatch(app, /class: 'pagebody[^']*', style: '[^']*padding:/)
 })
 
-test('Settings is one card per group: coding agents, notifications, appearance, connection, and keeps every control', () => {
+test('Settings is one card per group: coding agents, notifications, appearance, debug, connection, and keeps every control', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
   const fn = (name: string) => { const at = app.indexOf(`function ${name}(`); assert.ok(at >= 0, name); return app.slice(at, app.indexOf('\n}\n', at)) }
   const settings = fn('openSettings')
   const sections = [...settings.matchAll(/class: 'section' \}, '([^']+)'/g)].map((m) => m[1])
-  assert.deepEqual(sections, ['Engines', 'Notifications', 'Appearance', 'Connection'])
+  assert.deepEqual(sections, ['Engines', 'Notifications', 'Appearance', 'Debug', 'Connection'])
   const has = (where: string, label: string, ...needles: string[]) => { for (const n of needles) assert.ok(where.includes(n), `${n} in ${label}`) }
   // one row per agent (Claude Code, Codex, added ones), each opening its own page; adding goes through one sheet
   has(settings, 'Settings', 'openAgentSetup(v.agent)', 'builtInState(v,', 'registryRows(registry)', 'registryPlugins(registry)', "'Add an engine'", 'openAddAgent(')
@@ -182,6 +182,8 @@ test('Settings is one card per group: coding agents, notifications, appearance, 
   // notifications: one switch for this device, and while it's on, the kinds and a test
   has(settings, 'Settings', "'On this device'", 'turnOn()', 'turnOff()', "'Work is done'", "'A worker needs me'", "'A command needs approval'", "'Send a test'", "'Worker updates go to'", "'/fleet-mode'")
   has(settings, 'Settings', "'Dark theme'", 'hubName()', 'phoneHowTo')
+  // debug: this device's switch, and while it's on the hub's recording and how long traces are kept
+  has(settings, 'Settings', "'Debug mode'", "'limeade.debug'", "'Record traces'", "{ traces: v }", "'Keep traces'", 'keepDaysSheet(')
   // gone from Settings, still where they live
   for (const gone of ["'Get started'", "'Run Claude through ACP'", 'new-session', 'editOllama(', "'Turn on notifications'", "setTab('mcp')"]) assert.ok(!settings.includes(gone), `${gone} left Settings`)
   has(fn('openLocalModels'), 'Local models', 'editOllama(')

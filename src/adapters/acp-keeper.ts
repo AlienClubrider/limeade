@@ -8,7 +8,8 @@
 //
 // Files in the turn folder are turn-keeper.ts's (KEEPER_FILES). first.json holds the turn (AcpTurnSpec).
 // Besides the adapter's own JSON-RPC lines, out.jsonl gets the keeper's: {keeper:'session', sessionId},
-// then {keeper:'done', stopReason} or {keeper:'error', stage, code?, message}.
+// then {keeper:'done', stopReason} or {keeper:'error', stage, code?, message}, and {keeper:true, at} time
+// marks (ms) before the lines that came after the clock moved on.
 //
 // What the hub may write to in.sock:
 //   a JSON-RPC response    the answer to one of the adapter's requests (a permission prompt)
@@ -65,7 +66,19 @@ if (!dir || !bin) {
 }
 const path = (f: string) => join(dir, f)
 const out = openSync(path(KEEPER_FILES.out), 'a', 0o600)
-const note = (o: Record<string, unknown>) => writeSync(out, JSON.stringify({ keeper: true, ...o }) + '\n')
+// When the lines after it came (ms), written whenever the clock has moved on: a hub that reads the file
+// later (after a restart) still knows when each thing happened, for Insights traces.
+let markedAt = 0
+const mark = () => {
+  const now = Date.now()
+  if (now - markedAt < 50) return
+  markedAt = now
+  writeSync(out, `{"keeper":true,"at":${now}}\n`)
+}
+const note = (o: Record<string, unknown>) => {
+  mark()
+  writeSync(out, JSON.stringify({ keeper: true, ...o }) + '\n')
+}
 let stderr = ''
 let exited = false
 
@@ -104,6 +117,7 @@ const request = (method: string, params: unknown): Promise<any> =>
 let current = new Map<string, string>()
 
 createInterface({ input: child.stdout }).on('line', (line) => {
+  mark()
   writeSync(out, line + '\n')
   let msg: any
   try {

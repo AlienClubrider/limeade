@@ -24,7 +24,8 @@ function fail(msg: string, code = 2): never {
   process.exit(code)
 }
 
-export async function hub(method: string, path: string, body?: unknown): Promise<any> {
+/** A call to the hub; on a refusal it prints the hub's reason (after `what: ` when given) and exits 1. */
+export async function hub(method: string, path: string, body?: unknown, what?: string): Promise<any> {
   const base = env.LIMEADE_HUB || 'http://127.0.0.1:8797'
   const keyFile = join(env.LIMEADE_CONFIG || join(homedir(), '.config/limeade'), 'key')
   let key = ''
@@ -45,7 +46,7 @@ export async function hub(method: string, path: string, body?: unknown): Promise
     fail(`Limeade isn't answering at ${base} (${(err as Error).message})`, 1)
   }
   const out: any = await r.json().catch(() => ({}))
-  if (!r.ok) fail(out?.error ?? `Limeade said ${r.status}`, 1)
+  if (!r.ok) fail(`${what ? `${what}: ` : ''}${out?.error ?? `Limeade said ${r.status}`}`, 1)
   return out
 }
 

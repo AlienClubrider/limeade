@@ -335,6 +335,9 @@ function shortModelLabel(label) {
 /** Text that differs by width: the full one on a computer, a shorter one on a phone. */
 const byWidth = (wide, narrow) => wide === narrow ? wide : [h('span', { class: 'wide-only' }, wide), h('span', { class: 'narrow-only' }, narrow)]
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '')
+/** Settings › Debug mode, per device: Insights in the menu, the Trace entry on workers, text in traces. Off: none of it shows. */
+const debugOn = () => localStorage.getItem('limeade.debug') === '1'
+function paintDebug() { $('#drawer-insights').hidden = !debugOn() || typeof openInsights !== 'function' }
 
 /** A local model that can't call tools: it only chats (no files, commands or folder). */
 function isChatOnly(id) {
@@ -405,7 +408,7 @@ function connect() {
     // EventSource retries on its own; if it gave up (e.g. Access signed out), try again later.
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 5000)
   }
-  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health']) {
+  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights']) {
     es.addEventListener(name, (e) => {
       let data = {}
       try { data = JSON.parse(e.data) } catch {}
@@ -421,6 +424,8 @@ function onEvent(name, d) {
   if (name === 'claude_health') { S.claudeHealth = d; for (const refresh of agentWatchers) refresh(); return }
   if (name === 'notice' || name === 'workers') { loadWorkers(); return }
   if (name === 'monitors') return monitorsChanged()
+  // Traces or a board changed: the open Insights page and trace pages listen for this.
+  if (name === 'insights') return void document.dispatchEvent(new CustomEvent('insights', { detail: d }))
   if (name === 'inbox') { setInbox(d.items || []); return }
   if (name === 'chat') return chatChanged(d)
   if (name === 'approval_done') {
@@ -1367,6 +1372,16 @@ function openPage(build, { fromList = false } = {}) {
   return el
 }
 function closePage() { if (pageStack.length) history.back() }
+/** Closes the pages stacked over `el` (Insights' tabs close the trace pages over them), keeping `el` open. */
+let pagesClosing = false
+function closePagesAbove(el) {
+  const at = pageStack.indexOf(el)
+  if (at < 0 || at === pageStack.length - 1) return
+  const gone = pageStack.splice(at + 1)
+  for (const p of gone) p.remove()
+  pagesClosing = true
+  history.go(-gone.length)
+}
 /** Wide: switching pages in the sidebar closes the panel, which belonged to the old list. */
 function closeAllPages() {
   const n = pageStack.length
@@ -1390,6 +1405,7 @@ window.addEventListener('popstate', () => {
   if (viewerNav.popped()) return // the file viewer was on top: Back closed it, nothing under it
   if (drawerClosing) { drawerClosing = false; return } // our own step back after closing the drawer
   if (sheetClosing) { sheetClosing = false; return } // likewise after closing a sheet
+  if (pagesClosing) { pagesClosing = false; return } // likewise after closePagesAbove
   if (!drawerRoot.hidden) { drawerRoot.hidden = true; $('#menu').setAttribute('aria-expanded', 'false'); return }
   if ($('#sheet-root').children.length) { $('#sheet-root').replaceChildren(); return }
   const top = pageStack.pop()
@@ -1824,6 +1840,7 @@ function openWorker(summary, fromList = false) {
       h('div', { style: 'height:10px' }),
       w.chatId ? h('button', { class: 'btn ghost wide', onclick: () => openChat(w.chatId) }, 'Open conversation') : null,
       w.chatId ? h('div', { style: 'height:10px' }) : null,
+      debugOn() ? [h('button', { class: 'btn ghost wide', onclick: () => insightsTraces.openTrace(`job:${w.id}`, { kind: 'job', title: w.title }) }, 'Trace'), h('div', { style: 'height:10px' })] : null,
       h('button', { class: 'btn danger wide', onclick: stop }, 'Stop worker'),
     )
   }, { fromList })
@@ -2550,6 +2567,37 @@ function openSettings() {
       ]
     }
 
+    /** Debug mode (this device) and, while it's on, the hub's trace recording and how long traces are kept. */
+    function debugCard() {
+      const on = debugOn()
+      const recording = hubSettings?.traces
+      const days = hubSettings?.tracesKeepDays
+      return [
+        h('div', { class: 'card' },
+          toggle('Debug mode', on, (v) => {
+            if (v) localStorage.setItem('limeade.debug', '1')
+            else localStorage.removeItem('limeade.debug')
+            paintDebug()
+            if (v && !insightsStatus) readInsights()
+            paint()
+          }, 'Insights in the menu, Trace on workers, text in traces'),
+          on && recording !== undefined ? toggle('Record traces', recording, async (v) => {
+            try { hubSettings = S.hub = { ...hubSettings, ...(await api('PUT', '/settings', { traces: v })) } } catch (e) { toast(e.message) }
+            paint()
+          }, 'Numbers and names, also while Debug mode is off') : null,
+          on && days !== undefined ? h('button', { class: 'cardrow', onclick: () => insightsTraces.keepDaysSheet(days, (r) => { hubSettings = S.hub = { ...hubSettings, ...r }; readInsights() }) },
+            h('span', { class: 'grow' }, h('div', {}, 'Keep traces'),
+              h('div', { class: 'small' }, [`${days} days`, insightsStatus?.bytes != null ? `${gb(insightsStatus.bytes)} now` : null].filter(Boolean).join(' · '))),
+            svg(ICON.chevR)) : null),
+        h('div', { class: 'hint' }, 'Per device. Traces stay on this computer; text is looked up only while Debug mode is on.'),
+      ]
+    }
+    let insightsStatus = null
+    async function readInsights() {
+      insightsStatus = await api('GET', '/insights/status').catch(() => null)
+      paint()
+    }
+
     function paint() {
       const dark = document.documentElement.dataset.theme !== 'light'
       put(body,
@@ -2565,6 +2613,8 @@ function openSettings() {
           document.querySelector('meta[name=theme-color]').content = v ? '#0C1326' : '#FFFFFF'
           paint()
         })),
+        h('div', { class: 'section' }, 'Debug'),
+        debugCard(),
         h('div', { class: 'section' }, 'Connection'),
         h('div', { class: 'card' }, h('div', { class: 'cardrow' }, h('span', { class: `dot${S.connected ? ' on' : ''}` }),
           h('span', { class: 'grow' }, h('div', {}, hubName()), h('div', { class: 'small' }, `${S.connected ? 'Online' : 'Offline'} · ${location.host}`))),
@@ -2577,6 +2627,7 @@ function openSettings() {
       readPush().catch(() => {}),
       api('GET', '/fleet-mode').then((r) => { fleetMode = r.mode; fleetFixed = !!r.fixed }).catch(() => {}),
       api('GET', '/settings').then((r) => { hubSettings = r; S.hub = r }).catch(() => {}),
+      debugOn() ? readInsights() : null,
       api('GET', '/agents').then((r) => { agentList = r.agents }).catch(() => {}),
       api('GET', '/registry/agents').then((r) => { registry = r }).catch(() => {}),
       // Checks again in the background when the last check is over a minute old; the answer comes as an event.
@@ -3486,6 +3537,8 @@ function openFromSide(open) {
 }
 $('#drawer-settings').addEventListener('click', () => openFromSide(openSettings))
 $('#drawer-models').addEventListener('click', () => { if (!$('#pages > .page.models-page')) openFromSide(openLocalModels) })
+$('#drawer-insights').addEventListener('click', () => { if (typeof openInsights === 'function' && !$('#pages > .page.insights-page')) openFromSide(() => openInsights()) })
+paintDebug()
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !drawerRoot.hidden) closeDrawer() })
 
 // Wide windows: the sidebar folds to an icon rail. The choice is kept on this device; the Chat page
@@ -3557,7 +3610,7 @@ function listResizer() {
 }
 addEventListener('resize', paintListWidth)
 // Folded, each icon says what it is.
-for (const b of document.querySelectorAll('#drawer [data-tab], #drawer-settings, #drawer-models')) b.title = b.querySelector('span').textContent
+for (const b of document.querySelectorAll('#drawer [data-tab], #drawer-settings, #drawer-models, #drawer-insights')) b.title = b.querySelector('span').textContent
 // Swipe left to close: the drawer follows the finger, then snaps shut or back.
 let swipe = null
 drawer.addEventListener('touchstart', (e) => { swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0 } }, { passive: true })
