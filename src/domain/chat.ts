@@ -66,6 +66,8 @@ export interface Chat {
   plainChat?: boolean
   /** A worker the Assistant started (built-in workers): its name in fleet records, and its persona. */
   worker?: WorkerInfo
+  /** A monitor's thread: its runs and the user's replies, apart from the Assistant (never on the Chat list). */
+  monitor?: { id: string; persona?: string }
   /** Plain chats: the user named it, so it's never auto-titled. */
   renamed?: boolean
   /** When a turn started that hasn't finished yet; still set after a restart means the hub died mid-turn. */

@@ -3,10 +3,10 @@
 // long-lived token when there is one, so an unattended run doesn't hang on the login's refresh. The handle remembers which engine
 // and model it ran on, so a restarted hub can follow it to the end.
 
-import { parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
+import { agentOfEngine, parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
 import { engineOf, type RegistryAgents } from './conversations.ts'
 import type { Effort } from '../domain/chat.ts'
-import type { MonitorTurn, MonitorTurns, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
+import type { MonitorTurn, MonitorTurnResult, MonitorTurns, TurnEngine, TurnRequest } from '../ports.ts'
 
 interface Deps {
   engines: Partial<Record<TurnEngineKey, TurnEngine>>
@@ -21,6 +21,8 @@ interface Deps {
 interface Handle {
   engine: TurnEngineKey
   model: string
+  /** The model's full id ("claude:opus"); handles from before threads lack it. */
+  id?: string
   effort: Effort
   handle: string
 }
@@ -50,20 +52,21 @@ export class AgentMonitorTurns implements MonitorTurns {
     }
   }
 
-  async run(t: MonitorTurn): Promise<TurnResult> {
+  async run(t: MonitorTurn): Promise<MonitorTurnResult> {
     const a = this.d.assistant()
     const parsed = parseModelId(a.model)
     if (!parsed) throw new Error(`Unknown model ${a.model}`)
     const key = turnEngine(a.agent ?? 'claude', parsed)
     const engine = key ? await engineOf(this.d.engines, this.d.registry, key) : undefined
     if (!key || !engine) throw new Error(`The Assistant's agent can't run ${a.model} here`)
-    return engine.run({
+    const result = await engine.run({
       ...this.request(t, key, parsed.name, a.effort),
-      onStart: (handle) => t.onStart?.(JSON.stringify({ engine: key, model: parsed.name, effort: a.effort, handle } satisfies Handle)),
+      onStart: (handle) => t.onStart?.(JSON.stringify({ engine: key, model: parsed.name, id: a.model, effort: a.effort, handle } satisfies Handle)),
     })
+    return { ...result, ranOn: { agent: agentOfEngine(key), model: a.model, effort: a.effort } }
   }
 
-  async reattach(raw: string, t: MonitorTurn): Promise<TurnResult | null> {
+  async reattach(raw: string, t: MonitorTurn): Promise<MonitorTurnResult | null> {
     let h: Handle
     try {
       h = JSON.parse(raw)
@@ -72,6 +75,7 @@ export class AgentMonitorTurns implements MonitorTurns {
     }
     const engine = await engineOf(this.d.engines, this.d.registry, h.engine)
     if (!engine?.reattach) return null
-    return engine.reattach(h.handle, this.request(t, h.engine, h.model, h.effort))
+    const result = await engine.reattach(h.handle, this.request(t, h.engine, h.model, h.effort))
+    return result && (h.id ? { ...result, ranOn: { agent: agentOfEngine(h.engine), model: h.id, effort: h.effort } } : result)
   }
 }

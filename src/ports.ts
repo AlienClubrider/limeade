@@ -482,10 +482,29 @@ export interface MonitorTurn {
   onStart?: (handle: string) => void
 }
 
+/** A monitor's turn's result, with what it ran on (so its thread can carry on in its session). */
+export type MonitorTurnResult = TurnResult & { ranOn?: Omit<import('./domain/monitors.ts').RunSession, 'id'> }
+
 export interface MonitorTurns {
-  run(t: MonitorTurn): Promise<TurnResult>
+  run(t: MonitorTurn): Promise<MonitorTurnResult>
   /** Follows a turn an earlier hub started to its end; null when there's nothing to pick up. */
-  reattach(handle: string, t: MonitorTurn): Promise<TurnResult | null>
+  reattach(handle: string, t: MonitorTurn): Promise<MonitorTurnResult | null>
+}
+
+/**
+ * Each monitor's thread: a chat of its own holding its runs in order and the user's replies, apart from the
+ * Assistant's. A reply carries on in the latest run's agent session.
+ */
+export interface MonitorThreads {
+  /** Makes the thread, with the runs so far (oldest first); its id. */
+  create(o: { monitorId: string; name: string; cwd: string; agent: string | null; messages: Message[]; session: import('./domain/monitors.ts').RunSession | null }): Promise<string>
+  /** A finished run's messages into the thread; its session (when it left one) is where replies carry on. False when the thread is gone. */
+  addRun(threadId: string, messages: Message[], session: import('./domain/monitors.ts').RunSession | null): Promise<boolean>
+  /** The monitor was renamed, moved or given another agent. */
+  update(threadId: string, o: { name: string; cwd: string; agent: string | null }): Promise<void>
+  remove(threadId: string): Promise<void>
+  /** The thread's messages, or null when it is gone. */
+  messages(threadId: string): readonly Message[] | null
 }
 
 /** Where collectors write Insights traces (DESIGN-insights.md §4). Calls queue and never throw. */

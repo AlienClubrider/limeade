@@ -47,6 +47,9 @@ const ICON = {
   term: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/>',
   person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+  pause: '<path d="M9 5.5v13M15 5.5v13"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.3"/>',
   more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
 }
 
@@ -1848,7 +1851,7 @@ function openWorker(summary, fromList = false) {
   }, { fromList })
 }
 
-// ---------- Monitors: recurring jobs the Assistant set up; watched here, not chatted with ----------
+// ---------- Monitors: recurring jobs the Assistant set up; each one a thread of its runs he can reply in ----------
 
 const MV = window.monitorView
 /** Open monitor and run pages: each repaints itself when the hub says a monitor or run changed. */
@@ -1895,8 +1898,107 @@ function monitorSub(m) {
   return [h('span', { class: `dot ${MV.dotClass(m.lastRun?.status)}` }), `${MV.triggerLine(m.trigger)} · ${MV.nextLabel(m)}`]
 }
 
-function openMonitor(summary, fromList = false) {
+/**
+ * A monitor's thread: every run in order and his replies, like a worker's chat. A reply carries on in the
+ * latest run's session; it never reaches the Assistant. `runId` (from the bell) opens it at that run.
+ */
+function openMonitor(summary, fromList = false, runId = null) {
   if (fromList) { S.panelFor = `m:${summary.id}`; paintMonitors() }
+  openPage(async (page) => {
+    page.classList.add('chat-page', 'monitor-thread')
+    if (!fromList) page.classList.add('full-page')
+    const path = `/monitors/${encodeURIComponent(summary.id)}`
+    let m = summary
+    const sub = h('div', { class: 'sub' }, monitorSub(m))
+    const more = h('button', { class: 'hbtn', 'aria-label': 'Monitor options', onclick: () => monitorActions(m, refresh) }, svg(ICON.more))
+    const bar = pageBar(m.name, sub, more)
+    const box = h('div', { class: 'scroll thread' }, h('div', { class: 'working' }, h('span', { class: 'spin' })))
+    const host = h('div', { class: 'chat-composer' })
+    page.append(listResizer(), bar, box, host)
+    let chatId
+    try { chatId = (await api('POST', `${path}/thread`)).chatId } catch (e) {
+      box.replaceChildren(h('div', { class: 'error-line' }, e.status === 404 ? 'That monitor was deleted' : e.message))
+      return
+    }
+    // A run going now: one line at the end of the thread that opens it as it runs.
+    const runningLine = () => {
+      const r = m.lastRun || m.runs?.[0]
+      if (r?.status !== 'running') return null
+      return h('button', { class: 'event-line monitor-running', onclick: () => openRun(m, r) },
+        h('span', { class: 'state-dot st-working pulse' }), h('span', { class: 'shimmer' }, 'Running now'), ' · Watch')
+    }
+    const V = convo(chatId, box, {
+      empty: () => `No runs yet. ${MV.nextLabel(m)}. You can still ask it something about its job.`,
+      after: () => {
+        comp.setBusy(!!V.chat?.busy)
+        const line = runningLine()
+        if (line) box.append(line)
+      },
+    })
+    const comp = composer({
+      hint: 'Reply to this monitor…',
+      upload: (file) => api('POST', `/chats/${chatId}/attachments?name=${encodeURIComponent(file.name || 'photo.jpg')}`, file),
+      onSend: async (text, files = []) => {
+        V.toBottom = true
+        const msg = await api('POST', `/chats/${chatId}/messages`, { text, ...(files.length ? { attachments: files.map((a) => a.id) } : {}) })
+        if (V.chat && !V.chat.messages.some((x) => x.id === msg.id)) { V.chat.messages.push(msg); V.chat.busy = true }
+        paintConvo(V)
+      },
+      onStop: () => api('POST', `/chats/${chatId}/stop`).catch((e) => toast(e.message)),
+    })
+    host.append(comp)
+    acceptDrops(page, comp)
+    S.openChat = V
+    let first = true
+    V.load = async () => {
+      try {
+        const [chat, ap] = await Promise.all([api('GET', `/chats/${chatId}`), api('GET', '/approvals')])
+        V.chat = chat
+        liveTurn.settle(V)
+        V.approvals = ap.approvals.filter((a) => a.chatId === chatId)
+        V.error = null
+      } catch (e) { V.error = e.message }
+      paintConvo(V)
+      // From the bell: the run it was about at the top, not the end of the thread.
+      const at = first && runId ? box.querySelector(`[data-id="run-${CSS.escape(runId)}"]`) : null
+      if (at) { V.end.letGo(); box.scrollTop = Math.max(0, at.offsetTop - box.offsetTop - 8) }
+      first = false
+    }
+    async function refresh() {
+      try { m = await api('GET', path) } catch (e) {
+        if (e.status === 404) { monitorPages.delete(page); if (page.isConnected) { toast(`${summary.name} was deleted`); closePage() } }
+        return
+      }
+      bar.querySelector('h1').textContent = m.name
+      put(sub, monitorSub(m))
+      if (V.chat) paintConvo(V)
+    }
+    page.refresh = refresh
+    monitorPages.add(page)
+    paintConvo(V)
+    await V.load()
+    refresh()
+  }, { fromList })
+}
+
+/** Run now, pause or resume, and the details (instructions, folder, every run, delete). */
+function monitorActions(m, done) {
+  const running = MV.isRunning(m)
+  const act = async (fn, said) => {
+    try { await fn(); toast(said) } catch (e) { toast(e.status === 409 ? `${m.name} is already running` : e.message) }
+    await done()
+    loadMonitors()
+  }
+  const row = (icon, name, hint2, then, disabled = false) => h('button', { class: 'pick attach-pick', disabled, onclick: () => { el.close(); setTimeout(then, 50) } },
+    svg(icon), h('span', {}, h('div', { class: 'name' }, name), hint2 ? h('div', { class: 'hint2' }, hint2) : null))
+  const el = sheet(m.name, `${MV.triggerLine(m.trigger)} · ${MV.nextLabel(m)}`,
+    row(ICON.play, running ? 'Running…' : 'Run now', 'A fresh run, like a scheduled one', () => act(() => api('POST', `/monitors/${encodeURIComponent(m.id)}/run`), 'Running now'), running),
+    row(ICON.pause, m.enabled ? 'Pause' : 'Resume', m.enabled ? 'No scheduled runs until you resume it' : 'Runs on its schedule again', () => act(() => api('PATCH', `/monitors/${encodeURIComponent(m.id)}`, { enabled: !m.enabled }), m.enabled ? 'Paused' : 'Resumed')),
+    row(ICON.info, 'Details', 'Instructions, folder, every run, delete', () => openMonitorDetails(m)))
+}
+
+/** The monitor's details: what it does, where, its runs one by one, and delete. */
+function openMonitorDetails(summary) {
   openPage(async (page) => {
     page.classList.add('full-page', 'monitor-page')
     const body = h('div', { class: 'pagebody' }, h('div', { class: 'working' }, h('span', { class: 'spin' })))
@@ -1966,17 +2068,15 @@ function openMonitor(summary, fromList = false) {
     page.refresh = refresh
     monitorPages.add(page)
     await refresh()
-  }, { fromList })
+  })
 }
 
-/** Straight to one run (from the bell or a notification): the Monitors page, the monitor, then the run over it. */
+/** Straight to one run (from the bell or a notification): the Monitors page, then the monitor's thread at that run. */
 async function openMonitorRun(monitorId, runId) {
   setTab('monitors')
   let m
   try { m = await api('GET', `/monitors/${encodeURIComponent(monitorId)}`) } catch (e) { return toast(e.status === 404 ? 'That monitor was deleted' : e.message) }
-  openMonitor(m, true)
-  if (m.runs?.some((r) => r.id === runId)) openRun(m, { id: runId })
-  else toast('That run is no longer kept')
+  openMonitor(m, true, runId)
 }
 
 function runRow(m, r) {

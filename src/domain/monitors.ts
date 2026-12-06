@@ -2,7 +2,7 @@
 // folder and a trigger: a schedule ("every 30 min", "daily 21:00", "weekdays 07:30") or a check (a cheap
 // shell command run every N minutes; the job runs when the check's output changes). Pure rules only.
 
-import { turnParts, type Message, type Note, type Step } from './chat.ts'
+import { turnParts, type Effort, type Message, type Note, type Step } from './chat.ts'
 
 /** Every N minutes, or at a time of day on some days of the week (0 = Sunday), in this computer's time zone. */
 export type ScheduleSpec = { every: number } | { at: string; days: number[] }
@@ -29,6 +29,18 @@ export interface MonitorRun {
   reason?: 'schedule' | 'check' | 'manual' | 'sign-in'
   /** A run still going in a process that outlives the hub: how to pick it up after a restart. */
   handle?: string
+  /** The agent session it ran in, and on what: a reply in the monitor's thread carries on from it. */
+  session?: RunSession
+}
+
+/** Where a run's conversation lives on: its agent session, on the agent and model it ran on. */
+export interface RunSession {
+  id: string
+  /** "claude", "codex" or an added agent's id. */
+  agent: string
+  /** The model id ("claude:opus") and effort it ran on. */
+  model: string
+  effort: Effort
 }
 
 export interface Monitor {
@@ -49,6 +61,8 @@ export interface Monitor {
   lastCheck?: string | null
   /** Newest first, at most MAX_RUNS. */
   runs: MonitorRun[]
+  /** Its thread (a chat of its own): every run in order and the user's replies. Made when first needed. */
+  threadId?: string
 }
 
 export const MAX_RUNS = 50
@@ -313,4 +327,84 @@ function notesOnTheWay(text: string, steps: readonly Step[]): Note[] {
     from = Math.max(from, at)
   }
   return notes
+}
+
+const REASON_WORDS: Record<NonNullable<MonitorRun['reason']>, string> = {
+  schedule: 'Scheduled run', check: 'Check run', manual: 'Run now', 'sign-in': 'Run again after sign-in',
+}
+const STATUS_WORDS: Record<RunStatus, string> = { running: 'Running', ok: 'OK', failed: 'Failed', 'needs-you': 'Needs you', skipped: 'Skipped' }
+
+const RUN_TAG = /^\W{0,3}(?:SUMMARY|NEEDS-YOU|FAILED)\W{0,3}:\s*(.*)$/i
+
+/**
+ * A reply without its last-line tag (SUMMARY:, NEEDS-YOU:, FAILED:), which is for the hub, not the user.
+ * A reply that is only the tag keeps what the tag says.
+ */
+export function withoutRunTag(text: string): string {
+  const lines = text.trimEnd().split('\n')
+  const m = RUN_TAG.exec(lines.at(-1)?.trim() ?? '')
+  if (!m) return text
+  const rest = lines.slice(0, -1).join('\n').trimEnd()
+  return rest || m[1]!.replace(/^[*_`\s]+|[*_`\s]+$/g, '')
+}
+
+/** The id of the line that opens a run in its monitor's thread (a bell item scrolls to it). */
+export function runMarkId(runId: string): string {
+  return `run-${runId}`
+}
+
+/**
+ * A finished run as it goes into its monitor's thread: one line saying which run it was and how it went,
+ * then its conversation (the brief, the reply, the error). A skipped run is just the line.
+ */
+export function runThreadMessages(run: MonitorRun, log: string, prompt: string | null): Message[] {
+  const word = STATUS_WORDS[run.status]
+  const summary = run.summary.trim()
+  const how = run.status === 'skipped' && summary ? summary : summary && run.status !== 'ok' ? `${word}: ${summary}` : word
+  const mark: Message = { id: runMarkId(run.id), at: run.startedAt, role: 'event', source: 'system', text: `${REASON_WORDS[run.reason ?? 'schedule']} · ${how}` }
+  if (run.status === 'skipped') return [mark]
+  return [mark, ...runConversation(run, log, prompt).map((m) => (m.role === 'assistant' ? { ...m, text: withoutRunTag(m.text) } : m))]
+}
+
+/** The newest run that left a session to carry on from. */
+export function latestSession(m: Pick<Monitor, 'runs'>): RunSession | null {
+  return m.runs.find((r) => r.status !== 'running' && r.session)?.session ?? null
+}
+
+/**
+ * What the user said in the thread lately (his replies and the answers to them, never the runs), oldest
+ * first, each cut short: what a scheduled run is told so it knows. Empty when he hasn't replied.
+ */
+export function recentReplies(messages: readonly Message[], max = 6, each = 400): string {
+  const said = messages.filter((m) => m.source === 'chat' && (m.role === 'user' || m.role === 'assistant') && m.text.trim()).slice(-max)
+  return said.map((m) => `${m.role === 'user' ? 'The user' : 'You'} (${m.at.slice(0, 16).replace('T', ' ')}): ${clip(m.text, each)}`).join('\n')
+}
+
+/** Told to every run on top of monitorNote, when the user has replied in the thread. */
+export function repliesNote(replies: string): string {
+  return replies ? `The user talked with you in this monitor's thread lately; take what he said into account:\n${replies}` : ''
+}
+
+/** Told to the agent when the user replies in its monitor's thread. */
+export function threadNote(name: string): string {
+  return [
+    `You are the monitor "${name}", a recurring job the user set up in Limeade. The user is now replying to you in this monitor's own thread, and is here to answer.`,
+    "Talk with him about this monitor's job and its runs, and do what he asks within that job. This thread is apart from his Assistant: don't report to or message the Assistant, and don't start workers.",
+    'There is no need for a SUMMARY, NEEDS-YOU or FAILED line here.',
+  ].join(' ')
+}
+
+/**
+ * Opens a fresh session when the latest run's can't be carried on: the monitor's job and its last runs,
+ * so the agent knows where things stand before it reads the user's message.
+ */
+export function threadPrimer(m: Pick<Monitor, 'name' | 'instructions' | 'runs'>, replies: string, max = 5): string {
+  const runs = m.runs.filter((r) => r.status !== 'running').slice(0, max).reverse()
+  return [
+    `(This thread's earlier session couldn't be picked up, so here is where things stand.)`,
+    `Your job, the monitor's instructions:\n${m.instructions}`,
+    runs.length ? `Its last runs, oldest first:\n${runs.map((r) => `- ${r.startedAt.slice(0, 16).replace('T', ' ')} ${STATUS_WORDS[r.status]}: ${clip(r.summary)}`).join('\n')}` : 'It has not run yet.',
+    replies ? `Said in this thread lately:\n${replies}` : '',
+    'The user says:',
+  ].filter(Boolean).join('\n\n')
 }

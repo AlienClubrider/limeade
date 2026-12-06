@@ -377,6 +377,8 @@ export function createHub(o: HttpOptions): Server {
           return json(res, 200, { ok: true })
         }
         if (p.length === 2 && p[1] === 'run' && m === 'POST') return json(res, 202, await mon.runNow(p[0]!))
+        // Its thread: a chat of its own (made the first time), read and replied to through /chats/<id>.
+        if (p.length === 2 && p[1] === 'thread' && m === 'POST') return json(res, 200, { chatId: await mon.thread(p[0]!) })
         if (p.length === 3 && p[1] === 'runs' && m === 'GET') return json(res, 200, await mon.runLog(p[0]!, p[2]!))
       }
       // Insights boards: panels of charts over the traces. A change tells open boards to re-fetch.

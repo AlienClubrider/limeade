@@ -60,7 +60,7 @@ test('monitor page: what it does, then Run now / Pause, then a closed Details (b
   assert.match(app, /m\.description \? h\('div', \{ class: 'desc one' \}/) // the list shows it too
 })
 
-test('monitors page: in the drawer right below Workers, served, live, no chat box', () => {
+test('monitors page: in the drawer right below Workers, served, live; each monitor a thread he can reply in', () => {
   const html = read('index.html')
   const tabs = [...html.matchAll(/data-tab="([a-z]+)"/g)].map((m) => m[1])
   assert.equal(tabs[tabs.indexOf('workers') + 1], 'monitors')
@@ -72,6 +72,11 @@ test('monitors page: in the drawer right below Workers, served, live, no chat bo
   assert.match(app, /if \(name === 'monitors'\) return monitorsChanged\(\)/)
   assert.match(app, /'No monitors yet\. Ask the Assistant to create one\.'/)
   const section = app.slice(app.indexOf('// ---------- Monitors'), app.indexOf('// ---------- Toolbox'))
-  assert.doesNotMatch(section, /composer\(/)
+  // Its thread has a composer that posts to its own chat (never the Assistant's), and the bell opens it at the run.
+  assert.match(section, /composer\(\{\s*hint: 'Reply to this monitor…'/)
+  assert.match(section, /api\('POST', `\/chats\/\$\{chatId\}\/messages`/)
+  assert.doesNotMatch(section, /\/chats\/assistant|ASSISTANT/)
+  assert.match(section, /openMonitor\(m, true, runId\)/)
+  assert.match(section, /data-id="run-\$\{CSS\.escape\(runId\)\}"/)
   assert.match(read('styles.css'), /\.st-failed \{ background: var\(--danger\) \}/)
 })

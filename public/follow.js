@@ -41,6 +41,8 @@
       toEnd() { stuck = true; toEnd() },
       /** Back to the end if that's where he was. */
       keep: pin,
+      /** Stop following, so the thread can be shown at a spot above the end (a run a bell item opens). */
+      letGo() { stuck = false },
     }
   }
 

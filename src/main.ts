@@ -449,6 +449,7 @@ const conversations = new Conversations({
   workerTurnTimeoutMs: cfg.workerTurnTimeoutMs,
   workersNotify: cfg.workersNotify,
   traces,
+  monitorPrimer: (id): string | null => monitors.primer(id),
   // How the Assistant reaches its workers, as it's told in its instructions.
   fleetNotes: fl.kind === 'builtin'
     ? { kind: 'builtin', handoff: fl.handoff ? displayFolder(home, fl.handoff) : null }
@@ -480,7 +481,7 @@ const workers = fl.kind === 'scripts'
     })
 
 // Monitors: recurring agent jobs, each run one turn on the Assistant's agent and model (like its workers).
-// Failed and needs-you runs become a bell item and notification that open the run on the Monitors page.
+// Failed and needs-you runs become a bell item and notification that open the monitor's thread at the run.
 const monitors = new Monitors({
   store: new MonitorFiles(join(stateDir, 'monitors')),
   turns: new AgentMonitorTurns({
@@ -489,6 +490,14 @@ const monitors = new Monitors({
     assistant: () => conversations.get(ASSISTANT_ID),
     claudeEnv: () => claudeToken.env(),
   }),
+  // Each monitor's thread (its runs and his replies) is a chat of its own, apart from the Assistant's.
+  threads: {
+    create: (o) => conversations.createMonitorThread(o),
+    addRun: (id, messages, session) => conversations.addMonitorRun(id, messages, session),
+    update: (id, o) => conversations.updateMonitorThread(id, o),
+    remove: (id) => conversations.remove(id),
+    messages: (id) => conversations.monitorThreadMessages(id),
+  },
   checks: new ShellCheck({ env: () => ({ ...process.env, ...fleetEnv, ...keys() }) }),
   alert: (id, a) => conversations.monitorAlert(id, a),
   resolveFolder: (path) => homeFolders.resolve(path),

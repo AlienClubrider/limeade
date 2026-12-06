@@ -18,6 +18,7 @@ import type {
 } from '../ports.ts'
 import { offeredChoices } from '../ports.ts'
 import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
+import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.ts'
 
 /** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
 interface TurnTrace {
@@ -178,6 +179,8 @@ interface Deps {
   workersNotify?: boolean
   /** Insights: the Assistant's and workers' turns as traces. */
   traces?: TraceCollector | null
+  /** A monitor thread's opening when its latest run's session can't be carried on: the monitor's job and last runs. */
+  monitorPrimer?: (monitorId: string) => string | null
   now?: () => Date
 }
 
@@ -271,7 +274,7 @@ export class Conversations extends EventEmitter {
   list(): ChatSummary[] {
     return this.d.store
       .list()
-      .filter((c) => c.kind === 'chat' && !c.worker)
+      .filter((c) => c.kind === 'chat' && !c.worker && !c.monitor)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((c) => summarize(this.withWhere(c)))
   }
@@ -285,9 +288,11 @@ export class Conversations extends EventEmitter {
   }
 
   get(id: string): ChatState {
-    const chat = id === ASSISTANT_ID ? this.assistant() : this.d.store.get(id)
+    let chat = id === ASSISTANT_ID ? this.assistant() : this.d.store.get(id)
     if (!chat) throw new HubError(404, 'No such chat')
     const live = this.live.get(id)
+    // A monitor's thread: replies kept before tags were dropped show without them too.
+    if (chat.monitor) chat = { ...chat, messages: chat.messages.map((m) => (m.role === 'assistant' ? { ...m, text: withoutRunTag(m.text) } : m)) }
     return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}) }
   }
 
@@ -385,6 +390,63 @@ export class Conversations extends EventEmitter {
     }
     await this.d.store.save(chat)
     return this.get(chat.id)
+  }
+
+  /**
+   * A monitor's thread: a chat in its folder, as its agent, holding its runs so far. Replies carry on in
+   * the latest run's session (on what it ran on), else in a new one on what the Assistant runs on.
+   */
+  async createMonitorThread(o: { monitorId: string; name: string; cwd: string; agent: string | null; messages: Message[]; session: RunSession | null }): Promise<string> {
+    const assistant = this.assistant()
+    const where = await this.validWhere({ folder: o.cwd })
+    const at = this.now().toISOString()
+    const chat: Chat = {
+      id: randomUUID(),
+      kind: 'chat',
+      title: o.name,
+      renamed: true,
+      model: assistant.model,
+      effort: assistant.effort,
+      mode: 'auto',
+      claudeSession: null,
+      ...(assistant.agent && assistant.agent !== 'claude' ? { agent: assistant.agent } : {}),
+      where,
+      monitor: { id: o.monitorId, ...(o.agent ? { persona: o.agent } : {}) },
+      createdAt: at,
+      updatedAt: at,
+      messages: o.messages,
+    }
+    await this.d.store.save(o.session ? withSession(chat, o.session) : chat) // never told to the Chat list
+    return chat.id
+  }
+
+  /** A finished run into its monitor's thread; false when the thread is gone. */
+  async addMonitorRun(id: string, messages: Message[], session: RunSession | null): Promise<boolean> {
+    if (!this.d.store.get(id)?.monitor) return false
+    await this.save(id, (c) => {
+      const have = new Set(c.messages.map((m) => m.id))
+      const next = { ...c, messages: trimThread([...c.messages, ...messages.filter((m) => !have.has(m.id))]) }
+      return session ? withSession(next, session) : next
+    })
+    for (const message of messages) this.emit('message', { chatId: id, message })
+    return true
+  }
+
+  /** A monitor thread's messages; null when there's no such thread. */
+  monitorThreadMessages(id: string): readonly Message[] | null {
+    const chat = this.d.store.get(id)
+    return chat?.monitor ? chat.messages : null
+  }
+
+  /** The monitor was renamed, moved or given another agent. A new folder starts a new session. */
+  async updateMonitorThread(id: string, o: { name: string; cwd: string; agent: string | null }): Promise<void> {
+    const chat = this.d.store.get(id)
+    if (!chat?.monitor) return
+    const where = await this.validWhere({ folder: o.cwd })
+    const moved = where.folder !== chat.where?.folder
+    await this.save(id, (c) => ({
+      ...c, title: o.name, where, monitor: { id: c.monitor!.id, ...(o.agent ? { persona: o.agent } : {}) }, ...(moved ? { claudeSession: null } : {}),
+    }))
   }
 
   /** Changes a worker's record (e.g. stopped), keeping the chat. */
@@ -789,11 +851,14 @@ export class Conversations extends EventEmitter {
       const handover = sessionAgent !== agent
       const session = handover ? null : chat.claudeSession
       const fleet = this.d.fleetNotes
+      // A monitor's thread that can't carry on its run's session starts one told the job and its last runs.
+      const primer = chat.monitor ? this.d.monitorPrimer?.(chat.monitor.id) ?? null : null
       const firstPrompt = handover ? handoverPrompt(history, prompt, this.labelOf(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
+      const opening = (p: string) => (primer ? `${primer}\n\n${p}` : p)
       trace.tap = this.traceTurn(chat, { key: replyId, at: trace.at, agent, model: parsed.name, source, events, promptId: userMessageId ?? null, asked: source === 'chat' ? prompt : null, sessionId: session })
       const attempt = (sessionId: string | null) =>
         engine.run({
-          prompt: sessionId ? prompt : isAssistant ? freshStart(fleet) + firstPrompt : firstPrompt,
+          prompt: sessionId ? prompt : isAssistant ? freshStart(fleet) + firstPrompt : opening(firstPrompt),
           ...(attachments.length ? { attachments } : {}),
           history: historyFor(parsed.engine, history),
           model: parsed.name,
@@ -801,8 +866,8 @@ export class Conversations extends EventEmitter {
           mode: chat.mode,
           sessionId,
           ...(!isAssistant && chat.where ? { cwd: chat.where.folder } : {}),
-          agent: isAssistant ? 'assistant' : chat.worker?.persona,
-          appendSystemPrompt: isAssistant ? assistantNote(fleet) : chat.worker ? WORKER_NOTE : undefined,
+          agent: isAssistant ? 'assistant' : chat.monitor ? chat.monitor.persona : chat.worker?.persona,
+          appendSystemPrompt: isAssistant ? assistantNote(fleet) : chat.worker ? WORKER_NOTE : chat.monitor ? threadNote(chat.title) : undefined,
           ...(isAssistant ? { noSubagents: true } : {}),
           ...(chat.plainChat && parsed.engine === 'local' ? { plainChat: true } : {}),
           ...(chat.worker ? { env: { FLEET_SLUG: chat.worker.slug } } : {}),
@@ -963,7 +1028,8 @@ export class Conversations extends EventEmitter {
     const quiet = unquiet.quiet
     const read = isAssistant ? readNeeds(unquiet.text) : { text: unquiet.text, needs: null }
     const { needs } = read
-    const text = dropTags(read.text)
+    // A monitor's thread: a last-line SUMMARY:/NEEDS-YOU:/FAILED: is for the hub, not him.
+    const text = chat.monitor ? withoutRunTag(dropTags(read.text)) : dropTags(read.text)
     if (result.error && !text && !stopped) {
       this.emit('turn_failed', { chatId: id, model: t.model, error: result.error })
       await this.addTurnMessage(id, { ...this.newMessage('error', source, `That didn't work: ${result.error}`), id: replyId, steps })
@@ -1053,11 +1119,14 @@ export class Conversations extends EventEmitter {
 
   /** A chat of his changed. Workers' chats live on the Workers page, never the Chat list. */
   private tellChatList(chat: Chat) {
-    if (chat.kind === 'chat' && !chat.worker) this.emit('chat', summarize(chat))
+    if (chat.kind === 'chat' && !chat.worker && !chat.monitor) this.emit('chat', summarize(chat))
   }
 
   private async notify(n: Omit<Notice, 'seq' | 'at'>) {
-    if (!this.d.workersNotify && this.d.store.get(n.chatId)?.worker) return
+    const chat = this.d.store.get(n.chatId)
+    if (!this.d.workersNotify && chat?.worker) return
+    // A monitor's thread never buzzes: only its failed and needs-you runs do (monitorAlert).
+    if (chat?.monitor) return
     this.emit('notice', await this.d.notices.append(n))
   }
 
@@ -1196,3 +1265,14 @@ export class Conversations extends EventEmitter {
   }
 }
 
+/** A chat carrying on in a monitor run's session, on the agent, model and effort the run had. */
+function withSession(chat: Chat, s: RunSession): Chat {
+  const { agent: _a, sessionAgent: _s, ...rest } = chat
+  return {
+    ...rest,
+    model: s.model,
+    effort: isEffort(s.effort) ? s.effort : chat.effort,
+    claudeSession: s.id,
+    ...(s.agent !== 'claude' ? { agent: s.agent, sessionAgent: s.agent } : {}),
+  }
+}

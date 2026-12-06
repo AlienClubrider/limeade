@@ -7,10 +7,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import {
-  addRun, lastRun, monitorId, monitorNote, nextDue, runConversation, runOutcome, triggerFrom,
+  addRun, lastRun, latestSession, monitorId, monitorNote, nextDue, recentReplies, repliesNote, runConversation, runMarkId, runOutcome, runThreadMessages, threadPrimer, triggerFrom,
   type Monitor, type MonitorRun, type Trigger,
 } from '../domain/monitors.ts'
-import type { CheckRunner, EngineEvent, MonitorStore, MonitorTurn, MonitorTurns, TurnResult } from '../ports.ts'
+import type { CheckRunner, EngineEvent, MonitorStore, MonitorThreads, MonitorTurn, MonitorTurnResult, MonitorTurns } from '../ports.ts'
 import { HubError } from './conversations.ts'
 import { isAuthFailure } from '../domain/claude-health.ts'
 import type { Message } from '../domain/chat.ts'
@@ -20,6 +20,8 @@ import type { TraceCollector } from './trace-collector.ts'
 interface Deps {
   store: MonitorStore
   turns: MonitorTurns
+  /** Each monitor's thread of runs and replies; none: runs are only on their own pages. */
+  threads?: MonitorThreads
   checks: CheckRunner
   /** The bell: a failed or needs-you run of a monitor (null clears its item, when it is deleted). */
   alert: (monitorId: string, a: { runId: string; title: string; body: string } | null) => Promise<void>
@@ -80,6 +82,8 @@ export class Monitors extends EventEmitter {
   private ticking = false
   private nudge: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
+  /** Threads being made, so two callers never make two. */
+  private making = new Map<string, Promise<string>>()
 
   constructor(d: Deps) {
     super()
@@ -167,6 +171,7 @@ export class Monitors extends EventEmitter {
       const since = m.runs.find((r) => r.id === going.runId)?.startedAt
       const skipped: MonitorRun = { id: randomUUID().slice(0, 8), status: 'skipped', startedAt: this.iso(), endedAt: this.iso(), summary: `Skipped: the last run was still going${since ? ` (since ${since})` : ''}`, reason }
       await this.keep(m, skipped)
+      await this.toThread(m, skipped, '').catch(() => undefined)
       return skipped
     }
     const run: MonitorRun = { id: randomUUID().slice(0, 8), status: 'running', startedAt: this.iso(), endedAt: null, summary: 'Running', reason }
@@ -198,7 +203,7 @@ export class Monitors extends EventEmitter {
       prompt,
       cwd: m.cwd,
       agent: m.agent,
-      note: monitorNote(m.name),
+      note: [monitorNote(m.name), repliesNote(this.replies(m))].filter(Boolean).join('\n\n'),
       signal: live.ctl.signal,
       onEvent: (e) => {
         tap?.event(e)
@@ -211,7 +216,7 @@ export class Monitors extends EventEmitter {
       },
     }
     void (async () => {
-      let result: TurnResult | null
+      let result: MonitorTurnResult | null
       try {
         result = handle ? await this.d.turns.reattach(handle, t) : await this.d.turns.run(t)
       } catch (err) {
@@ -228,6 +233,7 @@ export class Monitors extends EventEmitter {
       if (this.live.get(m.id) === live) this.live.delete(m.id)
       // Only the turn's error, never what the run itself wrote (a monitor may well talk about sign-ins).
       if (result.error && isAuthFailure(result.error)) this.d.authFailed?.({ id: m.id, name: m.name })
+      if (result.sessionId && result.ranOn) run.session = { id: result.sessionId, ...result.ranOn }
       await this.finish(m, run, outcome, log)
     })().catch((err) => this.say(`monitor ${m.id}: ${(err as Error).message}`))
   }
@@ -259,10 +265,68 @@ export class Monitors extends EventEmitter {
     if (!this.all.has(m.id)) return // deleted while it ran
     await this.d.store.writeLog(m.id, run.id, log)
     await this.save(m)
+    // Into its thread before the bell, so the bell's item finds it there.
+    await this.toThread(m, run, log).catch((err) => this.say(`monitor ${m.id}: couldn't add the run to its thread: ${(err as Error).message}`))
     if (run.status === 'failed' || run.status === 'needs-you') {
       const title = `${m.name}: ${run.status === 'failed' ? 'failed' : 'needs you'}`
       await this.d.alert(m.id, { runId: run.id, title, body: run.summary }).catch((err) => this.say(`monitor ${m.id}: couldn't alert: ${(err as Error).message}`))
     }
+  }
+
+  // ---------- its thread ----------
+
+  /** What the user said in its thread lately ('' with no thread or no replies). */
+  private replies(m: Monitor): string {
+    const msgs = m.threadId ? this.d.threads?.messages(m.threadId) : null
+    return msgs ? recentReplies(msgs) : ''
+  }
+
+  /** A finished run into the thread; a monitor without one gets it now, with all its runs. */
+  private async toThread(m: Monitor, run: MonitorRun, log: string) {
+    const threads = this.d.threads
+    if (!threads || !this.all.has(m.id)) return
+    const id = m.threadId && threads.messages(m.threadId) ? m.threadId : await this.making.get(m.id)
+    // None yet: made now, with every run kept (this one too).
+    if (!id) return void (await this.thread(m.id))
+    if (threads.messages(id)?.some((x) => x.id === runMarkId(run.id))) return
+    const prompt = run.status === 'skipped' ? null : await this.d.store.readPrompt(m.id, run.id)
+    if (await threads.addRun(id, runThreadMessages(run, log, prompt), run.session ?? null)) return
+    delete m.threadId // deleted from under it: a new one, with every run
+    await this.thread(m.id)
+  }
+
+  /** The monitor's thread id, made the first time (with every run it has kept, oldest first). */
+  async thread(id: string): Promise<string> {
+    const m = this.find(id)
+    const threads = this.d.threads
+    if (!threads) throw new HubError(404, 'Monitors have no threads here')
+    if (m.threadId && threads.messages(m.threadId)) return m.threadId
+    const going = this.making.get(id)
+    if (going) return going
+    const make = (async () => {
+      const messages = []
+      for (const run of [...m.runs].reverse()) {
+        if (run.status === 'running') continue
+        const log = (await this.d.store.readLog(m.id, run.id)) ?? ''
+        const prompt = run.status === 'skipped' ? null : (await this.d.store.readPrompt(m.id, run.id)) ?? m.instructions
+        messages.push(...runThreadMessages(run, log, prompt))
+      }
+      m.threadId = await threads.create({ monitorId: m.id, name: m.name, cwd: m.cwd, agent: m.agent, messages, session: latestSession(m) })
+      await this.save(m)
+      return m.threadId
+    })()
+    this.making.set(id, make)
+    try {
+      return await make
+    } finally {
+      this.making.delete(id)
+    }
+  }
+
+  /** Opens a fresh session for the thread when the latest run's can't be carried on: its job and last runs. */
+  primer(id: string): string | null {
+    const m = this.all.get(id)
+    return m ? threadPrimer(m, this.replies(m)) : null
   }
 
   private async save(m: Monitor) {
@@ -344,19 +408,22 @@ export class Monitors extends EventEmitter {
     if (b.enabled !== undefined) next.enabled = this.bool(b.enabled)
     if (!next.enabled) next.nextRunAt = null
     else if (b.trigger !== undefined || !m.enabled || !m.nextRunAt) next.nextRunAt = this.iso(nextDue(next.trigger, new Date(this.now())).getTime())
+    const moved = next.name !== m.name || next.cwd !== m.cwd || next.agent !== m.agent
     Object.assign(m, next)
     await this.save(m)
+    if (moved && m.threadId) await this.d.threads?.update(m.threadId, { name: m.name, cwd: m.cwd, agent: m.agent }).catch((err) => this.say(`monitor ${id}: couldn't update its thread: ${(err as Error).message}`))
     return this.get(id)
   }
 
   /** Deletes it with its history; a run going now is stopped. */
   async remove(id: string): Promise<void> {
-    this.find(id)
+    const m = this.find(id)
     this.all.delete(id)
     this.live.get(id)?.ctl.abort()
     this.live.delete(id)
     await this.d.store.remove(id)
     await this.d.alert(id, null).catch(() => undefined)
+    if (m.threadId) await this.d.threads?.remove(m.threadId).catch(() => undefined)
     this.emit('monitors', { id, deleted: true })
   }
 
