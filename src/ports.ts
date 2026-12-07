@@ -185,6 +185,8 @@ export interface FleetLog {
   /** The last event seq that already woke an assistant (shared with fleet-rewake). */
   lastWake(): Promise<number>
   setLastWake(seq: number): Promise<void>
+  /** The last event seq actually handed to the Assistant in a turn: a bare `fleet ack` stops there. */
+  setDelivered?(seq: number): Promise<void>
 }
 
 export interface FleetModeStore {
@@ -269,6 +271,8 @@ export interface WorkerSource {
   restart?(id: string, text: unknown): Promise<void>
   /** Takes over a Claude Code session started elsewhere (moving from fleet scripts) as a worker. */
   adopt?(o: AdoptWorker): Promise<import('./domain/workers.ts').WorkerDetail>
+  /** Built-in workers: what the Assistant owes them, oldest first (`fleet owed`). */
+  owed?(): Promise<import('./domain/owed.ts').OwedItem[]>
 }
 
 /** A Claude Code session to take over as a worker: same name in the fleet records, same session. */

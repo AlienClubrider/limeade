@@ -52,6 +52,7 @@ import { parseOwnerMark, sharedOwner } from './domain/shared-owner.ts'
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers } from './app/workers.ts'
+import { owedHeader } from './domain/owed.ts'
 import { Roles } from './app/roles.ts'
 import { modelList } from './app/model-list.ts'
 import { Monitors } from './app/monitors.ts'
@@ -479,6 +480,11 @@ const workers = fl.kind === 'scripts'
       engineName: (id) => registry.nameOf(id),
       traces,
     })
+// Every Assistant turn carries what it owes its workers.
+if (workers instanceof HubWorkers) {
+  const hw = workers
+  conversations.setOwed(async () => owedHeader(await hw.owed(), Date.now()))
+}
 
 // Monitors: recurring agent jobs, each run one turn on the Assistant's agent and model (like its workers).
 // Failed and needs-you runs become a bell item and notification that open the monitor's thread at the run.

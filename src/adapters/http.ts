@@ -6,6 +6,7 @@ import { extname } from 'node:path'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import { ASSISTANT_ID } from '../domain/chat.ts'
 import { isFleetMode } from '../domain/fleet.ts'
+import { owedLine } from '../domain/owed.ts'
 import { FailedAuthBan, SlidingWindowLimit, keyMatches } from '../domain/limits.ts'
 import { HubError, type Conversations } from '../app/conversations.ts'
 import type { AgentSetup, FleetModeStore, HomeFiles, HomeFolders, KeyValue, LocalModels, NoticeLog, OneShot, WorkerSource } from '../ports.ts'
@@ -328,6 +329,11 @@ export function createHub(o: HttpOptions): Server {
         if (typeof claudeAcp !== 'boolean' || !o.settings) throw new HubError(400, 'claudeAcp must be true or false')
         await o.settings.set('claudeAcp', claudeAcp ? 'on' : 'off')
         return json(res, 200, { claudeAcp })
+      }
+      // What the Assistant owes its workers (`fleet owed`).
+      if (parts[0] === 'owed' && parts.length === 1 && m === 'GET' && o.workers.owed) {
+        const now = Date.now()
+        return json(res, 200, { owed: (await o.workers.owed()).map((i) => ({ ...i, line: owedLine(i, now) })) })
       }
       if (parts[0] === 'workers') {
         if (parts.length === 1 && m === 'GET') return json(res, 200, { workers: await o.workers.list() })

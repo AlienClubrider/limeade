@@ -4,6 +4,7 @@
 //   backlog.tsv           jobs: id state session title note updated
 //   events.log            what the hub noticed: "<seq> <UTC time> <name> <kind>: <text>"
 //   cursor                the last event the Assistant handled
+//   delivered-seq         the last event the hub handed the Assistant in a turn (a bare `ack` stops there)
 //   notes.md              short notes for the next Assistant
 // Starting, answering and stopping workers goes through the hub ($LIMEADE_HUB, key in $LIMEADE_CONFIG/key).
 
@@ -18,7 +19,7 @@ const USAGE = `fleet: workers and their records
   Assistant:  fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>]
                 [--picked-by <who>] [--escalates <worker>]   (no engine/model: the role's first combo)
               fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
-              fleet digest | events [--all] | ack [seq]
+              fleet digest | events [--all] | ack [seq] | owed
               fleet task add "<title>" [state] [session] [note] | task set <id> state=… note=… | task list
   Moving:     fleet import-scripts [--dry-run] [--only <name>] [--wait <secs>]   (fleet scripts' sessions -> workers)
               fleet export-scripts [--dry-run] [--force]   (workers -> agent-sessions.tsv, to go back)`
@@ -143,7 +144,12 @@ async function main(argv: string[]) {
     case 'events':
       return unread(a[0] === '--all').forEach((l) => console.log(l))
     case 'ack': {
-      const s = a[0] ?? String(parseEventLine(rows(join(F, 'events.log')).at(-1) ?? '')?.seq ?? 0)
+      // Bare: only through what a turn has been handed, never past it (events that came in meanwhile stay
+      // unread). A hub that never handed one over (no delivered-seq yet) acks the newest, as before.
+      const newest = parseEventLine(rows(join(F, 'events.log')).at(-1) ?? '')?.seq ?? 0
+      const delivered = existsSync(join(F, 'delivered-seq')) ? Number.parseInt(read(join(F, 'delivered-seq')).trim(), 10) || 0 : newest
+      const cursor = Number.parseInt(read(join(F, 'cursor')).trim(), 10) || 0
+      const s = a[0] ?? String(Math.max(cursor, Math.min(newest, delivered)))
       writeFileSync(join(F, 'cursor'), `${Number.parseInt(s, 10) || 0}\n`, { mode: 0o600 })
       return console.log(`acked through ${Number.parseInt(s, 10) || 0}`)
     }
@@ -165,6 +171,12 @@ async function main(argv: string[]) {
         ...(opts.pickedBy ? { pickedBy: opts.pickedBy } : {}), ...(opts.escalates ? { escalates: opts.escalates } : {}),
       })
       return console.log(`started ${w.id} (${w.role ? `${w.role} · ` : ''}${w.engineLabel ? `${w.engineLabel} · ` : ''}${w.model}) in ${w.dir}`)
+    }
+    case 'owed': {
+      const { owed } = await hub('GET', '/owed')
+      if (!owed.length) return console.log('nothing owed')
+      for (const i of owed) console.log(i.line)
+      return
     }
     case 'list': {
       const { workers } = await hub('GET', '/workers')

@@ -79,7 +79,7 @@ The Assistant starts workers with the bundled `fleet` command, which every agent
 ```
 fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]
 fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
-fleet digest | events | ack | task add|set|list
+fleet digest | events | ack | owed | task add|set|list
 fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"   (workers)
 ```
 
@@ -90,6 +90,15 @@ for something), ends a turn without reporting, fails, waits on an approval, or i
 nothing new, the Assistant gets a message about it and decides what to tell you. `fleet restart` ends a stuck
 turn and has the worker carry on in the same conversation. Workers named in `fleet/quiet` (one per line) are
 ones you drive yourself: their turns ending without a report are no news.
+
+Nothing a worker waits on can be acked away. The hub keeps an **owed** list from the workers' state (not from
+events): a needs-decision or blocked report the Assistant hasn't answered with `fleet send`, `restart` or
+`stop`; a worker idle over 30 minutes whose last report says working; a done worker left open over 30 minutes.
+Every message the Assistant gets (worker news and yours) starts with an `Owed:` line per item, oldest first,
+and `fleet owed` prints it. An item owed over 2 hours comes back as one reminder event (no notification),
+again every 2 hours. A worker idle an hour while working is restarted with a nudge to carry on and report
+(at most every 6 hours). A bare `fleet ack` acks only through the last event the Assistant was actually
+handed, so news that came in meanwhile stays unread; `fleet ack <seq>` acks through any event.
 
 Moving from fleet scripts (tmux sessions listed in `~/.claude/agent-sessions.tsv`, `FLEET=scripts`): start
 Limeade without `FLEET=scripts` but with `FLEET_HOME` on the same fleet folder, then run

@@ -205,6 +205,10 @@ export class FleetDir implements FleetLog, FleetModeStore, FleetRecords {
   async setLastWake(seq: number) {
     await fs.writeFile(join(this.dir, 'rewake-seq'), `${seq}\n`)
   }
+  /** `delivered-seq`: only ever moves forward. */
+  async setDelivered(seq: number) {
+    if (seq > (await readInt(join(this.dir, 'delivered-seq')))) await writeAtomic(join(this.dir, 'delivered-seq'), `${seq}\n`)
+  }
   async get(): Promise<FleetMode> {
     return parseFleetMode(await readText(join(this.dir, 'assistant-mode')))
   }

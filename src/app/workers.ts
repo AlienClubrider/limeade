@@ -6,6 +6,7 @@
 import { CLAUDE_MODELS, CODEX_MODELS, agentLabel, localLabel, parseModelId } from '../domain/models.ts'
 import { agentOf, jobFor, latestOf, sortWorkers, type StatusLine, type WorkerDetail, type WorkerState, type WorkerSummary } from '../domain/workers.ts'
 import { STUCK_MS, progressStep, reportsToAssistant, workerSlug, type Progress } from '../domain/fleet.ts'
+import { NUDGE, nudgeDue, owedFor, owedItems, owedLine, reminderDue, type OwedItem, type OwedWorker } from '../domain/owed.ts'
 import type { Chat } from '../domain/chat.ts'
 import type { AdoptWorker, FleetRecords, StartWorker, WorkerSource } from '../ports.ts'
 import { HubError, type ChatState, type Conversations, type PendingApproval } from './conversations.ts'
@@ -105,6 +106,66 @@ export class HubWorkers implements WorkerSource {
     }
   }
 
+  private iso(): string {
+    return new Date(this.d.now?.() ?? Date.now()).toISOString()
+  }
+
+  /** Changes a worker's record, read fresh so nothing set meanwhile is lost. */
+  private async mark(chatId: string, patch: Partial<NonNullable<Chat['worker']>>): Promise<void> {
+    const w = this.chat(chatId)?.worker
+    if (w) await this.d.conversations.setWorker(chatId, { ...w, ...patch })
+  }
+
+  /** One open worker as the owed list sees it. */
+  private async owedWorker(chat: ChatState): Promise<OwedWorker> {
+    const w = chat.worker!
+    const ms = (iso: string | undefined) => (iso ? Date.parse(iso) || null : null)
+    const last = (await this.d.records.statusLines(w.slug)).at(-1)
+    return {
+      slug: w.slug,
+      busy: chat.busy,
+      last: last ? { state: last.state, at: Date.parse(last.at) || 0, text: last.text } : null,
+      toldAt: ms(w.toldAt),
+      idleSince: ms(chat.messages.at(-1)?.at),
+      nudgedAt: ms(w.nudgedAt),
+    }
+  }
+
+  /** Open workers the Assistant drives (not the ones the user drives himself). */
+  private async driven(): Promise<ChatState[]> {
+    const quiet = await this.d.records.quiet()
+    return this.workers().filter((c) => !c.worker!.stopped && !quiet.has(c.worker!.slug))
+  }
+
+  /** What the Assistant owes its workers, oldest first (`fleet owed`, and the header on its messages). */
+  async owed(): Promise<OwedItem[]> {
+    const now = this.d.now?.() ?? Date.now()
+    return owedItems(await Promise.all((await this.driven()).map((c) => this.owedWorker(c))), now)
+  }
+
+  /**
+   * The owed list's timers, each fleet tick: a worker quiet for an hour mid-job is restarted with NUDGE
+   * (once per 6 h), and anything owed over 2 h is put to the Assistant again as one reminder event (again
+   * every 2 h while it stays owed).
+   */
+  private async owedTimers(now: number): Promise<void> {
+    const due: { chatId: string; item: OwedItem }[] = []
+    for (const chat of await this.driven()) {
+      const w = await this.owedWorker(chat)
+      if (nudgeDue(w, now)) {
+        await this.mark(chat.id, { nudgedAt: this.iso() })
+        await this.carryOn(chat, NUDGE)
+        continue
+      }
+      const item = owedFor(w, now)
+      if (item && reminderDue(item, chat.worker!.remindedAt ? Date.parse(chat.worker!.remindedAt) || null : null, now)) due.push({ chatId: chat.id, item })
+    }
+    if (!due.length) return
+    due.sort((a, b) => a.item.since - b.item.since)
+    for (const { chatId } of due) await this.mark(chatId, { remindedAt: this.iso() })
+    await this.d.records.addEvent('owed', 'reminder', `still owed after 2h+: ${due.map((d) => owedLine(d.item, now)).join(' | ')}`.slice(0, 1000))
+  }
+
   /** New status lines that need the Assistant become events (the hub's fleet tick), and so does a stuck worker. */
   async watch(): Promise<void> {
     const now = this.d.now?.() ?? Date.now()
@@ -127,6 +188,7 @@ export class HubWorkers implements WorkerSource {
       }
       await this.d.records.setSeen(slug, lines.length)
     }
+    await this.owedTimers(now)
   }
 
   async start(o: StartWorker): Promise<WorkerView> {
@@ -193,7 +255,10 @@ export class HubWorkers implements WorkerSource {
   async send(slug: string, text: unknown): Promise<void> {
     const chat = this.bySlug(slug)
     if (!chat || chat.worker!.stopped) throw new HubError(404, 'No such worker')
+    if (typeof text !== 'string' || !text.trim()) throw new HubError(400, 'Say something')
     this.d.traces?.workerTold(chat.id)
+    // Before it's sent, so a question it asks in reply comes after and is owed again.
+    await this.mark(chat.id, { toldAt: this.iso() })
     await this.d.conversations.send(chat.id, text)
   }
 
@@ -205,6 +270,12 @@ export class HubWorkers implements WorkerSource {
     const chat = this.bySlug(slug)
     if (!chat || chat.worker!.stopped) throw new HubError(404, 'No such worker')
     const say = typeof text === 'string' && text.trim() ? text : CARRY_ON
+    await this.mark(chat.id, { toldAt: this.iso() })
+    await this.carryOn(chat, say)
+  }
+
+  private async carryOn(chat: ChatState, say: string): Promise<void> {
+    const slug = chat.worker!.slug
     // The stopped turn is no news: the Assistant asked for it.
     this.atTurnStart.delete(slug)
     this.progress.delete(slug)

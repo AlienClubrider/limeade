@@ -65,6 +65,7 @@ function fleetNote(f: FleetNotes): string[] {
     "Workers are the only handed-off work the user can see: they show on Limeade's Workers page. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `fleet start` succeeded, naming the worker.",
     '`fleet list` shows your workers, `fleet show <name>` one worker\'s reports and last reply, `fleet send <name> "<text>"` answers or steers it, `fleet restart <name> ["<text>"]` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `fleet stop <name>` stops it. Track jobs with `fleet task add|set|list`; `fleet digest` shows everything.',
     'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then run `fleet ack`.',
+    'A message may start with an "Owed:" list: workers waiting on you (a question or block nobody answered, one gone quiet mid-job, one done but not stopped). Clear each one (answer with `fleet send`, `fleet restart` or `fleet stop`, or ask the user) before you end your turn; `fleet owed` shows the list.',
   ]
 }
 
@@ -735,6 +736,13 @@ export class Conversations extends EventEmitter {
     })
   }
 
+  private owed: (() => Promise<string>) | null = null
+
+  /** What the Assistant owes its workers, as the header put on each of its turns ('' for nothing). */
+  setOwed(header: () => Promise<string>): void {
+    this.owed = header
+  }
+
   /** Hands unwoken fleet events to the Assistant, only while the fleet mode is "app". */
   async checkFleet(): Promise<boolean> {
     if ((await this.d.fleetMode.get()) !== 'app') return false
@@ -829,6 +837,15 @@ export class Conversations extends EventEmitter {
     const parsed = parseModelId(chat.model)
     const replyId = randomUUID()
     const isAssistant = chat.kind === 'assistant'
+    const said = prompt
+    if (isAssistant) {
+      // Owed work rides on every turn, whatever woke it, so an acked event can't hide it.
+      const header = this.owed ? await this.owed().catch(() => '') : ''
+      if (header) prompt = `${header}\n\n${prompt}`
+      // A bare `fleet ack` acks only what a turn has actually been handed (written long before the agent
+      // could run it).
+      if (events.length) void this.d.fleet.setDelivered?.(Math.max(...events.map((e) => e.seq))).catch(() => undefined)
+    }
     const trace: TurnTrace = { tap: null, key: replyId, at: this.now().getTime() }
     await this.drive(id, chat, { replyId, source, events, model: chat.model, trace }, async (signal, onEvent) => {
       await this.markTurn(id, true)
@@ -855,7 +872,7 @@ export class Conversations extends EventEmitter {
       const primer = chat.monitor ? this.d.monitorPrimer?.(chat.monitor.id) ?? null : null
       const firstPrompt = handover ? handoverPrompt(history, prompt, this.labelOf(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
       const opening = (p: string) => (primer ? `${primer}\n\n${p}` : p)
-      trace.tap = this.traceTurn(chat, { key: replyId, at: trace.at, agent, model: parsed.name, source, events, promptId: userMessageId ?? null, asked: source === 'chat' ? prompt : null, sessionId: session })
+      trace.tap = this.traceTurn(chat, { key: replyId, at: trace.at, agent, model: parsed.name, source, events, promptId: userMessageId ?? null, asked: source === 'chat' ? said : null, sessionId: session })
       const attempt = (sessionId: string | null) =>
         engine.run({
           prompt: sessionId ? prompt : isAssistant ? freshStart(fleet) + firstPrompt : opening(firstPrompt),
@@ -1110,6 +1127,8 @@ export class Conversations extends EventEmitter {
   private async noticeForReply(chat: Chat, reply: Message, source: Source, events: readonly FleetEvent[]) {
     const body = notificationText(reply.text)
     if (!body) return
+    // An owed-work reminder is for the Assistant alone: no buzz.
+    if (source === 'fleet' && events.length && events.every((e) => e.kind === 'reminder')) return
     if (source === 'fleet') {
       await this.notify({ kind: noticeKindFor(events), title: noticeTitle(events), body, chatId: chat.id })
     } else {

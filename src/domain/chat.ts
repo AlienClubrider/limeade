@@ -88,6 +88,12 @@ export interface WorkerInfo {
   persona?: string
   /** Stopped from the Workers page or by the Assistant: off the list, kept as a chat. */
   stopped?: boolean
+  /** When the Assistant last sent it a message or restarted it (ISO), for the owed list. */
+  toldAt?: string
+  /** When the hub last restarted it for going quiet mid-job (ISO). */
+  nudgedAt?: string
+  /** When the Assistant was last reminded it owes this worker something (ISO). */
+  remindedAt?: string
 }
 
 /** What it takes to finish a turn the hub started before it restarted. */
