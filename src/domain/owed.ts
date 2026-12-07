@@ -16,7 +16,7 @@ export interface OwedWorker {
   nudgedAt: number | null
 }
 
-export type OwedKind = 'needs' | 'stalled' | 'done'
+export type OwedKind = 'needs' | 'stalled' | 'done' | 'paused'
 
 export interface OwedItem {
   slug: string
@@ -33,6 +33,8 @@ export interface OwedItem {
 export const STALLED_MS = 30 * 60_000
 /** A done worker not stopped after this long is owed a stop (or a follow-up). */
 export const DONE_OPEN_MS = 30 * 60_000
+/** A paused worker whose wait is on the Assistant (or on nobody named) comes back after this long. */
+export const PAUSED_MS = 4 * 60 * 60_000
 /** Owed this long: the Assistant gets a reminder event, then again every so often. */
 export const REMIND_MS = 2 * 60 * 60_000
 /** Idle this long while "working": the hub restarts it with NUDGE, at most once per NUDGE_EVERY_MS. */
@@ -40,6 +42,17 @@ export const NUDGE_MS = 60 * 60_000
 export const NUDGE_EVERY_MS = 6 * 60 * 60_000
 
 export const NUDGE = "You've been idle 60+ min while working: carry on, and never wait on background monitors; report status."
+
+/**
+ * Is a paused worker's wait one the Assistant must pick up? Yes when its line names the Assistant, says it
+ * forwards something, or waits for some result; otherwise yes unless it names who it waits on ("waiting on
+ * Sam's link", "with Sam", "waiting for Apple"): a wait with no owner is nobody's, so it's the Assistant's.
+ */
+export function pausedOnAssistant(text: string): boolean {
+  if (/\bassistant\b|\bforwards?\b|\bwaiting (?:on|for)\b.*\bresults?\b/i.test(text)) return true
+  const named = /\b[Ww](?:aiting|aits|ait) (?:on|for) (?:the user\b|[A-Z][\w&.-]*)|\b[Dd]epends on [A-Z]|\bwith [A-Z][a-z]+\b|\bon [A-Z][a-z]+'s\b/
+  return !named.test(text)
+}
 
 /** The one item a worker is owed, if any (they exclude each other: each hangs on its latest status). */
 export function owedFor(w: OwedWorker, now: number): OwedItem | null {
@@ -58,6 +71,11 @@ export function owedFor(w: OwedWorker, now: number): OwedItem | null {
     // A follow-up since it said done gives it a fresh half hour.
     const since = Math.max(l.at, w.toldAt ?? 0)
     return now - since > DONE_OPEN_MS ? item('done', since) : null
+  }
+  if (l.state === 'paused') {
+    // Steered since it paused: its wait is in hand.
+    if (w.toldAt !== null && w.toldAt >= l.at) return null
+    return now - l.at > PAUSED_MS && pausedOnAssistant(l.text) ? item('paused', l.at) : null
   }
   return null
 }
@@ -86,7 +104,7 @@ export function ageOf(ms: number): string {
   return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`
 }
 
-const WHAT: Record<OwedKind, string> = { needs: '', stalled: 'stalled', done: 'done, not stopped' }
+const WHAT: Record<OwedKind, string> = { needs: '', stalled: 'stalled', done: 'done, not stopped', paused: 'paused 4h+, wait is on you' }
 
 /** "dark-theme · needs-decision · 4d: blue or green?" */
 export function owedLine(i: OwedItem, now: number): string {

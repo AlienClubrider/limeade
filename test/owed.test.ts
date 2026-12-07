@@ -44,6 +44,24 @@ test('owed: an unanswered question or block, a stalled worker, a done one left o
   assert.equal(owedHeader([], now), '')
 })
 
+test('paused: back after 4 h when the wait is on the Assistant, a result, a forward, or nobody named', () => {
+  const now = T0 + 5 * 60 * MIN
+  const p = (slug: string, text: string, o: Partial<OwedWorker> = {}) => w({ slug, last: st('paused', T0, text), ...o })
+  const items = owedItems([
+    p('result', "Waiting for the 'tap counting check' result. Left open: that check (dev)"),
+    p('assistant', 'Draft ready, waiting on the Assistant to pick a developer'),
+    p('forward', 'Copy done; assistant forwards it to the writer'),
+    p('nobody', 'Paused until the store review settles'),
+    p('named', "Apple rejected 2.1, waiting on Sam's video link"),
+    p('with', 'Pinterest with Sam; 19 Dec indexing check'),
+    p('vendor', 'Waiting for Apple review'),
+    p('steered', 'Paused until the store review settles', { toldAt: T0 + MIN }),
+    p('fresh', 'Paused until the store review settles', { last: st('paused', now - 3 * 60 * MIN, 'Paused until later') }),
+  ], now)
+  assert.deepEqual(items.map((i) => [i.slug, i.kind]), [['result', 'paused'], ['assistant', 'paused'], ['forward', 'paused'], ['nobody', 'paused']])
+  assert.match(owedHeader(items, now), /- nobody · paused 4h\+, wait is on you · 5h: Paused until/)
+})
+
 test('a question asked again after an answer is owed again', () => {
   const items = owedItems([w({ slug: 'a', last: st('needs-decision', T0 + 2 * MIN), toldAt: T0 + MIN })], T0 + 3 * MIN)
   assert.deepEqual(items.map((i) => i.since), [T0 + 2 * MIN])

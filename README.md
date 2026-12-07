@@ -93,7 +93,9 @@ ones you drive yourself: their turns ending without a report are no news.
 
 Nothing a worker waits on can be acked away. The hub keeps an **owed** list from the workers' state (not from
 events): a needs-decision or blocked report the Assistant hasn't answered with `fleet send`, `restart` or
-`stop`; a worker idle over 30 minutes whose last report says working; a done worker left open over 30 minutes.
+`stop`; a worker idle over 30 minutes whose last report says working; a done worker left open over 30 minutes;
+a worker paused over 4 hours whose pause names the Assistant, says it forwards something or waits for a
+result, or names nobody it waits on ("waiting on Sam's link" names someone).
 Every message the Assistant gets (worker news and yours) starts with an `Owed:` line per item, oldest first,
 and `fleet owed` prints it. An item owed over 2 hours comes back as one reminder event (no notification),
 again every 2 hours. A worker idle an hour while working is restarted with a nudge to carry on and report

@@ -65,7 +65,7 @@ function fleetNote(f: FleetNotes): string[] {
     "Workers are the only handed-off work the user can see: they show on Limeade's Workers page. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `fleet start` succeeded, naming the worker.",
     '`fleet list` shows your workers, `fleet show <name>` one worker\'s reports and last reply, `fleet send <name> "<text>"` answers or steers it, `fleet restart <name> ["<text>"]` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `fleet stop <name>` stops it. Track jobs with `fleet task add|set|list`; `fleet digest` shows everything.',
     'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then run `fleet ack`.',
-    'A message may start with an "Owed:" list: workers waiting on you (a question or block nobody answered, one gone quiet mid-job, one done but not stopped). Clear each one (answer with `fleet send`, `fleet restart` or `fleet stop`, or ask the user) before you end your turn; `fleet owed` shows the list.',
+    'A message may start with an "Owed:" list: workers waiting on you (a question or block nobody answered, one gone quiet mid-job, one done but not stopped, one paused 4 h+ on a wait that is yours or no one else\'s). Clear each one (answer with `fleet send`, `fleet restart` or `fleet stop`, or ask the user) before you end your turn; `fleet owed` shows the list.',
   ]
 }
 
