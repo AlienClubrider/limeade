@@ -296,7 +296,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
       const file = (f: string) => join(dir, f)
       let session: string | null = req.sessionId
       let streamed = ''
-      let result: { text: string; isError: boolean } | null = null
+      let result: { text: string; isError: boolean; costUsd?: number } | null = null
       let needBreak = false
       let killTimer: NodeJS.Timeout | undefined
       let timedOut = false
@@ -401,7 +401,10 @@ export class ClaudeCli implements TurnEngine, OneShot {
         } else if (msg.type === 'result') {
           // A message of his it hasn't taken in yet starts another round: wait for that one's result.
           if (!msg.is_error && [...sent].some((id) => !taken.has(id))) return
-          result = { text: typeof msg.result === 'string' ? msg.result : '', isError: Boolean(msg.is_error) }
+          result = {
+            text: typeof msg.result === 'string' ? msg.result : '', isError: Boolean(msg.is_error),
+            ...(typeof msg.total_cost_usd === 'number' ? { costUsd: msg.total_cost_usd } : {}),
+          }
           write({ keeper: 'end-stdin' })
         }
       }
@@ -495,8 +498,8 @@ export class ClaudeCli implements TurnEngine, OneShot {
         // Messages it never took in: the hub runs them as turns of their own.
         for (const r of told.values()) r(false)
         told.clear()
-        const r = result as { text: string; isError: boolean } | null
-        if (r && !r.isError) return resolve({ text: r.text || streamed, sessionId: session })
+        const r = result as { text: string; isError: boolean; costUsd?: number } | null
+        if (r && !r.isError) return resolve({ text: r.text || streamed, sessionId: session, ...(r.costUsd !== undefined ? { costUsd: r.costUsd } : {}) })
         if (timedOut) {
           const mins = Math.round(limitMs / 60_000)
           return resolve({ text: streamed, sessionId: session, error: `it ran for more than ${mins} min, so it was stopped` })

@@ -189,10 +189,10 @@ function fakeEngine(script: Script) {
 
 const SKILL = (id: string, d = 'Does things') => `---\nname: ${id}\ndescription: ${d}\n---\n\nStep one.\n`
 
-function setup(script: Script = (r) => ({ text: 'Hi', sessionId: 's1' })) {
+function setup(script: Script = (r) => ({ text: 'Hi', sessionId: 's1' }), codexScript: Script = (r) => ({ text: 'codex says hi', sessionId: null })) {
   const folders = new FakeFolders()
   const claude = fakeEngine(script)
-  const codex = fakeEngine((r) => ({ text: 'codex says hi', sessionId: null }))
+  const codex = fakeEngine(codexScript)
   const doc = memDoc()
   const skills = new Map<string, string>([['ponytail', SKILL('ponytail')], ['humanizer', SKILL('humanizer')]])
   const saved: [string, string, boolean][] = []
@@ -472,4 +472,26 @@ test('scratch folder: an empty git repo with one commit, private; setUp writes a
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('a reply carries its cost at API prices: Claude Code says it, Codex is priced from its tokens', async () => {
+  const { pg } = setup(
+    (r) => ({ text: 'Hi', sessionId: 's1', costUsd: 0.0412 }),
+    // Recorded from a Codex 0.166 turn.completed line, as codex-exec.ts turns it into a signal.
+    (r) => {
+      r.onTrace?.({ type: 'tokens', at: 1, scope: 'turn', usage: { in: 24_000, out: 1_500, cached: 20_000, thinking: 900 } })
+      return { text: 'codex says hi', sessionId: null }
+    },
+  )
+  const a = await pg.create({ agent: 'developer' })
+  pg.send(a.id, 'hello')
+  await settle()
+  const claudeReply = (await pg.get(a.id)).messages.find((m) => m.role === 'assistant')!
+  assert.equal(claudeReply.costUsd, 0.0412)
+  const b = await pg.create({ agent: 'developer', engine: 'codex' })
+  pg.send(b.id, 'hi codex')
+  await settle()
+  const codexReply = (await pg.get(b.id)).messages.find((m) => m.role === 'assistant')!
+  // GPT-6.1 Sol: 4K fresh × $2 + 20K cached × $0.10 + 1.5K out × $10 (reasoning is inside out) per 1M
+  assert.ok(Math.abs(codexReply.costUsd! - (4000 * 2 + 20000 * 0.1 + 1500 * 10) / 1e6) < 1e-12)
 })

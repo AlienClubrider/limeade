@@ -171,11 +171,13 @@
     P.el.strip.hidden = !view
     if (!view) return
     const bar = PG.contextBar(view.context)
+    const cost = PG.testCost(view)
     put(P.el.strip,
       h('span', { class: 'pg-strip-label' }, 'Context ', h('b', {}, bar.short)),
       h('span', { class: 'pg-strip-bar' }, h('span', { style: `width:${Math.min(100, bar.percent)}%` })),
+      cost ? h('span', { class: 'pg-strip-cost mono', title: COST_HINT }, cost.text) : null,
       h('span', { class: 'pg-strip-setup' }, PG.setupLine(view)), svg(ICON.chevR))
-    P.el.strip.setAttribute('aria-label', `${bar.title}. ${PG.setupLine(view)}. Open test setup`)
+    P.el.strip.setAttribute('aria-label', `${bar.title}.${cost ? ` ${cost.text} at API prices.` : ''} ${PG.setupLine(view)}. Open test setup`)
   }
 
   // ---------- Test setup ----------
@@ -198,7 +200,7 @@
       list ? h('span', { class: 'pg-count' }, `Pick one of ${P.options.agents.length}`)
         : h('button', { class: 'pg-link', onclick: changeAgent }, 'Change ›'),
       list ? agentList(view.agent, (id) => pickAgent(id)) : agentCard(agent))
-    const ctx = contextBlock(view.context)
+    const ctx = contextBlock(view.context, view)
     if (list) return [agentSec, ctx]
     const own = !PG.switchable(P.options, view.engine)
     return [agentSec, ctx,
@@ -247,14 +249,17 @@
     }))
   }
 
-  function contextBlock(context) {
+  function contextBlock(context, test) {
     const bar = PG.contextBar(context)
+    const cost = PG.testCost(test)
     return h('div', { class: 'pg-context' },
       h('div', { class: 'pg-context-head' }, h('h3', {}, bar.title), h('span', { class: 'mono' }, bar.amount)),
       h('div', { class: 'pg-bar', role: 'img', 'aria-label': `${bar.title}: ${bar.parts.map((p) => p.text).join(', ')}` },
         bar.parts.map((p) => h('span', { class: `pg-part ${p.key}`, style: `width:${p.width}%` }))),
       h('div', { class: 'pg-legend' }, bar.parts.map((p) => h('span', { class: `pg-key ${p.key}` }, h('i', {}), p.text))),
-      bar.estimate && context?.used ? h('div', { class: 'pg-estimate' }, 'Estimated until the first reply') : null)
+      bar.estimate && context?.used ? h('div', { class: 'pg-estimate' }, 'Estimated until the first reply') : null,
+      cost ? h('div', { class: 'pg-cost', title: COST_HINT },
+        h('span', {}, 'This test ', h('b', { class: 'mono' }, cost.text)), h('span', { class: 'pg-cost-hint' }, 'at API prices')) : null)
   }
 
   function itemList(kind, items, agent) {
@@ -368,6 +373,8 @@
     P.toEnd = false
   }
 
+  const COST_HINT = 'What these tokens would cost at list API prices. Claude and Codex here run on your subscriptions, so nothing is billed per token. Local models are free; — means the model has no price in the table.'
+
   function message(m) {
     if (m.role === 'user') return h('div', { class: 'bubble' }, m.text)
     if (m.role === 'error') return h('div', { class: 'error-line' }, m.text)
@@ -375,7 +382,7 @@
     return h('div', { class: 'pg-turn' },
       steps(m.steps),
       m.text ? h('div', { class: 'md reply-card', html: window.md.render(m.text) }) : null,
-      foot ? h('div', { class: 'pg-foot mono' }, foot) : null)
+      foot ? h('div', { class: 'pg-foot mono', ...('costUsd' in m ? { title: COST_HINT } : {}) }, foot) : null)
   }
 
   function steps(list) {

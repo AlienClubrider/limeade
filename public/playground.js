@@ -130,12 +130,36 @@
     }
   }
 
-  /** Under a reply: "+6.2K context · 7s". */
+  /** Dollars as the page shows them: 0 -> "$0", 0.0042 -> "$0.004", 0.0003 -> "<$0.001", 0.0412 -> "$0.04", 12.5 -> "$12.50"; unknown "—". */
+  function money(usd) {
+    if (typeof usd !== 'number' || !Number.isFinite(usd)) return '—'
+    if (usd <= 0) return '$0'
+    if (usd < 0.001) return '<$0.001'
+    if (usd < 0.01) return `$${usd.toFixed(3)}`
+    return `$${usd.toFixed(2)}`
+  }
+
+  /** Under a reply: "+6.2K context · $0.04 · 7s". Replies from before costs were kept show none. */
   function turnFoot(m) {
     const parts = []
     if (m?.contextAdded != null) parts.push(`+${k(m.contextAdded)} context`)
+    if (m && 'costUsd' in m) parts.push(money(m.costUsd))
     if (m?.durationMs != null) parts.push(seconds(m.durationMs))
     return parts.join(' · ')
+  }
+
+  /**
+   * The test's running total at API prices: `{ text, partial }`, or null before any reply has a cost.
+   * "—" when no reply's price is known; "$0.12+" when some are known and some aren't.
+   */
+  function testCost(test) {
+    const priced = (test?.messages || []).filter((m) => m.role === 'assistant' && 'costUsd' in m)
+    if (!priced.length) return null
+    const known = priced.filter((m) => typeof m.costUsd === 'number')
+    if (!known.length) return { text: '—', partial: true }
+    const sum = known.reduce((t, m) => t + m.costUsd, 0)
+    const partial = known.length < priced.length
+    return { text: money(sum) + (partial ? '+' : ''), partial }
   }
   function seconds(ms) {
     const s = Math.max(0, Math.round(ms / 1000))
@@ -227,7 +251,7 @@
     return !e || e.switches !== false
   }
 
-  const api = { switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, applyEvent }
+  const api = { switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, money, testCost, applyEvent }
   if (typeof window !== 'undefined') window.playground = api
   if (typeof module !== 'undefined') module.exports = api
 })()

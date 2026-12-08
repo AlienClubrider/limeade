@@ -18,7 +18,8 @@ import {
 } from '../domain/playground.ts'
 import type { McpServer } from '../domain/shared-config.ts'
 import type { EngineView } from '../domain/roles.ts'
-import type { SandboxCheck, SandboxedAgents, TurnEngine, TurnRequest } from '../ports.ts'
+import type { CallTokens, SandboxCheck, SandboxedAgents, TraceSignal, TurnEngine, TurnRequest } from '../ports.ts'
+import { addTokens, turnCost } from '../domain/model-prices.ts'
 
 export class PlaygroundError extends Error {
   status: number
@@ -442,6 +443,10 @@ export class Playground extends EventEmitter {
     }
     let lastCall: number | null = null
     let model: string | undefined
+    let tokens: CallTokens | null = null
+    let tokensModel: string | undefined
+    let reported: number | undefined
+    let local = false
     let box: { close(): Promise<void> } | null = null
     let error: string | null = null
     let final = ''
@@ -481,6 +486,14 @@ export class Playground extends EventEmitter {
         order.push({ call: used })
         lastCall = used
       }
+      const onTrace = (s: TraceSignal) => {
+        if (s.type === 'usage') onContext(s.used)
+        else if (s.type === 'tokens') {
+          tokens = addTokens(tokens, s.usage)
+          if (s.model) tokensModel = s.model
+        }
+      }
+      local = 'key' in eng && (eng.key === 'local' || eng.key === 'codexLocal')
       const base = { history: [], effort: t.effort, signal: ctl.signal, onEvent, onContext, timeoutMs: this.d.turnTimeoutMs ?? DEFAULT_TIMEOUT_MS }
       let result
       if ('acp' in eng) {
@@ -488,7 +501,7 @@ export class Playground extends EventEmitter {
         box = opened
         result = await opened.engine.run({
           ...base, prompt: `${TEST_NOTE}\n\n${fullPrompt}`, model: eng.name, mode: opened.mode, sessionId: null, cwd: work,
-          onTrace: (s) => (s.type === 'usage' ? onContext(s.used) : undefined),
+          onTrace,
         })
       } else if (eng.key === 'codex' || eng.key === 'codexLocal') {
         const mcp = codexMcpConfig(mcpsOn, this.d.keyValue)
@@ -496,7 +509,7 @@ export class Playground extends EventEmitter {
         result = await eng.engine.run({
           ...base, prompt: fullPrompt, model: eng.name, mode: 'acceptEdits', sessionId: null, cwd: work, agent: t.agent, appendSystemPrompt: TEST_NOTE,
           sandbox: { settings, env: { ...runEnv(this.d.env), ...mcp.env }, skillsOff: c.skillFiles.filter((s) => !skillsOn.includes(s)).map((s) => s.id) },
-          onTrace: (s) => (s.type === 'usage' ? onContext(s.used) : undefined),
+          onTrace,
         })
       } else {
         await this.d.folders.setUp(work, agentFile ? { id: t.agent, text: testAgentFile(agentFile.markdown) } : null, skillsOn.map((s) => ({ id: s.id, folder: s.folder })))
@@ -515,6 +528,8 @@ export class Playground extends EventEmitter {
         })
       }
       final = result.text
+      reported = result.costUsd
+      tokensModel ??= eng.name
       if (result.error) error = ctl.signal.aborted ? null : result.error
       t.sessionId = result.sessionLost ? null : result.sessionId
       t.sessionSetup = setupNow
@@ -536,6 +551,8 @@ export class Playground extends EventEmitter {
         // The first turn grows from the setup alone (estimated): what's always there, MCPs and skills on.
         ...(lastCall !== null ? { contextAdded: Math.max(0, lastCall - (before ?? setupTokens)) } : {}),
         durationMs,
+        // At API prices: Claude Code's own figure, else tokens × the price table; null when unknown.
+        costUsd: turnCost({ local, reported, tokens, model: model ?? tokensModel }),
       })
       this.emitEvent({ test: id, kind: 'message', message: t.messages.at(-1) })
     }

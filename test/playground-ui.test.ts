@@ -115,6 +115,15 @@ test('playground: step lines and the line under a reply', () => {
   assert.equal(pg.turnFoot({ contextAdded: 6200, durationMs: 7000 }), '+6.2K context · 7s')
   assert.equal(pg.turnFoot({ durationMs: 95000 }), '1m 35s')
   assert.equal(pg.turnFoot({}), '')
+  assert.equal(pg.turnFoot({ contextAdded: 6200, costUsd: 0.0412, durationMs: 7000 }), '+6.2K context · $0.04 · 7s')
+  assert.equal(pg.turnFoot({ costUsd: null, durationMs: 7000 }), '— · 7s')
+  assert.equal(pg.turnFoot({ costUsd: 0, durationMs: 7000 }), '$0 · 7s')
+  assert.deepEqual([pg.money(0.0042), pg.money(0.0003), pg.money(12.5), pg.money(undefined)], ['$0.004', '<$0.001', '$12.50', '—'])
+  const turn = (costUsd?: number | null) => ({ role: 'assistant', ...(costUsd !== undefined ? { costUsd } : {}) })
+  assert.equal(pg.testCost({ messages: [{ role: 'user' }, turn()] }), null)
+  assert.deepEqual(pg.testCost({ messages: [turn(0.04), { role: 'user' }, turn(0.08)] }), { text: '$0.12', partial: false })
+  assert.deepEqual(pg.testCost({ messages: [turn(0.04), turn(null)] }), { text: '$0.04+', partial: true })
+  assert.deepEqual(pg.testCost({ messages: [turn(null)] }), { text: '—', partial: true })
 })
 
 test('playground: stream events change only the open test, never on the Assistant panel\'s', () => {

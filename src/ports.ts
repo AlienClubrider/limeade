@@ -170,6 +170,8 @@ export interface TurnResult {
   error?: string
   /** True when the session to resume no longer exists. */
   sessionLost?: boolean
+  /** What the engine says the turn cost in dollars at API prices (Claude Code's total_cost_usd). */
+  costUsd?: number
 }
 
 export interface TurnEngine {

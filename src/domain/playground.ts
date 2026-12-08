@@ -238,6 +238,8 @@ export interface PlaygroundMessage extends Omit<Message, 'steps'> {
   steps?: PlaygroundStep[]
   contextAdded?: number
   durationMs?: number
+  /** What the turn would cost at API prices; null when the model's price isn't known. */
+  costUsd?: number | null
   /** The Assistant panel's replies: the skills it saved. */
   skills?: SavedSkill[]
 }
