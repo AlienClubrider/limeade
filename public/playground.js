@@ -99,6 +99,22 @@
     return parts.filter(Boolean).join(' · ')
   }
 
+  /** "a scratch copy of agent-hub", or "an empty scratch folder" (as the hub says it, domain/playground.ts). */
+  function folderLabel(path) {
+    if (!path) return 'an empty scratch folder'
+    return `a scratch copy of ${String(path).replace(/\/+$/, '').split('/').pop() || path}`
+  }
+
+  /** The folder card's name: the folder's own, or "Empty scratch repo". */
+  const folderName = (folder) => (folder?.source ? String(folder.source).replace(/\/+$/, '').split('/').pop() : 'Empty scratch repo')
+
+  /** The picker's folders whose name or path has the words typed, roots without a match dropped. */
+  function matchFolders(roots, query) {
+    const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean)
+    if (!words.length) return roots || []
+    return (roots || []).map((r) => ({ ...r, folders: r.folders.filter((f) => words.every((w) => `${f.name} ${f.path}`.toLowerCase().includes(w))) })).filter((r) => r.folders.length)
+  }
+
   /** The composer's hint: "Message Opus 5.5..." */
   function composerHint(options, test, pick) {
     const engine = test?.engine || pick?.engine
@@ -175,7 +191,7 @@
     const window_ = modelOf(options, pick.engine, pick.model)?.window || 0
     return {
       id: null, title: 'New chat', agent: pick.agent, engine: pick.engine, model: pick.model, effort: pick.effort,
-      folder: null, skills, mcps, running: false, messages: [],
+      folder: { source: pick.folder || null, label: folderLabel(pick.folder) }, skills, mcps, running: false, messages: [],
       context: { window: window_, used, percent: window_ ? Math.round((used / window_) * 100) : 0, parts, measured: false },
     }
   }
@@ -228,7 +244,7 @@
     return !e || e.switches !== false
   }
 
-  const api = { switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, applyEvent }
+  const api = { switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, applyEvent, folderLabel, folderName, matchFolders }
   if (typeof window !== 'undefined') window.playground = api
   if (typeof module !== 'undefined') module.exports = api
 })()

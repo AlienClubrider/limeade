@@ -662,6 +662,8 @@ const playground = new Playground({
     }
   },
   display: (path) => displayFolder(home, path),
+  // PLAYGROUND_FOLDERS: comma-separated folders whose folders a test can copy (default: the work folder).
+  folderRoots: (env.PLAYGROUND_FOLDERS ? env.PLAYGROUND_FOLDERS.split(',') : [cfg.workDir]).map((f) => resolve(expandHome(f.trim(), home))).filter((f) => f && f !== '/'),
   folders: new PlaygroundFolderFiles(playgroundDir),
   sandbox: new OsSandboxCheck(),
   turnEngines: {

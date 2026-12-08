@@ -22,7 +22,11 @@ const gitBytes = (cwd: string, args: string[]) => run('git', ['-C', cwd, ...args
 
 /** What the Playground wrote into a copy's .claude, so the next turn takes away only its own. */
 const MARK = '.limeade-playground.json'
-const EXCLUDE = ['/.claude/agents/', '/.claude/skills/', `/.claude/${MARK}`]
+/** A scratch folder's first commit is Limeade's, whatever git identity this computer has. */
+const AS_LIMEADE = ['-c', 'user.name=Limeade', '-c', 'user.email=limeade@localhost', '-c', 'commit.gpgsign=false']
+// Claude Code's sandbox also leaves empty stand-ins for the dotfiles it guards in the working folder.
+const SANDBOX_STAND_INS = ['/.bashrc', '/.bash_profile', '/.profile', '/.zshrc', '/.zprofile', '/.gitconfig', '/.gitmodules', '/.idea/', '/.vscode/']
+const EXCLUDE = ['/.claude/agents/', '/.claude/skills/', `/.claude/${MARK}`, ...SANDBOX_STAND_INS]
 
 export class PlaygroundFolderFiles implements PlaygroundFolders {
   private base: string
@@ -48,14 +52,21 @@ export class PlaygroundFolderFiles implements PlaygroundFolders {
       await fs.mkdir(work, { recursive: true })
       // A real repo with one commit, so `git log`, `git diff` and commits work like anywhere else.
       await git(work, ['init', '-q'])
-      await git(work, ['-c', 'user.name=Limeade', '-c', 'user.email=limeade@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Scratch folder'])
+      await git(work, [...AS_LIMEADE, 'commit', '-q', '--allow-empty', '-m', 'Scratch folder'])
       return
     }
     const top = await git(source, ['rev-parse', '--show-toplevel']).catch(() => null)
     const head = top ? await git(source, ['rev-parse', '--verify', '-q', 'HEAD']).catch(() => null) : null
     if (!top || top !== source || !head) {
-      // Not the top of a git folder with commits: a plain copy (the experiments' rule, 1 GB at most).
-      return new GitRunWorkspace().prepare(source, null, dest)
+      // Not the top of a git folder with commits: a plain copy (the experiments' rule, 1 GB at most), made a
+      // repo with the copy as its first commit, so `git diff` shows what the test changed.
+      await new GitRunWorkspace().prepare(source, null, dest)
+      if (!existsSync(join(work, '.git'))) {
+        await git(work, ['init', '-q'])
+        await git(work, ['add', '-A'])
+        await git(work, [...AS_LIMEADE, 'commit', '-q', '--allow-empty', '-m', `Copy of ${source.split('/').at(-1)}`])
+      }
+      return
     }
     await run('git', ['clone', '--no-hardlinks', '--quiet', source, work], { env: GIT_ENV })
     for (const r of (await git(work, ['remote'])).split('\n').filter(Boolean)) await git(work, ['remote', 'remove', r])
@@ -119,6 +130,15 @@ export class PlaygroundFolderFiles implements PlaygroundFolders {
   async writeSkill(work: string, id: string, content: string): Promise<void> {
     await fs.mkdir(join(work, 'skills', id), { recursive: true })
     await fs.writeFile(join(work, 'skills', id, 'SKILL.md'), content)
+  }
+
+  async list(root: string): Promise<{ path: string; git: boolean }[]> {
+    const out: { path: string; git: boolean }[] = []
+    for (const e of await fs.readdir(root, { withFileTypes: true })) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue
+      out.push({ path: join(root, e.name), git: existsSync(join(root, e.name, '.git')) })
+    }
+    return out.sort((a, b) => a.path.localeCompare(b.path))
   }
 
   async exists(dest: string): Promise<boolean> {

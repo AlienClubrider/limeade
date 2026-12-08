@@ -54,6 +54,8 @@ export interface PlaygroundFolders {
   writeSkill(work: string, id: string, content: string): Promise<void>
   exists(dest: string): Promise<boolean>
   remove(dest: string): Promise<void>
+  /** The folders right inside `root` (not hidden), and whether each is a git repo. */
+  list(root: string): Promise<{ path: string; git: boolean }[]>
 }
 
 export type TestEngineKey = 'claude' | 'local' | 'codex' | 'codexLocal'
@@ -78,6 +80,8 @@ export interface PlaygroundDeps {
   saveSkill(id: string, content: string, isNew: boolean): Promise<void>
   /** A folder under home, resolved; null when it isn't one. */
   folder(path: string): string | null
+  /** Where the folders a test can get a copy of live (absolute): their folders are the picker's choices. */
+  folderRoots: readonly string[]
   /** Shows a path the way the app does ("~/dev/agent-hub"). */
   display(path: string): string
   folders: PlaygroundFolders
@@ -301,7 +305,19 @@ export class Playground extends EventEmitter {
     if (typeof v !== 'string') throw new PlaygroundError(400, 'folder must be a path')
     const p = this.d.folder(v)
     if (!p) throw new PlaygroundError(400, 'That folder is not inside your home folder, or does not exist')
+    if (!this.d.folderRoots.some((r) => p.startsWith(r.replace(/\/+$/, '') + '/'))) {
+      throw new PlaygroundError(400, `A test can get a copy of a folder in ${this.d.folderRoots.map((r) => this.d.display(r)).join(' or ')}`)
+    }
     return p
+  }
+
+  /** GET /playground/folders: what a test can get a scratch copy of, by root (git repos marked). */
+  async folders() {
+    const roots = await Promise.all(this.d.folderRoots.map(async (root) => ({
+      root: this.d.display(root),
+      folders: (await this.d.folders.list(root).catch(() => [])).map((f) => ({ path: this.d.display(f.path), name: f.path.split('/').at(-1)!, git: f.git })),
+    })))
+    return { roots: roots.filter((r) => r.folders.length) }
   }
 
   /** POST /playground/tests. */

@@ -176,6 +176,9 @@ class FakeFolders implements PlaygroundFolders {
   async exists(p: string) {
     return this.made.has(p)
   }
+  async list(root: string) {
+    return root.endsWith('/dev') ? [{ path: `${root}/app`, git: true }, { path: `${root}/notes`, git: false }] : []
+  }
   async remove(p: string) {
     for (const m of [...this.made]) if (m.startsWith(p)) this.made.delete(m)
   }
@@ -221,6 +224,7 @@ function setup(script: Script = (r) => ({ text: 'Hi', sessionId: 's1' })) {
     },
     folder: (p) => (p.startsWith('~/') ? p.replace('~', '/h/u') : null),
     display: (p) => p.replace('/h/u', '~'),
+    folderRoots: ['/h/u/dev', '/h/u/personal'],
     folders,
     sandbox: { problem: async () => null },
     turnEngines: { claude: claude.engine, codex: codex.engine },
@@ -338,6 +342,24 @@ test('changing the agent or engine on a test with messages makes a new test; on 
   await assert.rejects(pg.update(empty.id, { engine: 'nope' }), PlaygroundError)
   await assert.rejects(pg.create({ agent: 'nobody' }), /Pick an agent/)
   await assert.rejects(pg.create({ agent: 'developer', folder: '/etc' }), /home folder/)
+  // Only folders in the picker's roots: never the home folder itself or one beside them.
+  await assert.rejects(pg.create({ agent: 'developer', folder: '~/secrets' }), /a folder in ~\/dev or ~\/personal/)
+  await assert.rejects(pg.create({ agent: 'developer', folder: '~/dev' }), /a folder in/)
+})
+
+test('the folder picker: folders in each root, git repos marked; picking one copies it, the original untouched', async () => {
+  const { pg, folders } = setup()
+  assert.deepEqual(await pg.folders(), { roots: [{ root: '~/dev', folders: [{ path: '~/dev/app', name: 'app', git: true }, { path: '~/dev/notes', name: 'notes', git: false }] }] })
+  const t = await pg.create({ agent: 'developer' })
+  assert.deepEqual(t.folder, { source: null, label: 'an empty scratch folder' })
+  const moved = await pg.update(t.id, { folder: '~/dev/app' })
+  assert.deepEqual([moved.created, moved.test.folder], [false, { source: '~/dev/app', label: 'a scratch copy of app' }])
+  pg.send(t.id, 'hi')
+  await settle()
+  assert.deepEqual(folders.prepared, ['/h/u/dev/app'])
+  // A different folder on a test with messages is a new test; back to none is the empty scratch repo.
+  const again = await pg.update(t.id, { folder: null })
+  assert.deepEqual([again.created, again.test.folder.source], [true, null])
 })
 
 test('prompts are answered no, errors land as an error message, stop ends a turn', async () => {
@@ -474,9 +496,23 @@ test('scratch copy: clone at HEAD with staged, unstaged and untracked changes, n
     assert.ok(existsSync(join(work, '.claude/skills/b/SKILL.md')))
     assert.equal(readFileSync(join(work, '.claude/agents/developer.md'), 'utf8'), 'agent')
     assert.doesNotMatch(await w('status', '--porcelain'), /\.claude/)
+    writeFileSync(join(work, '.bashrc'), '')
+    assert.doesNotMatch(await w('status', '--porcelain'), /bashrc/) // the sandbox's stand-ins don't show as changes
     await f.setUp(work, { id: 'writer', text: 'w' }, [])
     assert.ok(!existsSync(join(work, '.claude/skills/a')))
     assert.ok(!existsSync(join(work, '.claude/agents/developer.md')))
+
+    // A folder that isn't a git repo: copied, and made one with the copy as its first commit.
+    const plain = join(root, 'plain')
+    mkdirSync(plain)
+    writeFileSync(join(plain, 'n.md'), 'note\n')
+    const pd = join(base, 'pg_p', 'run')
+    await f.prepare(plain, pd)
+    assert.match((await run('git', ['-C', join(pd, 'work'), 'log', '--oneline'])).stdout, /Copy of plain/)
+    assert.equal((await run('git', ['-C', join(pd, 'work'), 'status', '--porcelain'])).stdout, '')
+    assert.equal(readFileSync(join(plain, 'n.md'), 'utf8'), 'note\n')
+    assert.ok(!existsSync(join(plain, '.git')))
+    assert.deepEqual(await f.list(root), [{ path: join(root, 'base'), git: false }, { path: plain, git: false }, { path: skill, git: false }, { path: src, git: true }])
 
     const empty = join(base, 'pg_y', 'run')
     await f.prepare(null, empty)

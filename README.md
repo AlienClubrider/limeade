@@ -386,6 +386,7 @@ The `limeade` command is linked into `~/.local/bin`. If that isn't on your `PATH
 | `CLAUDE_TOKEN_FILE` | `~/.config/limeade/claude-token.env` | Claude's background token (see Claude sign-in) |
 | `CLAUDE_CHECK_MS` | `21600000` | How often Claude's sign-in is checked; `0` turns the check off |
 | `AGENT_ADD_DIRS` | none | More folders (comma-separated) every agent may use besides its own |
+| `PLAYGROUND_FOLDERS` | `WORK_DIR` | Folders (comma-separated) whose folders a Playground test can get a scratch copy of; the original is never changed |
 | `WORKER_TURN_TIMEOUT_MS` | `28800000` | How long one turn of a worker may run (8 h; chats keep `TURN_TIMEOUT_MS`, 30 min) |
 | `WORKERS_NOTIFY` | `0` | `1`: workers' chats send notifications too (replies, approvals); off, their news goes only to the Assistant |
 | `FLEET_STUCK_SECS` | `1800` | A busy worker with nothing new for this long is reported to the Assistant as stuck |

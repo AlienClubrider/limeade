@@ -470,6 +470,7 @@ export function createHub(o: HttpOptions): Server {
   async function playgroundRoute(pg: Playground, p: string[], m: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       if (p[0] === 'options' && p.length === 1 && m === 'GET') return json(res, 200, await pg.options())
+      if (p[0] === 'folders' && p.length === 1 && m === 'GET') return json(res, 200, await pg.folders())
       if (p[0] === 'tests') {
         if (p.length === 1 && m === 'GET') return json(res, 200, pg.list())
         if (p.length === 1 && m === 'POST') return json(res, 201, await pg.create(await readJson(req, SMALL)))
