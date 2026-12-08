@@ -653,17 +653,6 @@ const playground = new Playground({
     return tools ? Math.ceil(JSON.stringify(tools).length / 3) : null
   },
   saveSkill: async (id, content, isNew) => void (await shared.save('skill', id, content, isNew)),
-  folder: (path) => {
-    const p = resolve(expandHome(path, home))
-    try {
-      return (p === home || p.startsWith(home + '/')) && statSync(p).isDirectory() ? p : null
-    } catch {
-      return null
-    }
-  },
-  display: (path) => displayFolder(home, path),
-  // PLAYGROUND_FOLDERS: comma-separated folders whose folders a test can copy (default: the work folder).
-  folderRoots: (env.PLAYGROUND_FOLDERS ? env.PLAYGROUND_FOLDERS.split(',') : [cfg.workDir]).map((f) => resolve(expandHome(f.trim(), home))).filter((f) => f && f !== '/'),
   folders: new PlaygroundFolderFiles(playgroundDir),
   sandbox: new OsSandboxCheck(),
   turnEngines: {

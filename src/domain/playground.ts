@@ -259,7 +259,7 @@ export const skillsUsed = (steps: readonly Step[]): string[] => [...new Set(step
 
 /** Told to the agent under test on top of its own instructions. */
 export const TEST_NOTE = [
-  "You're being tried out in Limeade's Playground, in a scratch folder that is a throwaway copy (or an empty folder).",
+  "You're being tried out in Limeade's Playground, in an empty, throwaway scratch folder.",
   "Work as you normally would. Shell commands have no network, and nothing you do leaves this folder: don't push,",
   'deploy, publish or send messages, and do not report with fleet. Nobody approves prompts here; carry on without what needs one.',
 ].join(' ')
@@ -332,12 +332,6 @@ export function codexMcpConfig(servers: readonly { id: string; server: McpServer
   return { config, env }
 }
 
-/** "a scratch copy of agent-hub", or "an empty scratch folder". */
-export function folderLabel(source: string | null): string {
-  if (!source) return 'an empty scratch folder'
-  return `a scratch copy of ${source.replace(/\/+$/, '').split('/').at(-1) || source}`
-}
-
 export const isTestId = (v: unknown): v is string => typeof v === 'string' && /^pg_[0-9a-f-]{36}$/.test(v)
 
 // ---------- the Assistant panel ----------
@@ -372,7 +366,6 @@ export interface StoredTest {
   engine: string
   model: string
   effort: Effort
-  folder: string | null
   skills: Overrides
   mcps: Overrides
   /** Skills the Assistant panel made or changed since the test began. */

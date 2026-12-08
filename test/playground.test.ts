@@ -3,12 +3,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync, lstatSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync, lstatSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import {
-  agentBrings, claudeMcpConfig, claudeTestSettings, credentialPaths, codexMcpConfig, contextOf, folderLabel, mergeOverrides, modelWindow, setupItems,
+  agentBrings, claudeMcpConfig, claudeTestSettings, credentialPaths, codexMcpConfig, contextOf, mergeOverrides, modelWindow, setupItems,
   skillOption, skillProblem, stepContext, stepKind, testAgentFile, type PlaygroundState,
 } from '../src/domain/playground.ts'
 import { claudeArgs, contextOf as cliContextOf } from '../src/adapters/claude-cli.ts'
@@ -89,8 +89,6 @@ test('windows, labels, step kinds and skill checks', () => {
   assert.equal(modelWindow('claude:opus'), 200_000)
   assert.equal(modelWindow('claude:opus[1m]'), 1_000_000)
   assert.equal(modelWindow('local:qwen', 65_536), 65_536)
-  assert.equal(folderLabel('/h/u/dev/agent-hub/'), 'a scratch copy of agent-hub')
-  assert.equal(folderLabel(null), 'an empty scratch folder')
   assert.deepEqual(['Skill', 'Bash', 'github · get_issue', 'Read', 'WebFetch', 'TodoWrite'].map(stepKind), ['skill', 'command', 'mcp', 'file', 'web', 'other'])
   assert.equal(skillProblem('commit-style', '---\nname: commit-style\ndescription: Write commits\n---\nDo it'), null)
   assert.match(skillProblem('bad id', '---\ndescription: x\n---')!, /id/)
@@ -155,12 +153,12 @@ function memDoc() {
 }
 
 class FakeFolders implements PlaygroundFolders {
-  prepared: (string | null)[] = []
+  prepared: string[] = []
   setUps: { agent: string | undefined; skills: string[] }[] = []
   files = new Map<string, Map<string, string>>()
   made = new Set<string>()
-  async prepare(source: string | null, dest: string) {
-    this.prepared.push(source)
+  async prepare(dest: string) {
+    this.prepared.push(dest)
     this.made.add(join(dest, 'work'))
   }
   async setUp(_w: string, agent: { id: string; text: string } | null, skills: readonly { id: string }[]) {
@@ -175,9 +173,6 @@ class FakeFolders implements PlaygroundFolders {
   }
   async exists(p: string) {
     return this.made.has(p)
-  }
-  async list(root: string) {
-    return root.endsWith('/dev') ? [{ path: `${root}/app`, git: true }, { path: `${root}/notes`, git: false }] : []
   }
   async remove(p: string) {
     for (const m of [...this.made]) if (m.startsWith(p)) this.made.delete(m)
@@ -222,9 +217,6 @@ function setup(script: Script = (r) => ({ text: 'Hi', sessionId: 's1' })) {
       saved.push([id, content, isNew])
       skills.set(id, content)
     },
-    folder: (p) => (p.startsWith('~/') ? p.replace('~', '/h/u') : null),
-    display: (p) => p.replace('/h/u', '~'),
-    folderRoots: ['/h/u/dev', '/h/u/personal'],
     folders,
     sandbox: { problem: async () => null },
     turnEngines: { claude: claude.engine, codex: codex.engine },
@@ -261,14 +253,15 @@ test("a test: the agent's skills and MCPs on, a turn in a sandboxed scratch fold
     r.onEvent({ type: 'text', text: 'Done.' })
     return { text: 'Done.', sessionId: 'sess-1' }
   })
+  // A folder sent from an old page is ignored: a test always gets an empty scratch folder.
   const t = await pg.create({ agent: 'developer', folder: '~/dev/app', mcps: { obsidian: true } })
-  assert.equal(t.folder.label, 'a scratch copy of app')
+  assert.equal('folder' in t, false)
   assert.deepEqual(t.skills.filter((s) => s.on).map((s) => [s.id, s.from]), [['humanizer', 'agent'], ['ponytail', 'agent']])
   assert.deepEqual(t.mcps.filter((s) => s.on).map((s) => [s.id, s.from]), [['github', 'agent'], ['obsidian', 'test']])
   assert.equal(t.context.measured, false)
   pg.send(t.id, 'Write a commit message')
   await settle()
-  assert.deepEqual(folders.prepared, ['/h/u/dev/app'])
+  assert.deepEqual(folders.prepared, [`/scratch/${t.id}/run`])
   assert.deepEqual(folders.setUps.at(-1), { agent: 'developer', skills: ['ponytail', 'humanizer'] })
   const req = claude.reqs[0]!
   assert.equal(req.cwd, `/scratch/${t.id}/run/work`)
@@ -341,25 +334,6 @@ test('changing the agent or engine on a test with messages makes a new test; on 
   assert.equal(fs['/srv/cx/auth.json'], 'none')
   await assert.rejects(pg.update(empty.id, { engine: 'nope' }), PlaygroundError)
   await assert.rejects(pg.create({ agent: 'nobody' }), /Pick an agent/)
-  await assert.rejects(pg.create({ agent: 'developer', folder: '/etc' }), /home folder/)
-  // Only folders in the picker's roots: never the home folder itself or one beside them.
-  await assert.rejects(pg.create({ agent: 'developer', folder: '~/secrets' }), /a folder in ~\/dev or ~\/personal/)
-  await assert.rejects(pg.create({ agent: 'developer', folder: '~/dev' }), /a folder in/)
-})
-
-test('the folder picker: folders in each root, git repos marked; picking one copies it, the original untouched', async () => {
-  const { pg, folders } = setup()
-  assert.deepEqual(await pg.folders(), { roots: [{ root: '~/dev', folders: [{ path: '~/dev/app', name: 'app', git: true }, { path: '~/dev/notes', name: 'notes', git: false }] }] })
-  const t = await pg.create({ agent: 'developer' })
-  assert.deepEqual(t.folder, { source: null, label: 'an empty scratch folder' })
-  const moved = await pg.update(t.id, { folder: '~/dev/app' })
-  assert.deepEqual([moved.created, moved.test.folder], [false, { source: '~/dev/app', label: 'a scratch copy of app' }])
-  pg.send(t.id, 'hi')
-  await settle()
-  assert.deepEqual(folders.prepared, ['/h/u/dev/app'])
-  // A different folder on a test with messages is a new test; back to none is the empty scratch repo.
-  const again = await pg.update(t.id, { folder: null })
-  assert.deepEqual([again.created, again.test.folder.source], [true, null])
 })
 
 test('prompts are answered no, errors land as an error message, stop ends a turn', async () => {
@@ -456,36 +430,20 @@ test('deleting a test removes it, its folder and its Assistant thread', async ()
 
 // ---------- scratch folders, on a real git folder ----------
 
-test('scratch copy: clone at HEAD with staged, unstaged and untracked changes, no remotes, deps linked; setUp writes and takes back', async () => {
+test('scratch folder: an empty git repo with one commit, private; setUp writes and takes back', async () => {
   const root = mkdtempSync(join(tmpdir(), 'pg-test-'))
   try {
-    const src = join(root, 'src')
-    mkdirSync(src)
-    const g = (...a: string[]) => run('git', ['-C', src, ...a])
-    await g('init', '-q')
-    await g('config', 'user.email', 't@t')
-    await g('config', 'user.name', 't')
-    writeFileSync(join(src, 'a.txt'), 'one\n')
-    writeFileSync(join(src, '.gitignore'), 'node_modules/\n')
-    await g('add', '.')
-    await g('commit', '-qm', 'first')
-    await g('remote', 'add', 'origin', 'https://example.invalid/x.git')
-    writeFileSync(join(src, 'a.txt'), 'two\n')
-    await g('add', 'a.txt')
-    writeFileSync(join(src, 'b.txt'), 'untracked\n')
-    writeFileSync(join(src, 'a.txt'), 'three\n')
-    mkdirSync(join(src, 'node_modules'))
     const base = join(root, 'base')
     const f = new PlaygroundFolderFiles(base)
     const dest = join(base, 'pg_x', 'run')
-    await f.prepare(src, dest)
+    await f.prepare(dest)
     const work = join(dest, 'work')
     const w = (...a: string[]) => run('git', ['-C', work, ...a]).then((r) => r.stdout)
-    assert.equal(readFileSync(join(work, 'a.txt'), 'utf8'), 'three\n')
-    assert.equal(await w('show', ':a.txt'), 'two\n')
-    assert.equal(readFileSync(join(work, 'b.txt'), 'utf8'), 'untracked\n')
+    // A real repo with history: git log and diff work, nothing in it, no remotes.
+    assert.match(await w('log', '--oneline'), /Scratch folder/)
+    await w('diff', '--quiet', 'HEAD')
+    assert.deepEqual(readdirSync(work), ['.git'])
     assert.equal((await w('remote')).trim(), '')
-    assert.ok(lstatSync(join(work, 'node_modules')).isSymbolicLink())
     assert.equal(lstatSync(base).mode & 0o077, 0)
 
     const skill = join(root, 'skill-a')
@@ -502,32 +460,15 @@ test('scratch copy: clone at HEAD with staged, unstaged and untracked changes, n
     assert.ok(!existsSync(join(work, '.claude/skills/a')))
     assert.ok(!existsSync(join(work, '.claude/agents/developer.md')))
 
-    // A folder that isn't a git repo: copied, and made one with the copy as its first commit.
-    const plain = join(root, 'plain')
-    mkdirSync(plain)
-    writeFileSync(join(plain, 'n.md'), 'note\n')
-    const pd = join(base, 'pg_p', 'run')
-    await f.prepare(plain, pd)
-    assert.match((await run('git', ['-C', join(pd, 'work'), 'log', '--oneline'])).stdout, /Copy of plain/)
-    assert.equal((await run('git', ['-C', join(pd, 'work'), 'status', '--porcelain'])).stdout, '')
-    assert.equal(readFileSync(join(plain, 'n.md'), 'utf8'), 'note\n')
-    assert.ok(!existsSync(join(plain, '.git')))
-    assert.deepEqual(await f.list(root), [{ path: join(root, 'base'), git: false }, { path: plain, git: false }, { path: skill, git: false }, { path: src, git: true }])
-
     const empty = join(base, 'pg_y', 'run')
-    await f.prepare(null, empty)
-    assert.ok(existsSync(join(empty, 'work', '.git')))
-    // A real repo with history: git log and diff work in an empty scratch folder too.
-    assert.match((await run('git', ['-C', join(empty, 'work'), 'log', '--oneline'])).stdout, /Scratch folder/)
-    await run('git', ['-C', join(empty, 'work'), 'diff', '--quiet', 'HEAD'])
-    assert.ok(Number((await w('rev-list', '--count', 'HEAD')).trim()) >= 1)
+    await f.prepare(empty)
     await f.writeSkill(join(empty, 'work'), 'c', SKILL('c'))
     assert.deepEqual((await f.readSkills(join(empty, 'work'))).map((s) => s.id), ['c'])
     await assert.rejects(f.remove('/etc'), /isn't a Playground folder/)
     await f.remove(join(base, 'pg_y'))
     assert.ok(!existsSync(empty))
     chmodSync(base, 0o755)
-    await assert.rejects(f.prepare(null, join(base, 'pg_z', 'run')), /private/)
+    await assert.rejects(f.prepare(join(base, 'pg_z', 'run')), /private/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

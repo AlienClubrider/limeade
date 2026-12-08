@@ -15,7 +15,7 @@
     pick: null, // before the first message: { agent, engine, model, effort, skills, mcps }
     choosingAgent: false, // the agent list shows instead of the agent card
     open: { skills: false, mcps: false }, // "All 24 skills" unfolded
-    folded: { agent: false, folder: false, mcps: false, skills: false }, // a section's chevron
+    folded: { agent: false, mcps: false, skills: false }, // a section's chevron
     left: localStorage.getItem('pg.left') !== 'closed',
     right: localStorage.getItem('pg.right') !== 'closed',
     error: null,
@@ -165,7 +165,7 @@
   function paintHead() {
     const t = P.test
     P.el.title.textContent = P.error ? 'Playground' : t ? t.title || 'New chat' : 'New chat'
-    put(P.el.sub, byWidth(PG.testLine(P.options, t, false), PG.testLine(P.options, t, true)))
+    put(P.el.sub, PG.testLine(P.options, t))
     // Phone: "Context 31% ▬▬ developer · 3 skills · 1 MCP ›"
     const view = P.options ? shown() : null
     P.el.strip.hidden = !view
@@ -199,10 +199,9 @@
         : h('button', { class: 'pg-link', onclick: changeAgent }, 'Change ›'),
       list ? agentList(view.agent, (id) => pickAgent(id)) : agentCard(agent))
     const ctx = contextBlock(view.context)
-    const folderSec = section('folder', 'Folder', h('button', { class: 'pg-link', onclick: folderSheet }, 'Change ›'), folderCard(view.folder))
-    if (list) return [agentSec, folderSec, ctx]
+    if (list) return [agentSec, ctx]
     const own = !PG.switchable(P.options, view.engine)
-    return [agentSec, folderSec, ctx,
+    return [agentSec, ctx,
       own ? h('div', { class: 'pg-own' }, `${PG.engineOf(P.options, view.engine)?.label || view.engine} runs with its own skills and MCPs, so these can't be switched here.`) : null,
       section('mcps', 'MCPs', h('span', { class: 'pg-count' }, PG.sectionCount(view.mcps)), itemList('mcps', view.mcps, agent)),
       section('skills', 'Skills', h('span', { class: 'pg-count' }, PG.sectionCount(view.skills)), itemList('skills', view.skills, agent))]
@@ -234,52 +233,6 @@
         h('div', { class: 'name' }, agent.name || agent.id),
         h('div', { class: 'desc' }, agent.description || ''),
         brings(agent)))
-  }
-
-  /** Where the test works: always a scratch copy (or an empty scratch repo), never the folder itself. */
-  function folderCard(folder) {
-    const copy = !!folder?.source
-    return h('button', { class: 'pg-card pg-agent pg-folder', onclick: folderSheet, 'aria-label': `Folder: ${PG.folderName(folder)}. Change` },
-      h('span', { class: 'pg-agent-ico' }, svg(ICON.folder)),
-      h('div', { class: 'pg-agent-text' },
-        h('div', { class: 'name' }, PG.folderName(folder)),
-        h('div', { class: 'desc' }, copy ? `A scratch copy of ${folder.source}. The original is never touched.` : 'A new, empty git repo, made for this test.')))
-  }
-
-  /** Picks the folder a test gets a scratch copy of, from the hub's folder roots (~/dev, …). */
-  async function folderSheet() {
-    const current = shown().folder?.source || null
-    const list = h('div', { class: 'pg-folders' }, h('div', { class: 'working' }, h('span', { class: 'spin' })))
-    const search = h('input', { type: 'search', placeholder: 'Search folders', 'aria-label': 'Search folders', enterkeyhint: 'search' })
-    const el = sheet('Folder', 'The test works in a scratch copy of it. The original is never touched.',
-      h('label', { class: 'search', style: 'display:block;margin:4px 14px 8px' }, svg(ICON.search), search), list)
-    let roots = []
-    const row = (path, name, hint) => {
-      const on = (path || null) === current
-      return h('button', { class: `pick folder-pick${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), onclick: () => { el.close(); pickFolder(path, name) } },
-        h('span', { class: 'radio' }), h('span', { class: 'grow' }, h('div', { class: 'name' }, name), h('div', { class: 'hint2 mono' }, hint)))
-    }
-    const paintList = () => {
-      const shownRoots = PG.matchFolders(roots, search.value)
-      put(list,
-        search.value.trim() ? null : row(null, 'Empty scratch repo', 'A new git repo with nothing in it'),
-        shownRoots.map((r) => [h('div', { class: 'section' }, r.root),
-          r.folders.map((f) => row(f.path, f.name, f.git ? `${f.path} · git` : f.path))]),
-        search.value.trim() && !shownRoots.length ? h('div', { class: 'hint', style: 'padding-bottom:8px' }, 'No folders match.') : null)
-    }
-    search.addEventListener('input', paintList)
-    try { roots = (await api('GET', '/playground/folders')).roots || [] } catch (e) { toast(e.message) }
-    paintList()
-  }
-
-  /** A new folder: before the first message it's just the pick; a test with messages starts a new chat. */
-  async function pickFolder(path, name) {
-    if (!P.test) {
-      P.pick.folder = path
-      return paint()
-    }
-    if ((P.test.folder?.source || null) === (path || null)) return
-    await replace({ folder: path }, path ? `New chat in a copy of ${name}` : 'New chat in an empty scratch repo')
   }
 
   function agentList(current, onPick) {
@@ -457,8 +410,8 @@
   async function send(text) {
     if (!text) return
     if (!P.test) {
-      const { agent, engine, model, effort, skills, mcps, folder } = P.pick
-      P.test = await api('POST', '/playground/tests', { agent, engine, model, effort, skills, mcps, ...(folder ? { folder } : {}) })
+      const { agent, engine, model, effort, skills, mcps } = P.pick
+      P.test = await api('POST', '/playground/tests', { agent, engine, model, effort, skills, mcps })
       tellAssistant()
     }
     P.toEnd = true
@@ -475,7 +428,7 @@
   /** The pencil in the header: a fresh chat with the same agent, engine and model. */
   function newTest() {
     const v = shown()
-    P.pick = { agent: v.agent, engine: v.engine, model: v.model, effort: v.effort, skills: {}, mcps: {}, folder: v.folder?.source || null, chosen: true }
+    P.pick = { agent: v.agent, engine: v.engine, model: v.model, effort: v.effort, skills: {}, mcps: {}, chosen: true }
     P.test = null
     P.live = null
     tellAssistant()

@@ -87,10 +87,9 @@ test('playground: a row\'s small line, and which rows show folded', () => {
 })
 
 test('playground: header line, phone strip, composer chip and hint', () => {
-  const t = { agent: 'developer', engine: 'claude', model: 'claude:opus', folder: { source: '~/dev/agent-hub', label: 'a scratch copy of agent-hub' },
+  const t = { agent: 'developer', engine: 'claude', model: 'claude:opus',
     skills: [{ on: true }, { on: true }, { on: true }, { on: false }], mcps: [{ on: true }, { on: false }] }
-  assert.equal(pg.testLine(options, t, false), 'developer · Claude Code · Opus 5.5 · a scratch copy of agent-hub')
-  assert.equal(pg.testLine(options, t, true), 'developer · Claude Code · Opus 5.5')
+  assert.equal(pg.testLine(options, t), 'developer · Claude Code · Opus 5.5')
   assert.equal(pg.testLine(options, null), 'Nothing sent yet')
   assert.equal(pg.setupLine(t), 'developer · 3 skills · 1 MCP')
   assert.equal(pg.setupLine({ agent: 'writer', skills: [{ on: true }], mcps: [] }), 'writer · 1 skill · 0 MCPs')
@@ -166,27 +165,8 @@ test('playground page: served, loaded before app.js, in the Chat slot of the nav
   assert.doesNotMatch(page, /sparkle|✨/i)
 })
 
-test('folder picker words: the card, the label under the title, the draft test and the search', () => {
-  assert.equal(pg.folderLabel('~/dev/agent-hub/'), 'a scratch copy of agent-hub')
-  assert.equal(pg.folderLabel(null), 'an empty scratch folder')
-  assert.equal(pg.folderName({ source: '~/dev/rulebuddy', label: 'x' }), 'rulebuddy')
-  assert.equal(pg.folderName({ source: null }), 'Empty scratch repo')
-  const draft = pg.draftTest(options, { agent: 'developer', engine: 'claude', model: 'claude:opus', effort: 'high', skills: {}, mcps: {}, folder: '~/dev/app' })
-  assert.deepEqual(draft.folder, { source: '~/dev/app', label: 'a scratch copy of app' })
-  assert.deepEqual(pg.draftTest(options, { agent: 'developer', engine: 'claude', model: 'claude:opus', effort: 'high', skills: {}, mcps: {} }).folder, { source: null, label: 'an empty scratch folder' })
-  const roots = [
-    { root: '~/dev', folders: [{ path: '~/dev/agent-hub', name: 'agent-hub', git: true }, { path: '~/dev/rulebuddy', name: 'rulebuddy', git: true }] },
-    { root: '~/personal', folders: [{ path: '~/personal/books', name: 'books', git: false }] },
-  ]
-  assert.deepEqual(pg.matchFolders(roots, ''), roots)
-  assert.deepEqual(pg.matchFolders(roots, 'RULE').map((r: any) => r.folders.map((f: any) => f.name)), [['rulebuddy']])
-  assert.deepEqual(pg.matchFolders(roots, 'personal'), [roots[1]])
-  assert.deepEqual(pg.matchFolders(roots, 'nothing-here'), [])
-})
-
-test('the page sends the picked folder, and a test changes folder through the hub', () => {
+test('no folder picker: tests get an empty scratch folder, nothing asks the hub for folders', () => {
   const page = read('playground-page.js')
-  assert.match(page, /\/playground\/folders/)
-  assert.match(page, /folder \? \{ folder \} : \{\}/)
-  assert.match(page, /replace\(\{ folder: path \}/)
+  assert.doesNotMatch(page, /\/playground\/folders|folderSheet|folder:/)
+  assert.equal('folder' in pg.draftTest(options, { agent: 'developer', engine: 'claude', model: 'claude:opus', effort: 'high', skills: {}, mcps: {} }), false)
 })

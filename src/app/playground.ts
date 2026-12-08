@@ -11,7 +11,7 @@ import { CODEX_RUN_HOME, codexRunConfig, runEnv } from '../domain/experiments.ts
 import { parseModelId, turnEngine } from '../domain/models.ts'
 import {
   BASE_TOKENS, HELPER_NOTE, MCP_GUESS_TOKENS, OTHER_BASE_TOKENS, TEST_NOTE,
-  agentOption, claudeMcpConfig, credentialPaths, claudeTestSettings, codexMcpConfig, contextOf, folderLabel, helperSkillNote, isOn, isTestId, mcpName,
+  agentOption, claudeMcpConfig, credentialPaths, claudeTestSettings, codexMcpConfig, contextOf, helperSkillNote, isOn, isTestId, mcpName,
   mergeOverrides, modelWindow, setupItems, setupKey, skillOption, skillProblem, skillsUsed, stepContext, stepKind, testAgentFile,
   type AgentOption, type Context, type McpOption, type PlaygroundMessage, type PlaygroundState, type PlaygroundStep, type SavedSkill,
   type SetupItem, type SkillOption, type StoredHelper, type StoredTest,
@@ -45,8 +45,8 @@ export interface FoundSkillFile {
 
 /** The scratch folders: a test's copy, the files that set it up, the Assistant panel's skills. */
 export interface PlaygroundFolders {
-  /** `<dest>/work`: a copy of `source` with its remotes removed, or an empty git folder. */
-  prepare(source: string | null, dest: string): Promise<void>
+  /** `<dest>/work`: a new, empty git folder. */
+  prepare(dest: string): Promise<void>
   /** Writes the agent file and the skills a turn has on into `<work>/.claude`, and takes away the ones off. */
   setUp(work: string, agent: { id: string; text: string } | null, skills: readonly { id: string; folder: string }[]): Promise<void>
   /** `<work>/skills/<id>/SKILL.md` for each skill there (the Assistant panel's folder). */
@@ -54,8 +54,6 @@ export interface PlaygroundFolders {
   writeSkill(work: string, id: string, content: string): Promise<void>
   exists(dest: string): Promise<boolean>
   remove(dest: string): Promise<void>
-  /** The folders right inside `root` (not hidden), and whether each is a git repo. */
-  list(root: string): Promise<{ path: string; git: boolean }[]>
 }
 
 export type TestEngineKey = 'claude' | 'local' | 'codex' | 'codexLocal'
@@ -78,12 +76,6 @@ export interface PlaygroundDeps {
   measureMcp?(id: string, server: McpServer): Promise<number | null>
   /** Saves a skill where skills live (both agents). */
   saveSkill(id: string, content: string, isNew: boolean): Promise<void>
-  /** A folder under home, resolved; null when it isn't one. */
-  folder(path: string): string | null
-  /** Where the folders a test can get a copy of live (absolute): their folders are the picker's choices. */
-  folderRoots: readonly string[]
-  /** Shows a path the way the app does ("~/dev/agent-hub"). */
-  display(path: string): string
   folders: PlaygroundFolders
   sandbox: SandboxCheck
   turnEngines: Partial<Record<TestEngineKey, TurnEngine>>
@@ -259,7 +251,6 @@ export class Playground extends EventEmitter {
     const { skills, mcps, context } = this.setup(t, c)
     return {
       id: t.id, title: t.title, agent: t.agent, engine: t.engine, model: t.model, effort: t.effort,
-      folder: { source: t.folder ? this.d.display(t.folder) : null, label: folderLabel(t.folder) },
       skills, mcps, context,
       running: this.running.has(t.id),
       messages: t.messages,
@@ -300,26 +291,6 @@ export class Playground extends EventEmitter {
     return c
   }
 
-  private folderOf(v: unknown): string | null {
-    if (v === undefined || v === null || v === '') return null
-    if (typeof v !== 'string') throw new PlaygroundError(400, 'folder must be a path')
-    const p = this.d.folder(v)
-    if (!p) throw new PlaygroundError(400, 'That folder is not inside your home folder, or does not exist')
-    if (!this.d.folderRoots.some((r) => p.startsWith(r.replace(/\/+$/, '') + '/'))) {
-      throw new PlaygroundError(400, `A test can get a copy of a folder in ${this.d.folderRoots.map((r) => this.d.display(r)).join(' or ')}`)
-    }
-    return p
-  }
-
-  /** GET /playground/folders: what a test can get a scratch copy of, by root (git repos marked). */
-  async folders() {
-    const roots = await Promise.all(this.d.folderRoots.map(async (root) => ({
-      root: this.d.display(root),
-      folders: (await this.d.folders.list(root).catch(() => [])).map((f) => ({ path: this.d.display(f.path), name: f.path.split('/').at(-1)!, git: f.git })),
-    })))
-    return { roots: roots.filter((r) => r.folders.length) }
-  }
-
   /** POST /playground/tests. */
   async create(b: any) {
     const opts = await this.options()
@@ -334,7 +305,6 @@ export class Playground extends EventEmitter {
       engine,
       model,
       effort: isEffort(b?.effort) ? b.effort : 'high',
-      folder: this.folderOf(b?.folder),
       skills: mergeOverrides({}, b?.skills),
       mcps: mergeOverrides({}, b?.mcps),
       fresh: [],
@@ -351,7 +321,7 @@ export class Playground extends EventEmitter {
   }
 
   /**
-   * PATCH /playground/tests/:id. A new agent, engine or folder on a test that has messages makes a new test
+   * PATCH /playground/tests/:id. A new agent or engine on a test that has messages makes a new test
    * (`created: true`), carrying over the switches.
    */
   async update(id: string, b: any): Promise<{ created: boolean; test: Awaited<ReturnType<Playground['get']>> }> {
@@ -359,17 +329,15 @@ export class Playground extends EventEmitter {
     const agent = typeof b?.agent === 'string' ? b.agent : t.agent
     const engine = typeof b?.engine === 'string' ? b.engine : t.engine
     let model = typeof b?.model === 'string' ? b.model : t.model
-    const folder = 'folder' in (b ?? {}) ? this.folderOf(b.folder) : t.folder
     if (engine !== t.engine && typeof b?.model !== 'string') {
       const e = (await this.options()).engines.find((x) => x.id === engine)
       model = e?.models[0]?.id ?? model
     }
     await this.checkPick(agent, engine, model)
-    const fresh = agent !== t.agent || engine !== t.engine || folder !== t.folder
+    const fresh = agent !== t.agent || engine !== t.engine
     if (fresh && t.messages.length) {
       const made = await this.create({
         agent, engine, model, effort: isEffort(b?.effort) ? b.effort : t.effort,
-        folder: folder ?? undefined,
         // The agent's own defaults start over when the agent changes; switches made by hand carry on.
         skills: mergeOverrides(agent === t.agent ? t.skills : {}, b?.skills),
         mcps: mergeOverrides(agent === t.agent ? t.mcps : {}, b?.mcps),
@@ -381,7 +349,7 @@ export class Playground extends EventEmitter {
       t.skills = {}
       t.mcps = {}
     }
-    Object.assign(t, { agent, engine, model, folder })
+    Object.assign(t, { agent, engine, model })
     if (isEffort(b?.effort)) t.effort = b.effort
     if (typeof b?.title === 'string' && b.title.trim()) Object.assign(t, { title: b.title.trim().slice(0, 80), renamed: true })
     t.skills = mergeOverrides(t.skills, b?.skills)
@@ -485,8 +453,8 @@ export class Playground extends EventEmitter {
       const dest = join(this.d.dir, t.id, 'run')
       const work = join(dest, 'work')
       if (!(await this.d.folders.exists(work))) {
-        this.emitEvent({ test: id, kind: 'step', replyId, step: { tool: 'setup', text: '', label: t.folder ? 'Copying the folder' : 'Making a scratch folder', kind: 'other' } })
-        await this.d.folders.prepare(t.folder, dest)
+        this.emitEvent({ test: id, kind: 'step', replyId, step: { tool: 'setup', text: '', label: 'Making a scratch folder', kind: 'other' } })
+        await this.d.folders.prepare(dest)
       }
       const agentInfo = c.agents.find((a) => a.id === t.agent)
       const agentFile = c.agentFiles.find((a) => a.id === t.agent)
@@ -705,7 +673,7 @@ export class Playground extends EventEmitter {
       if (!engine) throw new Error("The Assistant panel runs on Claude Code, which isn't set up on this hub")
       const dest = join(this.d.dir, h.id, 'run')
       const work = join(dest, 'work')
-      if (!(await this.d.folders.exists(work))) await this.d.folders.prepare(null, dest)
+      if (!(await this.d.folders.exists(work))) await this.d.folders.prepare(dest)
       const all = await this.d.skills()
       if (skill) {
         const s = all.find((x) => x.id === skill)
