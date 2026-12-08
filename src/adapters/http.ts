@@ -42,6 +42,7 @@ import type { Scorecards } from '../app/insights-scores.ts'
 import { claudeOnAcp } from './engine-choice.ts'
 import { parseTextRef } from '../domain/trace-text.ts'
 import { InsightsText } from '../app/insights-text.ts'
+import { PlaygroundError, type Playground } from '../app/playground.ts'
 
 export interface HttpOptions {
   key: string
@@ -76,6 +77,8 @@ export interface HttpOptions {
   scores?: Scorecards | null
   /** Insights › Experiments (DESIGN-experiments.md). */
   experiments?: Experiments | null
+  /** The Playground: test chats with an agent, and its Assistant panel (docs/designs/playground-api.md). */
+  playground?: Playground | null
   /** The text traces point at (defaults to chats and home files; the hub adds worker reports). */
   text?: InsightsText | null
   /** Insights boards (the Insights page, `limeade insights board`). */
@@ -141,6 +144,7 @@ export function createHub(o: HttpOptions): Server {
   o.claudeHealth?.on('claude_health', (data) => broadcast('claude_health', data))
   o.insights?.on('insights', (data) => broadcast('insights', data))
   o.experiments?.on('experiment', (data) => broadcast('experiment', data))
+  o.playground?.on('playground', (data) => broadcast('playground', data))
 
   /** What Settings shows besides notifications: this computer's name, the Ollama address (when it's used directly). */
   function hubSettings() {
@@ -424,6 +428,7 @@ export function createHub(o: HttpOptions): Server {
           return json(res, 200, ch.view())
         }
       }
+      if (parts[0] === 'playground' && o.playground) return await playgroundRoute(o.playground, parts.slice(1).map(pathPart), m ?? '', url, req, res)
       if (parts[0] === 'insights' && parts[1] === 'experiments' && o.experiments) return await experimentsRoute(o.experiments, parts.slice(2).map(pathPart), m ?? '', url, req, res)
       if (parts[0] === 'insights' && o.insights) {
         const done = await insightsRoute(o.insights, parts.slice(1).map(pathPart), m ?? '', url, req, res, bearer !== undefined)
@@ -460,6 +465,57 @@ export function createHub(o: HttpOptions): Server {
       if (!(err instanceof HubError)) log(`error on ${redact(route)}: ${(err as Error).message}`)
     }
   })
+
+  /** The Playground's routes (docs/designs/playground-api.md §2). */
+  async function playgroundRoute(pg: Playground, p: string[], m: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      if (p[0] === 'options' && p.length === 1 && m === 'GET') return json(res, 200, await pg.options())
+      if (p[0] === 'tests') {
+        if (p.length === 1 && m === 'GET') return json(res, 200, pg.list())
+        if (p.length === 1 && m === 'POST') return json(res, 201, await pg.create(await readJson(req, SMALL)))
+        const id = p[1]!
+        if (p.length === 2 && m === 'GET') return json(res, 200, await pg.get(id))
+        if (p.length === 2 && m === 'PATCH') {
+          const r = await pg.update(id, await readJson(req, SMALL))
+          return json(res, r.created ? 201 : 200, r.test)
+        }
+        if (p.length === 2 && m === 'DELETE') {
+          await pg.delete(id)
+          return json(res, 200, { ok: true })
+        }
+        if (p.length === 3 && p[2] === 'messages' && m === 'POST') {
+          if (!turns.tryTake()) throw new HubError(429, 'Too many messages this hour')
+          return json(res, 202, pg.send(id, (await readJson(req, 256 * 1024)).text))
+        }
+        if (p.length === 3 && p[2] === 'stop' && m === 'POST') return json(res, 200, { stopped: pg.stop(id) })
+      }
+      if (p[0] === 'skills') {
+        if (p.length === 1 && m === 'POST') {
+          const b = await readJson(req, TOOLBOX_BODY_MAX)
+          if (typeof b.id !== 'string') throw new HubError(400, 'Need an id')
+          return json(res, 201, await pg.saveSkill(b.id, b.content, { isNew: true, test: b.test }))
+        }
+        if (p.length === 2 && m === 'GET') return json(res, 200, await pg.skill(p[1]!))
+        if (p.length === 2 && m === 'PUT') {
+          const b = await readJson(req, TOOLBOX_BODY_MAX)
+          return json(res, 200, await pg.saveSkill(p[1]!, b.content, { isNew: false, test: b.test }))
+        }
+      }
+      if (p[0] === 'mcps' && p.length === 2 && m === 'GET') return json(res, 200, await pg.mcp(p[1]!))
+      if (p[0] === 'helper') {
+        if (p.length === 1 && m === 'GET') return json(res, 200, pg.helper(url.searchParams.get('test')))
+        if (p.length === 2 && p[1] === 'messages' && m === 'POST') {
+          if (!turns.tryTake()) throw new HubError(429, 'Too many messages this hour')
+          return json(res, 202, pg.sendHelper(await readJson(req, 64 * 1024)))
+        }
+        if (p.length === 2 && p[1] === 'stop' && m === 'POST') return json(res, 200, { stopped: pg.stopHelper(await readJson(req, SMALL)) })
+      }
+      throw new HubError(404, 'Not found')
+    } catch (err) {
+      if (err instanceof PlaygroundError) throw new HubError(err.status, err.message)
+      throw err
+    }
+  }
 
   /** Insights reads (DESIGN-insights.md §6). False when it's not one of these routes. */
   /** Insights › Experiments: list, set up, start, stop, retry, compare, apply a line to a role and undo it. */

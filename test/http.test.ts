@@ -603,3 +603,53 @@ test('insights boards: list, save, show and remove over HTTP; a change reaches o
     h.close()
   }
 })
+
+test('playground routes: options, tests (201 when a change makes a new one), messages, skills, helper, errors', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { PlaygroundError } = await import('../src/app/playground.ts')
+  const calls: string[] = []
+  const pg = Object.assign(new EventEmitter(), {
+    options: async () => ({ agents: [] }),
+    list: () => ({ tests: [] }),
+    create: async (b: any) => (calls.push(`create:${b.agent}`), { id: 'pg_1' }),
+    get: async (id: string) => {
+      if (id !== 'pg_1') throw new PlaygroundError(404, 'No such test')
+      return { id }
+    },
+    update: async (_id: string, b: any) => ({ created: !!b.engine, test: { id: b.engine ? 'pg_2' : 'pg_1' } }),
+    delete: async (id: string) => void calls.push(`delete:${id}`),
+    send: (id: string, text: string) => (calls.push(`send:${id}:${text}`), { messageId: 'm', replyId: 'r' }),
+    stop: () => true,
+    skill: async (id: string) => ({ id, content: 'x' }),
+    saveSkill: async (id: string, _c: string, o: any) => (calls.push(`skill:${id}:${o.isNew}:${o.test ?? ''}`), { skill: { id } }),
+    mcp: async (id: string) => ({ id, content: '{}' }),
+    helper: (t: string | null) => ({ id: null, test: t, messages: [], running: false }),
+    sendHelper: (b: any) => (calls.push(`helper:${b.text}`), { messageId: 'm', replyId: 'r' }),
+    stopHelper: () => false,
+  })
+  const h = await start({ playground: pg })
+  try {
+    const j = async (path: string, init: RequestInit = {}) => {
+      const r = await h.call(path, init)
+      return [r.status, await r.json()] as const
+    }
+    assert.deepEqual(await j('/playground/options'), [200, { agents: [] }])
+    assert.deepEqual(await j('/playground/tests', { method: 'POST', body: '{"agent":"developer"}' }), [201, { id: 'pg_1' }])
+    assert.deepEqual(await j('/playground/tests/pg_1', { method: 'PATCH', body: '{"model":"claude:sonnet"}' }), [200, { id: 'pg_1' }])
+    assert.deepEqual(await j('/playground/tests/pg_1', { method: 'PATCH', body: '{"engine":"codex"}' }), [201, { id: 'pg_2' }])
+    assert.deepEqual(await j('/playground/tests/nope'), [404, { error: 'No such test' }])
+    assert.deepEqual(await j('/playground/tests/pg_1/messages', { method: 'POST', body: '{"text":"hi"}' }), [202, { messageId: 'm', replyId: 'r' }])
+    assert.deepEqual(await j('/playground/tests/pg_1/stop', { method: 'POST' }), [200, { stopped: true }])
+    assert.deepEqual(await j('/playground/skills', { method: 'POST', body: '{"id":"c","content":"x","test":"pg_1"}' }), [201, { skill: { id: 'c' } }])
+    assert.deepEqual(await j('/playground/skills/c', { method: 'PUT', body: '{"content":"y"}' }), [200, { skill: { id: 'c' } }])
+    assert.deepEqual(await j('/playground/skills/c'), [200, { id: 'c', content: 'x' }])
+    assert.deepEqual(await j('/playground/mcps/github'), [200, { id: 'github', content: '{}' }])
+    assert.deepEqual(await j('/playground/helper?test=pg_1'), [200, { id: null, test: 'pg_1', messages: [], running: false }])
+    assert.deepEqual(await j('/playground/helper/messages', { method: 'POST', body: '{"text":"make one"}' }), [202, { messageId: 'm', replyId: 'r' }])
+    assert.deepEqual(await j('/playground/tests/pg_1', { method: 'DELETE' }), [200, { ok: true }])
+    assert.equal((await h.call('/playground/nothing')).status, 404)
+    assert.deepEqual(calls, ['create:developer', 'send:pg_1:hi', 'skill:c:true:pg_1', 'skill:c:false:', 'helper:make one', 'delete:pg_1'])
+  } finally {
+    h.close()
+  }
+})

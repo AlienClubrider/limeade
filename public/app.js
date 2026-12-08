@@ -411,7 +411,7 @@ function connect() {
     // EventSource retries on its own; if it gave up (e.g. Access signed out), try again later.
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 5000)
   }
-  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights', 'experiment']) {
+  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights', 'experiment', 'playground']) {
     es.addEventListener(name, (e) => {
       let data = {}
       try { data = JSON.parse(e.data) } catch {}
@@ -430,6 +430,8 @@ function onEvent(name, d) {
   // Traces or a board changed: the open Insights page and trace pages listen for this.
   if (name === 'insights') return void document.dispatchEvent(new CustomEvent('insights', { detail: d }))
   if (name === 'experiment') return void document.dispatchEvent(new CustomEvent('experiment', { detail: d }))
+  // The Playground page and its Assistant panel listen for this (docs/designs/playground-api.md §5).
+  if (name === 'playground') return void document.dispatchEvent(new CustomEvent('playground', { detail: d }))
   if (name === 'inbox') { setInbox(d.items || []); return }
   if (name === 'chat') return chatChanged(d)
   if (name === 'approval_done') {
@@ -1408,6 +1410,7 @@ let drawerClosing = false
 let sheetClosing = false
 window.addEventListener('popstate', () => {
   if (viewerNav.popped()) return // the file viewer was on top: Back closed it, nothing under it
+  if (window.playgroundAssistant?.popped()) return // the Playground's skill editor or Assistant sheet, likewise
   if (drawerClosing) { drawerClosing = false; return } // our own step back after closing the drawer
   if (sheetClosing) { sheetClosing = false; return } // likewise after closing a sheet
   if (pagesClosing) { pagesClosing = false; return } // likewise after closePagesAbove
@@ -3395,7 +3398,7 @@ function openAgentEditor(entry, adapters = [], preset = null) {
 
 function setTab(tab) {
   if (tab === 'toolbox') tab = 'skill' // old links to the single Toolbox page
-  if (!['assistant', 'chat', 'workers', 'monitors', ...Object.keys(KIND)].includes(tab)) tab = 'assistant'
+  if (!['assistant', 'chat', 'playground', 'workers', 'monitors', ...Object.keys(KIND)].includes(tab)) tab = 'assistant'
   if (wide.matches && tab !== S.tab) closeAllPages()
   // Leaving the Assistant while it was on screen: whatever arrived there has been seen.
   if (S.tab === 'assistant' && tab !== 'assistant' && document.visibilityState === 'visible') markSeen()
@@ -3403,10 +3406,11 @@ function setTab(tab) {
   const isTool = tab in KIND // MCP, Skills and Agents share one view, showing one kind each
   if (isTool) S.toolKind = tab
   for (const b of document.querySelectorAll('#drawer [data-tab]')) b.classList.toggle('on', b.dataset.tab === tab)
-  if (tab === 'chat') sideOpenOnChat = false // Chat has its own list column: fold the sidebar
+  if (tab === 'chat' || tab === 'playground') sideOpenOnChat = false // Chat and Playground have their own columns: fold the sidebar
+  document.body.classList.toggle('on-playground', tab === 'playground') // its panels have their own headers
   paintSide()
-  $('#title').textContent = isTool ? KIND[tab][1] : { assistant: 'Assistant', chat: 'Chat', workers: 'Workers', monitors: 'Monitors' }[tab]
-  for (const v of ['assistant', 'chat', 'workers', 'monitors']) $(`#view-${v}`).hidden = v !== tab
+  $('#title').textContent = isTool ? KIND[tab][1] : { assistant: 'Assistant', chat: 'Chat', playground: 'Playground', workers: 'Workers', monitors: 'Monitors' }[tab]
+  for (const v of ['assistant', 'chat', 'playground', 'workers', 'monitors']) $(`#view-${v}`).hidden = v !== tab
   $('#view-toolbox').hidden = !isTool
   const actions = $('#top-actions')
   actions.replaceChildren()
@@ -3416,6 +3420,7 @@ function setTab(tab) {
   if (tab === 'assistant') { markSeen(); S.assistant.end.toEnd() }
   if (tab === 'workers') loadWorkers()
   if (tab === 'monitors') loadMonitors()
+  if (tab === 'playground') openPlayground()
   if (tab === 'chat') { paintChats(); loadChats(); if (!S.places) loadPlaces().then(paintChats) }
   if (isTool) { if (S.tools) paintToolbox(); else loadTools() }
   paintBadges()
@@ -3651,7 +3656,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !drawerR
 // Wide windows: the sidebar folds to an icon rail. The choice is kept on this device; the Chat page
 // always opens folded (the toggle still unfolds it there, just for that visit).
 let sideOpenOnChat = false
-const sideFolded = () => (S.tab === 'chat' ? !sideOpenOnChat : localStorage.getItem('sidebar') === 'slim')
+const sideFolded = () => (S.tab === 'chat' || S.tab === 'playground' ? !sideOpenOnChat : localStorage.getItem('sidebar') === 'slim')
 function paintSide() {
   const slim = sideFolded()
   document.body.classList.toggle('side-slim', slim)
@@ -3662,7 +3667,7 @@ function paintSide() {
   t.title = label
 }
 function toggleSide() {
-  if (S.tab === 'chat') sideOpenOnChat = !sideOpenOnChat
+  if (S.tab === 'chat' || S.tab === 'playground') sideOpenOnChat = !sideOpenOnChat
   else localStorage.setItem('sidebar', sideFolded() ? 'full' : 'slim')
   paintSide()
   paintListWidth()

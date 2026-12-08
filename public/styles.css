@@ -923,3 +923,208 @@ button.ins-job:hover { background: var(--surface2) }
 .ex-mark.ok { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent) }
 .ex-mark.bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent) }
 .ex-table thead th:first-child { text-align: left }
+
+/* Playground: the Assistant panel (right column; a sheet on a phone) and the skill editor */
+.pga { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg2) }
+.pga-head { display: flex; align-items: flex-start; gap: 8px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line) }
+.pga-titles { flex: 1; min-width: 0 }
+.pga-titles h2 { margin: 0; font-size: 19px; font-weight: 600 }
+.pga-titles p { margin: 2px 0 0; color: var(--muted); font-size: 14px }
+.pga-collapse { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; color: var(--muted) }
+.pga-collapse:hover { color: var(--text) }
+.pga-thread { padding: 16px 16px 8px; display: flex; flex-direction: column }
+.pga-thread > * { flex-shrink: 0 }
+.pga-thread .bubble { margin-left: 32px }
+.pga-reply { margin-bottom: 14px }
+.pga-reply .reply-card { width: auto }
+.pga-steps { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; color: var(--muted); font-size: 15px }
+.pga-step { display: flex; align-items: center; gap: 10px; min-width: 0 }
+.pga-step > span:first-child svg { width: 16px; height: 16px; color: var(--faint) }
+.pga-step .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pga-step code { font-size: 13.5px; color: var(--text) }
+.pga-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 12px }
+.pga-card { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--bg2); border: 1px solid var(--cardLine); border-radius: 14px }
+.pga-card-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; text-align: left; font-size: 16px }
+.pga-card-name > span:first-child { color: var(--t-skill) } .pga-card-name svg { width: 18px; height: 18px }
+.pga-card-name > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pga-card-state { flex: none; font-size: 15px; font-weight: 600 }
+.pga-card-state.on { color: var(--good) } .pga-card-state.saved { color: var(--muted); font-weight: 500 }
+button.pga-card-state.off { color: var(--accent2) }
+.pga-working { margin: 0 0 12px } .pga-working .spin { margin-right: 6px }
+.pga-empty { color: var(--muted); font-size: 15px; line-height: 1.5; margin: auto 4px; text-align: center; max-width: 340px; align-self: center }
+.pga-error { color: var(--danger); font-size: 14.5px; margin: 0 0 12px }
+.pga-asking { display: flex; align-items: center; gap: 8px; margin: 0 14px 2px; padding: 6px 8px 6px 12px; width: fit-content; background: var(--surface2); border-radius: 12px; font-size: 14px; color: var(--muted) }
+.pga-asking > span:first-child { color: var(--t-skill) } .pga-asking svg { width: 15px; height: 15px }
+.pga-asking b { color: var(--text); font-weight: 600 }
+.pga-asking button { display: grid; place-items: center; width: 24px; height: 24px; color: var(--faint) }
+.pga-composer { margin: 6px 12px 12px }
+.pga-sheet-root .scrim { z-index: 30 }
+.pga-sheet { z-index: 31; height: 88dvh; display: flex; flex-direction: column; overflow: hidden; padding-bottom: env(safe-area-inset-bottom) }
+.pga-sheet .handle { flex: none }
+.pga-sheet .pga { flex: 1; background: none }
+.pga-sheet .pga-head { border-bottom: 0; padding: 4px 20px 6px }
+.pga-sheet .pga-titles h2 { font-size: 24px; font-weight: 700 } .pga-sheet .pga-titles p { font-size: 16px }
+
+.pga-editor-root .scrim { z-index: 40 }
+.pga-editor { position: fixed; z-index: 41; display: flex; flex-direction: column; background: var(--bg2) }
+.pga-ed-head { display: flex; align-items: center; gap: 6px }
+.pga-ed-titles { min-width: 0 }
+.pga-ed-titles h2 { margin: 0; font-size: 22px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pga-ed-sub { color: var(--muted); font-size: 15px; margin-top: 2px }
+.pga-label { display: block; color: var(--muted); font-size: 15px; margin: 18px 0 8px }
+.pga-md { display: block; width: 100%; min-height: 260px; resize: vertical; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line2); border-radius: 14px; font-size: 14.5px; line-height: 1.6; outline: 0 }
+.pga-md:focus, .pga-name:focus { border-color: var(--accent) }
+.pga-md[readonly] { color: var(--muted) }
+.pga-name { display: block; width: 100%; padding: 13px 16px; background: var(--surface); border: 1px solid var(--line2); border-radius: 14px; outline: 0; font-size: 17px }
+.pga-ask { color: var(--accent2); font-size: 16px; font-weight: 500; padding: 6px 0 }
+.pga-ed-foot { display: flex; align-items: center; gap: 12px }
+.pga-ed-foot .btn { flex: none; min-width: 140px }
+.pga-ed-askslot { flex: 1 }
+@media (min-width: 1024px) {
+  .pga-editor { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(920px, 90vw); max-height: 90vh; border-radius: 22px; padding: 26px 28px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.25) }
+  .pga-ed-body { overflow-y: auto; min-height: 0 }
+  .pga-md { min-height: 300px; max-height: 56vh }
+  .pga-ed-foot { margin-top: 22px }
+  .pga-ed-foot .btn.primary { min-width: 200px }
+}
+@media (max-width: 1023.98px) {
+  .pga-editor { inset: 0; background: var(--bg) }
+  .pga-ed-head { padding: calc(env(safe-area-inset-top) + 12px) 14px 12px 8px; background: var(--bg2); border-bottom: 1px solid var(--line) }
+  .pga-back { width: 40px; height: 40px; display: grid; place-items: center; flex: none }
+  .pga-ed-body { flex: 1; overflow-y: auto; padding: 0 16px 16px }
+  .pga-md { min-height: 46vh; resize: none; font-size: 14px }
+  .pga-ed-ask { margin-top: 12px }
+  .pga-ed-foot { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg2) }
+  .pga-ed-foot .btn.primary { flex: 1 }
+}
+
+/* ---------- Playground (playground-page.js): Test setup | test chat | Assistant panel slot ----------
+   Teal marks what the picked agent brings: its "Brings" tags and the rows it turned on (edge + "from <agent>"). */
+:root, [data-theme=dark] { --pgTeal: #2DD4BF; --pgTealText: #5EE3CF; --pgTealSoft: rgba(45,212,191,.08); --pgTealTag: rgba(45,212,191,.13); --pgTealLine: rgba(45,212,191,.32) }
+[data-theme=light] { --pgTeal: #14A38F; --pgTealText: #0B7F6F; --pgTealSoft: rgba(20,163,143,.07); --pgTealTag: rgba(20,163,143,.12); --pgTealLine: rgba(20,163,143,.30) }
+body.on-playground .topbar { display: none }
+.pg { position: absolute; inset: 0; display: flex; min-height: 0 }
+.pg-left, .pg-assistant { flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--bg2) }
+.pg-left { width: clamp(300px, 24vw, 360px); border-right: 1px solid var(--line) }
+.pg-assistant { width: clamp(320px, 25vw, 400px); border-left: 1px solid var(--line) }
+.pg-centre { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative }
+.pg-head, .pg-panel-head { display: flex; align-items: center; gap: 8px; min-height: 64px; padding: calc(env(safe-area-inset-top) + 10px) 16px 10px; background: var(--bg2); border-bottom: 1px solid var(--line); flex: none }
+.pg-head .titles, .pg-panel-head .titles { flex: 1; min-width: 0 }
+.pg-head h1 { margin: 0; font-size: 19px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.pg-panel-head h2 { margin: 0; font-size: 17px; font-weight: 600 }
+.pg-head .sub, .pg-panel-head .sub { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.pg-icon { width: 36px; height: 36px; flex: none; display: grid; place-items: center; color: var(--muted); border-radius: 10px }
+.pg-icon svg { width: 20px; height: 20px }
+.pg-head .hbtn:disabled { opacity: .45; cursor: default }
+.pg-head .hbtn svg { width: 20px; height: 20px }
+@media (max-width: 1023.98px) { .pg-wide { display: none !important } .pg-head { padding-left: 10px } }
+@media (min-width: 1024px) { .pg-narrow, .pg-strip { display: none !important } .pg-head { padding-left: 24px } }
+
+/* phone: the context strip under the title opens the setup sheet */
+.pg-strip { display: flex; align-items: center; gap: 10px; padding: 9px 16px; background: var(--bg2); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 14.5px; text-align: left; flex: none }
+.pg-strip b { color: var(--text); font-weight: 600 }
+.pg-strip-label { flex: none }
+.pg-strip-bar { flex: 1; min-width: 40px; max-width: 160px; height: 6px; border-radius: 3px; background: var(--surface2); overflow: hidden }
+.pg-strip-bar span { display: block; height: 100%; background: var(--accent); border-radius: 3px }
+.pg-strip-setup { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto }
+.pg-strip svg { width: 15px; height: 15px; flex: none; color: var(--faint) }
+
+/* Test setup */
+.pg-setup-body { flex: 1; overflow-y: auto; padding: 0 14px 24px; scrollbar-width: thin }
+.pg-in-sheet { padding: 0 14px 8px; overflow: visible }
+.pg-note { color: var(--faint); padding: 14px; font-size: 14.5px }
+.pg-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 2px 8px }
+.pg-sec-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase }
+.pg-sec-toggle svg { width: 16px; height: 16px }
+.pg-count { color: var(--muted); font-size: 14px }
+.pg-link { color: var(--accent2); font-size: 15px; font-weight: 500 }
+.pg-card { background: var(--surface); border: 1px solid var(--line2); border-radius: 16px; overflow: hidden }
+.pg-agent { display: flex; gap: 12px; padding: 14px }
+.pg-agent-ico { flex: none; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--pgTealTag); color: var(--pgTealText) }
+.pg-agent-ico svg { width: 19px; height: 19px }
+.pg-agent-text { flex: 1; min-width: 0 }
+.pg-agent-text .name { font-size: 16.5px; font-weight: 600 }
+.pg-agent-text .desc { color: var(--muted); font-size: 14px; margin: 0; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.pg-brings { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px }
+.pg-brings-label { color: var(--muted); font-size: 14px }
+.pg-tag, .pg-from { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 8px; background: var(--pgTealTag); color: var(--pgTealText); border: 1px solid var(--pgTealLine); font-size: 13.5px; font-weight: 500; white-space: nowrap }
+.pg-tag svg, .pg-from svg { width: 13px; height: 13px; stroke-width: 2 }
+.pg-agents { display: flex; flex-direction: column }
+.pg-agent-row { display: flex; align-items: flex-start; gap: 14px; padding: 12px 14px; width: 100%; text-align: left; border-bottom: 1px solid var(--line) }
+.pg-agent-row:last-child { border-bottom: 0 }
+.pg-agent-row .radio { width: 22px; height: 22px; margin-top: 1px; border-radius: 50%; border: 2px solid var(--faint); flex: none; display: grid; place-items: center }
+.pg-agent-row.on { background: var(--accentSoft) }
+.pg-agent-row.on .radio { border-color: var(--accent) } .pg-agent-row.on .radio::after { content: ''; width: 12px; height: 12px; border-radius: 50%; background: var(--accent) }
+.sheet .pg-agents { border-radius: 16px }
+.pg-sheet-pad { padding: 4px 14px 8px }
+
+.pg-context { padding: 20px 2px 4px }
+.pg-context-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.pg-context-head h3 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.2px }
+.pg-context-head .mono { color: var(--muted); font-size: 14px; white-space: nowrap }
+.pg-bar { display: flex; height: 8px; border-radius: 4px; background: var(--surface2); overflow: hidden; margin: 12px 0 8px }
+.pg-part.always, .pg-key.always i { background: var(--s5) } .pg-part.mcps, .pg-key.mcps i { background: var(--s3) }
+.pg-part.skills, .pg-key.skills i { background: var(--s4) } .pg-part.chat, .pg-key.chat i { background: var(--s1) }
+.pg-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-size: 13.5px }
+.pg-key { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap }
+.pg-key i { width: 9px; height: 9px; border-radius: 2px }
+.pg-estimate { color: var(--faint); font-size: 12.5px; margin-top: 4px }
+
+.pg-item { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line); min-height: 62px }
+.pg-item.on { background: color-mix(in srgb, var(--surface2) 55%, transparent) }
+.pg-item.from-agent { background: var(--pgTealSoft); box-shadow: inset 3px 0 0 var(--pgTeal) }
+.pg-item-text { flex: 1; min-width: 0 }
+.pg-item .name { display: flex; align-items: center; gap: 6px; font-size: 16px; min-width: 0 }
+.pg-item:not(.on) .name { color: var(--muted) }
+.pg-item .name .n, .pg-item .pg-sub .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pg-item .pg-sub { display: flex; align-items: center; gap: 6px; margin-top: 2px; color: var(--muted); font-size: 13.5px; min-width: 0 }
+.pg-item .pg-sub .n { color: var(--faint) }
+.pg-from { font-size: 12.5px; padding: 0 7px; border: 0 }
+.pg-new { flex: none; font-size: 12px; font-weight: 500; color: var(--pgTealText); border: 1px solid var(--pgTealLine); border-radius: 8px; padding: 0 6px; line-height: 1.5 }
+.pg-size { flex: none; color: var(--muted); font-size: 13px }
+.pg-edit { flex: none; width: 32px; height: 32px; display: grid; place-items: center; color: var(--faint); border-radius: 8px }
+.pg-edit svg { width: 16px; height: 16px }
+.pg-item .switch { margin-left: 2px }
+.pg-more { display: block; width: 100%; text-align: left; padding: 13px 16px; color: var(--accent2); font-size: 15px; font-weight: 500 }
+.pg-mcp-json { margin: 0 0 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto }
+
+/* the test chat */
+.pg-thread { padding: 16px 16px; display: flex; flex-direction: column }
+.pg-thread > * { flex-shrink: 0 }
+.pg-turn { margin-bottom: 16px; display: flex; flex-direction: column; align-items: flex-start }
+.pg-steps { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; max-width: 100% }
+.pg-step { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px; min-width: 0 }
+.pg-step > span:first-child svg { width: 16px; height: 16px; color: var(--faint) }
+.pg-step.skill > span:first-child svg { color: var(--t-skill) }
+.pg-step .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pg-step .t { color: var(--text); font-weight: 500 }
+.pg-step .mono.t { font-weight: 400; font-size: 14px }
+.pg-step .added { flex: none; color: var(--faint); font-size: 13px }
+.pg-foot { color: var(--faint); font-size: 13px; margin-top: 8px }
+.pg-blank { margin: auto; text-align: center; max-width: 520px; padding: 24px }
+.pg-blank h2 { margin: 0 0 8px; font-size: 23px; font-weight: 600 }
+.pg-blank p { margin: 0; color: var(--muted); font-size: 16.5px }
+.pg-composer-wrap { position: relative; flex: none }
+.pg-composer { flex: none }
+
+/* Engine · Model: a pop-over above the composer on a computer, a sheet on a phone */
+.pg-picker { position: absolute; bottom: calc(100% - 52px); left: 50%; transform: translateX(-50%); width: min(440px, calc(100% - 24px)); max-height: 72vh; overflow-y: auto; z-index: 12; background: var(--bg2); border: 1px solid var(--line2); border-radius: 20px; padding: 8px 0 14px; box-shadow: 0 18px 50px rgba(0,0,0,.28); animation: fade .12s }
+.pg-picker-label { color: var(--muted); font-size: 14px; padding: 12px 20px 2px }
+.pg-picker-body .pick { border-bottom: 0; padding: 9px 20px }
+.pg-picker-body .efforts { margin: 12px 16px 0 }
+.pg-picker-sheet .pg-picker-label { padding-top: 6px }
+
+@media (min-width: 1024px) {
+  .pg-thread { padding: 24px max(24px, calc((100% - var(--read)) / 2)) }
+  .pg-composer-wrap { width: 100%; max-width: calc(var(--read) + 24px); margin: 0 auto; padding-bottom: 8px }
+  .pg-thread .bubble { margin-left: 15% }
+  @media (hover: hover) {
+    .pg-icon:hover, .pg-edit:hover { color: var(--text); background: var(--surface) }
+    .pg-agent-row:not(.on):hover, .pg-more:hover { background: var(--surface2) }
+    .pg-link:hover { text-decoration: underline }
+  }
+}
+.pg-own { margin: 14px 2px 0; padding: 10px 12px; border-radius: 12px; background: var(--surface2); color: var(--muted); font-size: 13.5px }
+.pg-item .switch:disabled { opacity: .4; cursor: default }
+/* a computer's narrow setup column: the "from <agent>" tag says enough on its own */
+@media (min-width: 1024px) { .pg-left .pg-item.from-agent .pg-sub .n { display: none } }

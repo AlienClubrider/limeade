@@ -66,6 +66,11 @@ import { isAuthFailure } from './domain/claude-health.ts'
 import { TraceStore } from './adapters/trace-store.ts'
 import { Insights } from './app/insights.ts'
 import { Experiments } from './app/experiments.ts'
+import { Playground } from './app/playground.ts'
+import { keysUsed } from './domain/shared-config.ts'
+import { fillKeys, toAcpMcp, type AcpMcpServer } from './domain/agent-mcp.ts'
+import { PlaygroundFolderFiles } from './adapters/playground-folders.ts'
+import { listMcpTools } from './adapters/mcp-check.ts'
 import { GitRunWorkspace, OsSandboxCheck } from './adapters/run-workspace.ts'
 import { AcpSandbox } from './adapters/acp-sandbox.ts'
 import { InsightsText } from './app/insights-text.ts'
@@ -359,8 +364,9 @@ if (owner.claim) {
   writeFileSync(ownerFile, JSON.stringify({ configDir: resolve(configDir), at: new Date().toISOString() }), { mode: 0o600 })
 }
 if (!ownsShared) console.log(`shared skills and agents: another Limeade on this home looks after them (${ownerFile}); this one leaves them alone (LIMEADE_SHARED=take moves them here)`)
+const claudeShelf = new ClaudeShelf({ home, bin: acpOptions.claudeBin, trash })
 const shared = new SharedConfig({
-  claude: new ClaudeShelf({ home, bin: acpOptions.claudeBin, trash }),
+  claude: claudeShelf,
   codex: codexShelf,
   keys: keyStore,
 })
@@ -619,6 +625,58 @@ const experiments = new Experiments({
   log: (line) => console.error(line),
 })
 void experiments.start().catch((err) => console.error(`experiments: ${(err as Error).message}`))
+
+// The Playground: test chats with one agent, its skills and MCP servers switched per test, each in a scratch
+// copy inside the engine's OS sandbox; and its Assistant panel, which makes and changes skills.
+const playgroundDir = join(tmpdir(), `limeade-playground-${createHash('sha256').update(stateDir).digest('hex').slice(0, 10)}`)
+const playground = new Playground({
+  doc: new JsonDoc(join(stateDir, 'playground.json')),
+  dir: playgroundDir,
+  home,
+  env: process.env,
+  denyRead: [stateDir, configDir],
+  engines: async () => (roles ? roles.engines() : []),
+  agents: async () => (await claudeShelf.agents()).map((a) => ({ id: a.id, markdown: a.markdown ?? '' })),
+  skills: async () => Promise.all((await claudeShelf.skills()).map(async (s) => ({
+    id: s.id,
+    content: await readFile(join(s.realPath, 'SKILL.md'), 'utf8').catch(() => ''),
+    folder: s.realPath,
+    editable: !s.plugin,
+  }))),
+  mcps: async () => (await shared.mcpServers()).map((m) => ({ id: m.id, server: m.server, description: m.description })),
+  keyValue,
+  measureMcp: async (id, server) => {
+    const keys = Object.fromEntries(keysUsed(server).map((k) => [k, keyValue(k)]))
+    const filled = fillKeys([toAcpMcp(id, server, whichCommand(String(server.command ?? '')) ?? undefined)], keys)
+    if (filled.missing.length) return null
+    const tools = await listMcpTools(filled.servers[0] as AcpMcpServer, { baseEnv: { ...process.env, ...registryEnv } })
+    return tools ? Math.ceil(JSON.stringify(tools).length / 3) : null
+  },
+  saveSkill: async (id, content, isNew) => void (await shared.save('skill', id, content, isNew)),
+  folder: (path) => {
+    const p = resolve(expandHome(path, home))
+    try {
+      return (p === home || p.startsWith(home + '/')) && statSync(p).isDirectory() ? p : null
+    } catch {
+      return null
+    }
+  },
+  display: (path) => displayFolder(home, path),
+  folders: new PlaygroundFolderFiles(playgroundDir),
+  sandbox: new OsSandboxCheck(),
+  turnEngines: {
+    claude: claudeCli,
+    local: localCli,
+    codex: new CodexExec(codexRun),
+    codexLocal: new CodexExec({ ...codexRun, local: (name) => localModels.ollamaModel(name) }),
+  },
+  acp: {
+    problem: async (id) => (await acpSandbox.problem()) ?? registry.experimentProblem(id),
+    engine: (id, runDir) => registry.experimentEngine(id, (o) => acpSandbox.open({ ...o, runDir })),
+  },
+  log: (line) => console.error(line),
+})
+void playground.sweep().catch(() => undefined)
 claudeHealth.on('claude_health', (h: { login?: { state?: string } }) => {
   if (h?.login?.state === 'ok') scores.retry()
 })
@@ -682,6 +740,7 @@ createHub({
   insights,
   scores,
   experiments,
+  playground,
   text: insightsText,
   shared,
   toolbox: toolboxKey ? { url: cfg.toolboxUrl, key: toolboxKey } : null,

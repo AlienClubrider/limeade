@@ -123,7 +123,17 @@ export interface TurnRequest {
    * the engine gets (nothing else is inherited), and the skills it leaves out. No user or project settings,
    * hooks or MCP servers load. Engines that can't enforce this must not be given it.
    */
-  sandbox?: { settings: Record<string, unknown>; env: Record<string, string>; skillsOff?: readonly string[] }
+  sandbox?: {
+    settings: Record<string, unknown>
+    env: Record<string, string>
+    skillsOff?: readonly string[]
+    /** Claude Code: which settings sources load ('' none, the default; 'project' a Playground test's own .claude). */
+    settingSources?: string
+    /** MCP servers this run may use (Claude's JSON shape, keys filled in through `env`); none when absent. */
+    mcpServers?: Record<string, unknown>
+  }
+  /** Context in use (tokens) at each top-level model call, as the engine reports it; engines that can't tell never call it. */
+  onContext?: (used: number) => void
   /** This turn's own time limit (a worker's); the engine's own limit when absent. */
   timeoutMs?: number
   signal: AbortSignal

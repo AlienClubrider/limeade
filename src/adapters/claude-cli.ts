@@ -115,6 +115,20 @@ export function usageOf(msg: any, calls: Map<string, string>, onUsage: (u: { cal
   }
 }
 
+/** A sandboxed run's MCP config, beside its settings in the turn folder. */
+const MCP_FILE = 'mcp.json'
+
+/** Context in use at a top-level model call's start: its prompt tokens, cached or not. Null for other events. */
+export function contextOf(msg: any): number | null {
+  const ev = msg?.event
+  if (ev?.type !== 'message_start') return null
+  const u = ev.message?.usage
+  if (!u) return null
+  const n = (v: unknown) => (typeof v === 'number' ? v : 0)
+  const used = n(u.input_tokens) + n(u.cache_read_input_tokens) + n(u.cache_creation_input_tokens)
+  return used > 0 ? used : null
+}
+
 /** Claude Code's subagent tool (named Task before it was Agent). */
 export const SUBAGENT_TOOLS = ['Agent', 'Task'] as const
 
@@ -124,6 +138,8 @@ export function claudeArgs(
   addDirs: readonly string[] = [],
   /** A settings file for the turn (a local model's endpoint): --settings, above the user's own. */
   settingsFile?: string,
+  /** A sandboxed run's MCP servers (--mcp-config), the only ones it gets. */
+  mcpFile?: string,
 ): string[] {
   return [
     '-p',
@@ -142,7 +158,8 @@ export function claudeArgs(
     ...(req.noSubagents ? ['--disallowedTools', SUBAGENT_TOOLS.join(',')] : []),
     ...(req.sessionId ? ['--resume', req.sessionId] : []),
     // A sandboxed run: no other folder, no user/project settings (their hooks and allow rules), no MCP servers.
-    ...(req.sandbox ? ['--setting-sources', '', '--strict-mcp-config'] : addDirs.flatMap((d) => ['--add-dir', d])),
+    ...(req.sandbox ? ['--setting-sources', req.sandbox.settingSources ?? '', '--strict-mcp-config'] : addDirs.flatMap((d) => ['--add-dir', d])),
+    ...(req.sandbox && mcpFile ? ['--mcp-config', mcpFile] : []),
     ...(settingsFile ? ['--settings', settingsFile] : []),
   ]
 }
@@ -221,10 +238,11 @@ export class ClaudeCli implements TurnEngine, OneShot {
       // A file, not inline JSON, so an endpoint key isn't in the process list.
       const settings = turnSettings(req, this.o.endpoint)
       if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
+      if (req.sandbox?.mcpServers) writeFileSync(join(dir, MCP_FILE), JSON.stringify({ mcpServers: req.sandbox.mcpServers }), { mode: 0o600 })
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined)], {
       cwd: req.cwd ?? this.o.cwd,
       // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
       env: req.sandbox
@@ -354,6 +372,10 @@ export class ClaudeCli implements TurnEngine, OneShot {
         }
         // Output tokens per model call as they stream (subagents' too: they count against a run's cap).
         if (msg.type === 'stream_event' && live && req.onUsage) usageOf(msg, calls, req.onUsage)
+        if (msg.type === 'stream_event' && live && req.onContext && !msg.parent_tool_use_id) {
+          const used = contextOf(msg)
+          if (used !== null) req.onContext(used)
+        }
         // Which Claude version an alias is (for the picker); a local model's name says nothing about that.
         if (msg.type === 'system' && msg.subtype === 'init' && typeof msg.model === 'string' && !this.o.endpoint) {
           req.onEvent({ type: 'model', alias: req.model, modelId: msg.model })
