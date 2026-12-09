@@ -213,7 +213,16 @@
       h('button', { class: 'row-more', 'aria-label': `Rename or delete ${t.title || 'New chat'}`, onclick: () => rowActions(t) }, svg(ICON.more)))
   }
 
+  /**
+   * Opening a test adds one history entry, as opening a chat does, so the phone's Back (or a swipe, or the
+   * browser's Back) returns to the list; the back arrow steps back over that entry itself.
+   */
+  const testNav = window.fileView.viewerNav(history, listShown)
   function showList() {
+    if (testNav.open) testNav.close()
+    else listShown()
+  }
+  function listShown() {
     P.listing = true
     closePicker()
     paint()
@@ -224,6 +233,7 @@
     try {
       if (P.test?.id !== id) { P.test = await api('GET', `/playground/tests/${encodeURIComponent(id)}`); P.live = null; P.toEnd = true }
       P.listing = false
+      testNav.opened()
       tellAssistant()
       paint()
     } catch (e) { toast(e.message) }
@@ -236,6 +246,7 @@
     P.test = null
     if (last) P.pick = { ...P.pick, agent: last.agent, engine: last.engine, model: last.model, chosen: true }
     P.listing = false
+    testNav.opened()
     newTest()
   }
 
@@ -627,4 +638,6 @@
 
   window.openPlayground = openPlayground
   window.newPlaygroundTest = newFromList
+  /** app.js's popstate asks this when no page is on top: true when Back closed the open test. */
+  window.playgroundTestPopped = () => testNav.popped()
 })()

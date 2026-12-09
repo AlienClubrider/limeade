@@ -227,3 +227,32 @@ test('playground opens on a list like the Chat list: same rows, ⋯ › Rename /
   assert.match(css, /body\.on-playground:not\(\.pg-listing\) \.topbar \{ display: none \}/)
   assert.match(css, /#chats, \.pg-list \{/)
 })
+
+test('playground: an open test is a step in history, so the phone Back returns to the list, as in Chat', () => {
+  const page = read('playground-page.js')
+  const app = read('app.js')
+  assert.match(page, /const testNav = window\.fileView\.viewerNav\(history, listShown\)/)
+  assert.match(page, /function showList\(\) \{\s*if \(testNav\.open\) testNav\.close\(\)\s*else listShown\(\)/)
+  assert.match(page, /async function openTest[\s\S]*?P\.listing = false\s*testNav\.opened\(\)/)
+  assert.match(page, /function newFromList[\s\S]*?P\.listing = false\s*testNav\.opened\(\)/)
+  assert.match(page, /window\.playgroundTestPopped = \(\) => testNav\.popped\(\)/)
+  // Sheets and pages over the test close first; the test only when nothing is on top of it.
+  const sheets = app.indexOf("if ($('#sheet-root').children.length) { $('#sheet-root').replaceChildren(); return }")
+  const mine = app.indexOf('if (!pageStack.length && window.playgroundTestPopped?.()) return')
+  const pop = app.indexOf('const top = pageStack.pop()')
+  assert.ok(sheets > 0 && mine > sheets && pop > mine)
+})
+
+test('the open-test history step: Back hides the test once, the back arrow steps back over its own entry', () => {
+  const fv = createRequire(import.meta.url)('../public/file-view.js')
+  const states: any[] = [null]
+  const hist = { get state() { return states.at(-1) }, pushState(s: any) { states.push(s) }, back() { states.pop() } }
+  let listing = true
+  const nav = fv.viewerNav(hist, () => { listing = true })
+  listing = false; nav.opened(); nav.opened()
+  assert.equal(states.length, 2) // one entry however often a test opens
+  hist.back(); assert.equal(nav.popped(), true); assert.equal(listing, true) // the swipe
+  assert.equal(nav.popped(), false) // a later Back is someone else's
+  listing = false; nav.opened(); nav.close()
+  assert.equal(listing, true); assert.equal(states.length, 1); assert.equal(nav.popped(), true) // the arrow, and its own popstate
+})

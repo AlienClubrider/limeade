@@ -1416,6 +1416,7 @@ window.addEventListener('popstate', () => {
   if (pagesClosing) { pagesClosing = false; return } // likewise after closePagesAbove
   if (!drawerRoot.hidden) { drawerRoot.hidden = true; $('#menu').setAttribute('aria-expanded', 'false'); return }
   if ($('#sheet-root').children.length) { $('#sheet-root').replaceChildren(); return }
+  if (!pageStack.length && window.playgroundTestPopped?.()) return // an open Playground test: Back returns to its list
   const top = pageStack.pop()
   if (top) top.remove()
   if (!pageStack.length) panelClosed()
