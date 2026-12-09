@@ -1107,9 +1107,10 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
     list.replaceChildren()
     if (switchable()) {
       const codex = S.agents.codex || { installed: false, signedIn: false }
-      list.append(h('div', { class: 'section' }, 'Engine'), h('div', { class: 'efforts agents' }, ['claude', ...(S.agents.codex ? ['codex'] : []), ...customAgents()].map((a) =>
+      // One row per engine, like the model rows below, so a third or fourth engine fits.
+      list.append(h('div', { class: 'section' }, 'Engine'), ...['claude', ...(S.agents.codex ? ['codex'] : []), ...customAgents()].map((a) =>
         h('button', {
-          class: a === ag ? 'on' : '', disabled: a !== ag && !S.agents[a]?.installed,
+          class: 'pick' + (a === ag ? ' on' : ''), disabled: a !== ag && !S.agents[a]?.installed,
           onclick: () => {
             if (a === ag) return
             ag = a
@@ -1117,7 +1118,7 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
             if (fits(cur)) onPick(cur, eff, ag)
             paint()
           },
-        }, agentName(a), agentNote(S.agents[a]) ? h('span', { class: 'agent-note' }, agentNote(S.agents[a])) : null))))
+        }, h('span', { class: 'radio' }), h('span', {}, h('div', { class: 'name' }, agentName(a)), agentNote(S.agents[a]) ? h('div', { class: 'hint2' }, agentNote(S.agents[a])) : null))))
       const setUp = (agentId) => h('button', { class: 'linkbtn', onclick: () => {
         addEventListener('popstate', () => setTimeout(() => openAgentSetup(agentId)), { once: true })
         el.close()

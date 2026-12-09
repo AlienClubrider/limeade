@@ -190,3 +190,15 @@ test('Settings is one card per group: coding agents, notifications, appearance, 
   assert.match(app, /text === '\/new'\) \{ await api\('POST', '\/chats\/assistant\/new-session'\)/)
   assert.doesNotMatch(app, /class: 'section' \}, '(Claude sign-in|Agent plugins|Notify me when|Look|Hub|Agents)'/)
 })
+
+test('the Model sheet lists engines as rows like its models: radio, name and a grey note, not a segmented switch', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  const at = app.indexOf('async function modelSheet(')
+  const sheetSrc = app.slice(at, app.indexOf('\n}\n', at))
+  const engine = sheetSrc.slice(sheetSrc.indexOf("'Engine'"), sheetSrc.indexOf('const setUp'))
+  assert.doesNotMatch(engine, /efforts agents/)
+  assert.match(engine, /class: 'pick' \+ \(a === ag \? ' on' : ''\)/)
+  assert.match(engine, /class: 'radio'/)
+  assert.match(engine, /class: 'name' \}, agentName\(a\)/)
+  assert.match(engine, /class: 'hint2' \}, agentNote\(S\.agents\[a\]\)/)
+})
