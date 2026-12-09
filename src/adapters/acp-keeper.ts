@@ -18,6 +18,11 @@
 //   {keeper:'steer', id, prompt}  his message for the running turn (ACP content blocks); out.jsonl gets
 //                          {keeper:true, steered: id, outcome} ('injected' when the agent took it in)
 //   {keeper:'kill'}        stop it now
+//
+// An added engine with a steering protocol (generic.steering, domain/steering.ts) negotiates it on this
+// connection: out.jsonl gets {keeper:true, steering:{state:'negotiated'|'unsupported'|'failed', detail?}},
+// and its messages' lines are {keeper:true, steered: id, outcome: <state>, final: bool}. Every message the
+// keeper took is settled (delivered, rejected or returned) before the turn's end line; after it, nothing is.
 
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
@@ -28,6 +33,7 @@ import { KEEPER_FILES } from './turn-files.ts'
 import { configOptionsOf, currentValues, discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
 import { configProblem } from '../domain/agent-registry.ts'
 import { fillKeys, unsupportedFor } from '../domain/agent-mcp.ts'
+import { conditionsProblem, fillTemplate, isFinal, readState, valueAt, type SteerState, type SteeringProtocol } from '../domain/steering.ts'
 
 /** The turn the hub hands the keeper in first.json. */
 export interface AcpTurnSpec {
@@ -56,6 +62,8 @@ export interface AcpTurnSpec {
      * one that didn't stick stops the turn.
      */
     modeConfig?: { configId: string; value: string }[]
+    /** Its steering protocol: on for this turn only once negotiated on this connection. */
+    steering?: SteeringProtocol
   }
 }
 
@@ -127,6 +135,7 @@ createInterface({ input: child.stdout }).on('line', (line) => {
   }
   const u = msg?.method === 'session/update' ? msg.params?.update : null
   if (u?.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions)) current = currentValues(u.configOptions)
+  if (protocol?.updates && msg?.method === protocol.updates.method && !('id' in msg)) steerUpdate(msg.params)
   const w = typeof msg?.id === 'string' && !msg.method ? waiting.get(msg.id) : undefined
   if (!w) return
   waiting.delete(msg.id)
@@ -137,6 +146,114 @@ createInterface({ input: child.stdout }).on('line', (line) => {
 let sessionId: string | null = null
 let cancelled = false
 let finished = false
+
+// ---------- steering through the engine's own protocol ----------
+
+let protocol: SteeringProtocol | null = null
+let negotiated = false
+/** session/prompt has answered (or the turn failed): no new message goes in. */
+let promptAnswered = false
+/** Every message settled and the end written: whatever comes after is stale. */
+let steersSettled = false
+/** Each message the hub handed in: where it stands, the agent's own id for it, the turn it went to. */
+const ledger = new Map<string, { state: SteerState | 'sending'; agentId?: string; turn?: string }>()
+let inFlight = 0
+/** Updates naming an id no message has yet, while a steer's answer (which tells it) is still coming. */
+let held: unknown[] = []
+let steerChain: Promise<void> = Promise.resolve()
+
+const settleOne = (id: string, state: SteerState, why?: string, sweep = false) => {
+  const e = ledger.get(id)
+  if (!e || (e.state !== 'sending' && isFinal(e.state)) || (steersSettled && !sweep)) return
+  e.state = state
+  note({ steered: id, outcome: state, final: isFinal(state), ...(why ? { why } : {}) })
+}
+
+function steerUpdate(params: unknown) {
+  const up = protocol!.updates!
+  if (steersSettled) return
+  const key = String(valueAt(params, up.inputId) ?? '')
+  const id = [...ledger.keys()].find((k) => k === key || ledger.get(k)!.agentId === key)
+  if (!id) {
+    if (inFlight > 0) held.push(params)
+    return
+  }
+  const e = ledger.get(id)!
+  if (up.turnId && e.turn !== undefined && String(valueAt(params, up.turnId) ?? '') !== e.turn) return // another turn's: stale
+  const r = readState(params, up.state, up.map)
+  if (r.known && isFinal(r.state)) settleOne(id, r.state)
+}
+
+/** One message into the running turn, through the engine's protocol; one at a time, in order. */
+function steerVia(id: string, prompt: unknown[]) {
+  if (ledger.has(id)) return // sent before (a resend): the first answer stands
+  ledger.set(id, { state: 'sending' })
+  if (!negotiated || promptAnswered || !sessionId) return settleOne(id, 'rejected', 'notRunning')
+  const p = protocol!
+  steerChain = steerChain.then(async () => {
+    if (promptAnswered) return settleOne(id, 'rejected', 'notRunning')
+    const e = ledger.get(id)!
+    const values = { session: sessionId!, prompt, input: id } as { session: string; prompt: unknown[]; input: string; turn?: string }
+    if (p.turnState) {
+      try {
+        const r = await request(p.turnState.method, fillTemplate(p.turnState.params ?? {}, values))
+        const why = conditionsProblem(p.turnState.require, r)
+        if (why) return settleOne(id, 'rejected', why)
+        if (p.turnState.turnId) e.turn = values.turn = String(valueAt(r, p.turnState.turnId) ?? '')
+      } catch (err) {
+        return settleOne(id, 'rejected', `turn state: ${(err as { message?: string }).message ?? err}`)
+      }
+      if (promptAnswered) return settleOne(id, 'rejected', 'notRunning')
+    }
+    inFlight++
+    let r: unknown
+    try {
+      r = await request(p.request.method, fillTemplate(p.request.params, values))
+    } catch (err) {
+      return settleOne(id, 'rejected', String((err as { message?: string }).message ?? err).slice(0, 200))
+    } finally {
+      inFlight--
+    }
+    if (p.response.inputId) e.agentId = String(valueAt(r, p.response.inputId) ?? '') || undefined
+    const s = readState(r, p.response.state, p.response.map)
+    settleOne(id, s.state, s.known ? undefined : `unknown answer '${s.word.slice(0, 40)}'`)
+    const again = held
+    held = []
+    for (const u of again) steerUpdate(u)
+  })
+}
+
+/** Waits (up to `ms`) for messages still on their way, then hands back every one not delivered. */
+async function settleSteers(ms: number) {
+  promptAnswered = true
+  const open = () => [...ledger.values()].some((e) => e.state === 'sending' || !isFinal(e.state))
+  const until = Date.now() + ms
+  while (open() && Date.now() < until) await new Promise((r) => setTimeout(r, 25))
+  settleNow()
+}
+function settleNow() {
+  promptAnswered = true
+  if (steersSettled) return
+  steersSettled = true
+  for (const [id, e] of ledger) if (e.state === 'sending' || !isFinal(e.state)) settleOne(id, 'returned', 'the turn ended first', true)
+}
+
+/** Negotiates the engine's steering on this connection, after the session opened. Never fails the turn. */
+async function negotiate(p: SteeringProtocol, init: unknown) {
+  const unmet = conditionsProblem(p.require, init)
+  if (unmet) return note({ steering: { state: 'unsupported', detail: unmet } })
+  if (p.enable) {
+    try {
+      const r = await request(p.enable.method, fillTemplate(p.enable.params ?? {}, { session: sessionId! }))
+      const why = conditionsProblem(p.enable.require, r)
+      if (why) return note({ steering: { state: 'unsupported', detail: `${p.enable.method}: ${why}` } })
+    } catch (err) {
+      return note({ steering: { state: 'failed', detail: `${p.enable.method}: ${String((err as { message?: string }).message ?? err).slice(0, 200)}` } })
+    }
+  }
+  negotiated = true
+  note({ steering: { state: 'negotiated' } })
+}
 
 const finishTurn = (o: Record<string, unknown>) => {
   if (finished) return
@@ -149,8 +266,10 @@ const finishTurn = (o: Record<string, unknown>) => {
 
 async function runTurn(spec: AcpTurnSpec) {
   let stage = 'initialize'
+  protocol = spec.generic?.steering ?? null
+  const initMeta = protocol?.initializeMeta ? { _meta: protocol.initializeMeta } : {}
   try {
-    const init = await request('initialize', { protocolVersion: 1, clientCapabilities: {
+    const init = await request('initialize', { protocolVersion: 1, ...initMeta, clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
         // Advisory notices come as their own updates, not as text in Claude's reply (the CLI path doesn't show them).
@@ -229,12 +348,15 @@ async function runTurn(spec: AcpTurnSpec) {
         }
       }
     }
+    if (protocol) await negotiate(protocol, init)
     if (cancelled) return finishTurn({ stopReason: 'cancelled' })
     stage = 'prompt'
     const r = await request('session/prompt', { sessionId, prompt: spec.prompt })
+    if (protocol) await settleSteers(3_000)
     finishTurn({ stopReason: String(r?.stopReason ?? 'end_turn') })
   } catch (err) {
     const e = err as { code?: number; message?: string; modes?: string[]; mode?: string }
+    if (protocol) await settleSteers(exited ? 0 : 3_000)
     finishTurn({ error: e.message ?? String(err), stage, ...(typeof e.code === 'number' ? { code: e.code } : {}), ...(e.modes ? { modes: e.modes, mode: e.mode } : {}) })
   }
 }
@@ -255,6 +377,18 @@ const server = createServer((sock) => {
     if (msg?.keeper === 'cancel') {
       cancelled = true
       if (sessionId) send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
+      return
+    }
+    if (protocol && msg?.keeper === 'steer') {
+      if (typeof msg.id === 'string') return void (Array.isArray(msg.prompt) ? steerVia(msg.id, msg.prompt) : null)
+      // A refused tool's reason: through the protocol once negotiated, else the turn stops.
+      if (typeof msg.text !== 'string' || !msg.text || !sessionId) return
+      if (!negotiated || promptAnswered) {
+        cancelled = true
+        return send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
+      }
+      const values = { session: sessionId, prompt: [{ type: 'text', text: msg.text }], input: `reason-${++nextId}` }
+      steerChain = steerChain.then(() => request(protocol!.request.method, fillTemplate(protocol!.request.params, values)).then(() => {}, () => {}))
       return
     }
     if (msg?.keeper === 'steer' && typeof msg.id === 'string') {
@@ -301,6 +435,8 @@ try {
 const done = (r: { code: number | null; signal: string | null; error?: string }) => {
   if (exited) return
   exited = true
+  // The agent is gone: nothing more can come for the messages it had.
+  if (protocol && !finished) settleNow()
   if (!finished) note({ error: r.error ?? (lastLine(stderr) || `the ACP adapter ended (exit ${r.code ?? r.signal ?? '?'})`), stage: 'exit' })
   writeFileSync(path(KEEPER_FILES.err), stderr, { mode: 0o600 })
   writeFileSync(path(KEEPER_FILES.exit), JSON.stringify(r), { mode: 0o600 })

@@ -216,7 +216,8 @@ agent's docs). Optional fields:
 | `modes` | Limeade's modes (`ask`, `acceptEdits`, `auto`, `plan`) to the agent's own mode id, or to `{ "mode": "<its mode id>", "config": { "<option>": "<value>" } }` with its settings for that mode (below) |
 | `instructions` | How the Assistant's instructions reach it: `"prompt"` (default), `"session"` or `"none"` |
 | `sessionMeta`, `config`, `effortConfig` | Agent-specific session controls, config options and the effort chip |
-| `capabilities` | `{ "images": false }` turns photos off; `{ "steering": true }` sends mid-turn messages at once |
+| `capabilities` | `{ "images": false }` turns photos off; `{ "steering": true }` sends mid-turn messages through the standard `_session/steering` extension, once the agent advertises it |
+| `steering` | Its own protocol for messages sent mid-turn (below) |
 
 The connection test (`limeade agents test <id>`, or Test in Settings) starts the agent, asks what it can do
 (ACP `initialize` and a new session in a scratch folder), and stops it. It spends nothing unless you add
@@ -224,6 +225,26 @@ The connection test (`limeade agents test <id>`, or Test in Settings) starts the
 support is marked as such, and Limeade works around it: an agent without sessions is told the conversation
 each turn, photos go by file path, and a chat mode the definition doesn't map fails with a clear message
 instead of running with more access. Permission requests show only the choices the agent offered.
+
+**Messages sent mid-turn (steering).** An agent whose steering extension differs from the standard one
+describes it in a `steering` block: what to add to `initialize` and what its answer must say (including
+version checks), an optional opt-in request and turn-state query, the steer request (`$session`,
+`$prompt`, `$input`, `$turn` placeholders), and how its answers and later notifications map to
+`accepted`, `queued`, `rejected`, `delivered` and `returned`:
+
+```json
+"steering": {
+  "require": [ { "path": "_meta.steering.supported", "equals": true }, { "path": "_meta.steering.version", "min": 1, "max": 2 } ],
+  "request": { "method": "_x/steer", "params": { "sessionId": "$session", "prompt": "$prompt", "inputId": "$input" } },
+  "response": { "state": "outcome", "map": { "taken": "delivered", "queued": "queued", "busy": "rejected" } },
+  "updates": { "method": "_x/steer_update", "inputId": "inputId", "state": "state", "map": { "delivered": "delivered", "returned": "returned" } }
+}
+```
+
+Steering is on for a turn only after this negotiation succeeds on that turn's connection; otherwise, and
+for any message not delivered, the message runs as the next turn, never twice. The engine's page and
+`limeade agents show` say whether it's set up, negotiated, unsupported (and why) or failed. Anything a
+block can't describe belongs in an adapter plugin.
 
 A Gemini CLI that needs a key and has its own modes:
 

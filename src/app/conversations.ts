@@ -603,6 +603,23 @@ export class Conversations extends EventEmitter {
     })
   }
 
+  /** Messages sent into a turn that came back after a hub restart and are queued again, so none runs twice. */
+  private requeued = new Set<string>()
+
+  /**
+   * A message an earlier hub sent into the running turn came back undelivered: it runs as a turn of its
+   * own, once (not when it's already waiting in the queue).
+   */
+  private async requeueSteered(id: string, messageId: string) {
+    if (this.requeued.has(messageId) || this.waiting(id).includes(messageId)) return
+    const chat = id === ASSISTANT_ID ? this.assistant() : this.d.store.get(id)
+    const message = chat?.messages.find((m) => m.id === messageId && m.role === 'user')
+    if (!message) return
+    this.requeued.add(messageId)
+    const files = await this.filesFor(id, (message.attachments ?? []).map((a) => a.id))
+    void this.enqueue(id, 'chat', message.text, [], message.id, files)
+  }
+
   /** The running turn's reply so far, as it lands above a message he sent into it: tags off, no notification. */
   private partReply(id: string, live: LiveText): Message {
     const parts = turnParts(live.text, live.steps)
@@ -902,6 +919,7 @@ export class Conversations extends EventEmitter {
             void this.save(id, (c) => (c.turnRunning ? { ...c, liveTurn: live } : c)).catch(() => undefined)
           },
           onSteerable: (steer) => this.steers.set(id, steer),
+          onSteerReturned: (messageId) => void this.requeueSteered(id, messageId),
         })
       const result = await attempt(session)
       const lost = result.sessionLost && !this.closing
@@ -932,6 +950,7 @@ export class Conversations extends EventEmitter {
             prompt: '', history: [], model: parsed?.name ?? live.model, effort: chat.effort, mode: chat.mode,
             sessionId, signal, onEvent, ...(trace?.tap ? { onTrace: trace.tap.signal } : {}),
             onSteerable: (steer) => this.steers.set(id, steer),
+            onSteerReturned: (messageId) => void this.requeueSteered(id, messageId),
           })
           return result && { ...result, agent }
         })

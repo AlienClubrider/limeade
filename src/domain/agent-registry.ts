@@ -5,10 +5,11 @@
 import type { Mode } from './chat.ts'
 import { mcpSelectionProblems } from './agent-mcp.ts'
 import { sandboxSpecProblems, type AgentSandboxSpec } from './acp-sandbox.ts'
+import { blockHash, steeringFor, steeringProblems, type SteeringProtocol, type SteeringResult, type SteeringState } from './steering.ts'
 
 export const DEFINITION_KEYS = [
   'id', 'name', 'enabled', 'transport', 'command', 'args', 'adapter', 'options', 'cwd', 'env', 'models', 'modes',
-  'instructions', 'sessionMeta', 'config', 'effortConfig', 'capabilities', 'mcpServers', 'sandbox',
+  'instructions', 'sessionMeta', 'config', 'effortConfig', 'capabilities', 'mcpServers', 'sandbox', 'steering',
 ] as const
 
 /** Ids a definition can't take: the built-in agents and words the app already uses. */
@@ -47,6 +48,8 @@ export interface AgentDefinition {
   mcpServers?: string[]
   /** What it needs inside an experiment run's OS sandbox (domain/acp-sandbox.ts); without it, no experiments. */
   sandbox?: AgentSandboxSpec
+  /** How it takes messages mid-turn (issue #26, domain/steering.ts); on only once negotiated with the running agent. */
+  steering?: SteeringProtocol
 }
 
 /** One app mode's complete settings on the agent: its ACP mode and the config options set with it. */
@@ -90,6 +93,8 @@ export interface Discovered {
   modelConfigId?: string
   /** The session config options it offers (approval, access…), with the values each takes. */
   configOptions?: ConfigOption[]
+  /** The last steering negotiation (a turn's or the connection test's). */
+  steering?: SteeringResult
 }
 
 /** A session config option the agent offers (ACP configOptions). `values` null: it doesn't list them. */
@@ -276,6 +281,11 @@ export function checkDefinition(raw: unknown, o: { file?: string; commandFound?:
       }
     }
   }
+  if (raw.steering !== undefined) {
+    if (transport === 'adapter') err('steering', 'steering is only for ACP agents: a plugin handles messages mid-turn itself (through onSteerable)')
+    else for (const p of steeringProblems(raw.steering, (obj, path) => secretsIn(obj, path, err))) err(p.path, p.message)
+    if (isObj(raw.capabilities) && raw.capabilities.steering !== undefined) warn('capabilities.steering', 'the steering block decides: take capabilities.steering out')
+  }
   if (raw.mcpServers !== undefined) for (const [path, message] of mcpSelectionProblems(raw.mcpServers, transport)) err(path, message)
   if (raw.sandbox !== undefined) {
     if (transport === 'adapter') err('sandbox', 'sandbox is only for ACP agents: a plugin runs inside Limeade, which the OS sandbox can\'t fence in')
@@ -421,9 +431,30 @@ export function acpCapabilities(def: AgentDefinition, d: Discovered | null): Cap
     restartSafe: { supported: true, source: 'built-in', note: 'A turn keeps running through a Limeade restart' },
     sessions,
     images,
-    steering: def.capabilities?.steering ? { supported: true, source: 'config' } : { supported: false, source: 'config', note: 'Messages sent mid-turn wait for the next turn' },
+    steering: steeringCapability(def, d),
     modes,
     modelChoice,
+  }
+}
+
+/** Steering as diagnostics show it: off, configured (not negotiated yet), negotiated, unsupported or failed. */
+export function steeringStatus(def: AgentDefinition, d: Discovered | null): { state: SteeringState; method?: string; detail?: string; at?: string } {
+  const p = def.transport === 'acp' ? steeringFor(def) : null
+  if (!p) return { state: 'off' }
+  const r = d?.steering
+  if (!r || r.hash !== blockHash(p)) return { state: 'configured', method: p.request.method }
+  return { state: r.state, method: p.request.method, ...(r.detail ? { detail: r.detail } : {}), at: r.at }
+}
+
+function steeringCapability(def: AgentDefinition, d: Discovered | null): Capability {
+  const s = steeringStatus(def, d)
+  const later = 'Messages sent mid-turn wait for the next turn'
+  switch (s.state) {
+    case 'off': return { supported: false, source: 'config', note: later }
+    case 'configured': return { supported: null, source: 'config', note: `Set up (${s.method}); not negotiated yet: run the connection test` }
+    case 'negotiated': return { supported: true, source: 'discovered', note: `Negotiated (${s.method})` }
+    case 'unsupported': return { supported: false, source: 'discovered', note: `Set up, but the agent doesn't offer it: ${s.detail ?? 'no reason given'}. ${later}` }
+    case 'failed': return { supported: false, source: 'discovered', note: `Set up, but negotiation failed: ${s.detail ?? 'no reason given'}. ${later}` }
   }
 }
 

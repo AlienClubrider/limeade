@@ -4,13 +4,14 @@
 
 import {
   APP_MODES, acpCapabilities, builtInCapabilities, checkDefinition, configProblem, definedModels, modeConfig, modeFor, envRef, hasErrors, pluginCapabilities, registryModelId,
-  type AgentDefinition, type Capabilities, type ConfigOption, type Discovered, type Problem,
+  steeringStatus, type AgentDefinition, type Capabilities, type ConfigOption, type Discovered, type Problem,
 } from '../domain/agent-registry.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { HubError } from './conversations.ts'
 import type { AgentMcp, AgentMcpView } from './agent-mcp.ts'
 import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 import { agentSandboxProblem, type AgentSandboxSpec } from '../domain/acp-sandbox.ts'
+import { steeringFor, type SteeringProtocol, type SteeringState } from '../domain/steering.ts'
 
 export interface AgentEntry {
   id: string
@@ -30,6 +31,8 @@ export interface AgentEntry {
   configOptions: ConfigOption[] | null
   /** Why its last connection test failed, until a test passes (kept while Limeade runs). */
   testFailed: string | null
+  /** Messages mid-turn (issue #26): off, configured, negotiated, unsupported or failed, and why. Null for built-ins. */
+  steering: { state: SteeringState; method?: string; detail?: string; at?: string } | null
 }
 
 export interface PluginEntry {
@@ -42,7 +45,7 @@ export interface PluginEntry {
 
 export interface TestResult {
   ok: boolean
-  steps: { step: 'config' | 'start' | 'initialize' | 'session' | 'prompt'; ok: boolean; detail: string; ms: number }[]
+  steps: { step: 'config' | 'start' | 'initialize' | 'session' | 'steering' | 'prompt'; ok: boolean; detail: string; ms: number }[]
   entry: AgentEntry
 }
 
@@ -96,7 +99,7 @@ export interface RegistryDeps {
     sandboxed?: { bin: string; args: string[]; env: Record<string, string> }
   }): TurnEngine
   /** The connection test for an ACP definition. */
-  probe(o: { bin: string; args: readonly string[]; env: Record<string, string>; prompt: boolean; sessionMeta?: unknown }): Promise<{ ok: boolean; steps: TestResult['steps']; discovered: Discovered | null }>
+  probe(o: { bin: string; args: readonly string[]; env: Record<string, string>; prompt: boolean; sessionMeta?: unknown; steering?: SteeringProtocol | null }): Promise<{ ok: boolean; steps: TestResult['steps']; discovered: Discovered | null }>
   /** A private folder for a plugin agent. */
   pluginDir(id: string): string
   turnTimeoutMs: number
@@ -203,13 +206,14 @@ export class AgentRegistry {
       models: d?.models ?? null,
       configOptions: d?.configOptions ?? null,
       testFailed: this.failedTests.get(id) ?? null,
+      steering: def ? steeringStatus(def, d) : null,
     }
   }
 
   async list(): Promise<AgentEntry[]> {
     const builtIns = (await this.d.builtIns()).map((b): AgentEntry => ({
       id: b.id, name: b.name, builtIn: true, enabled: true, transport: 'builtin', definition: null, file: null, problems: [],
-      usable: b.installed, capabilities: builtInCapabilities(), discoveredAt: null, modes: null, models: null, configOptions: null, testFailed: null,
+      usable: b.installed, capabilities: builtInCapabilities(), discoveredAt: null, modes: null, models: null, configOptions: null, testFailed: null, steering: null,
     }))
     return [...builtIns, ...(await Promise.all(this.loaded().map((l) => this.entryOf(l))))]
   }
@@ -337,7 +341,7 @@ export class AgentRegistry {
     }
     const bin = this.d.which(def.command!)
     if (!bin) return fail(`'${def.command}' isn't installed or isn't on Limeade's PATH: install it, or give its full path in command`)
-    const r = await this.d.probe({ bin, args: def.args ?? [], env, prompt: o.prompt === true, ...(def.sessionMeta ? { sessionMeta: def.sessionMeta } : {}) })
+    const r = await this.d.probe({ bin, args: def.args ?? [], env, prompt: o.prompt === true, ...(def.sessionMeta ? { sessionMeta: def.sessionMeta } : {}), steering: steeringFor(def) })
     if (r.discovered) this.d.discovery.set(def.id, r.discovered)
     return { ok: r.ok, steps: [{ step: 'config', ok: true, detail: 'the definition checks out', ms: 0 }, ...r.steps], entry: await this.get(id) }
   }

@@ -12,6 +12,7 @@ import type { Mode } from '../domain/chat.ts'
 import type { TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 import { discoveredFrom } from './acp-discovery.ts'
+import { blockHash, conditionsProblem, fillTemplate, steeringFor, type SteeringProtocol, type SteeringResult } from '../domain/steering.ts'
 import { AcpTurns, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
 
 /** A registry agent's kept sessions are marked with this when the agent can't reopen them: the hub tells the next turn the conversation instead. */
@@ -70,10 +71,18 @@ const cantKeepSessions = (d: Discovered | null) => !!d && !d.agentCapabilities?.
 
 function registryAgent(o: RegistryAcpOptions): AcpAgent {
   const { def } = o
+  const steering = steeringFor(def)
   return {
     name: def.name,
     handlePrefix: registryHandlePrefix(def.id),
-    steering: def.capabilities?.steering === true,
+    steering: steering !== null,
+    steerProtocol: steering !== null,
+    steeringResult: (r) => {
+      // Advisory, latest wins: each turn's own negotiation is what decides for that turn.
+      const d = o.discovered()
+      if (!steering || !d) return
+      o.remember({ ...d, steering: { state: r.state, ...(r.detail ? { detail: String(r.detail) } : {}), hash: blockHash(steering), at: new Date().toISOString() } })
+    },
     strictChoices: true,
     turn: async (req) => {
       const instructions = (req as TurnRequest & { instructions?: string }).instructions
@@ -100,13 +109,17 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
             ...(settings.config.length ? { modeConfig: settings.config } : {}),
             ...(req.model && req.model !== 'default' ? { model: req.model } : {}),
             ...(def.effortConfig ? { effort: { configId: def.effortConfig, value: req.effort } } : {}),
+            ...(steering ? { steering } : {}),
           },
         },
         inlinePhotos: def.capabilities?.images !== false && !!d?.agentCapabilities?.promptCapabilities?.image,
       }
     },
     tool: genericTool,
-    discovered: (info) => o.remember({ ...info, at: new Date().toISOString() }),
+    discovered: (info) => {
+      const kept = o.discovered()?.steering
+      o.remember({ ...info, at: new Date().toISOString(), ...(kept ? { steering: kept } : {}) })
+    },
     failure: (e) => {
       if (e.stage === 'mode' && Array.isArray(e.modes)) {
         const r = pickMode(def, (e.mode ?? 'ask') as Mode, e.modes)
@@ -160,7 +173,7 @@ export class RegistryAcp extends AcpTurns {
 // ---------- connection test ----------
 
 export interface ProbeStep {
-  step: 'config' | 'start' | 'initialize' | 'session' | 'prompt'
+  step: 'config' | 'start' | 'initialize' | 'session' | 'steering' | 'prompt'
   ok: boolean
   detail: string
   ms: number
@@ -172,6 +185,8 @@ export interface ProbeStep {
  */
 export async function probeAcp(o: {
   bin: string; args: readonly string[]; env: NodeJS.ProcessEnv; dir: string; timeoutMs?: number; prompt?: boolean; sessionMeta?: unknown
+  /** Its steering protocol: negotiated (initialize conditions, then its opt-in) on the test's session. */
+  steering?: SteeringProtocol | null
 }): Promise<{ ok: boolean; steps: ProbeStep[]; discovered: Discovered | null }> {
   const steps: ProbeStep[] = []
   let discovered: Discovered | null = null
@@ -235,7 +250,7 @@ export async function probeAcp(o: {
     step('start', true, `started ${o.bin}`)
     let init: any
     try {
-      init = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, limit)
+      init = await request('initialize', { protocolVersion: 1, ...(o.steering?.initializeMeta ? { _meta: o.steering.initializeMeta } : {}), clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, limit)
     } catch (e) {
       step('initialize', false, `it didn't answer ACP's initialize: ${(e as Error).message}. Is this the command that starts its ACP mode (often a flag like --acp)?`)
       throw null
@@ -253,6 +268,14 @@ export async function probeAcp(o: {
     discovered = { ...discoveredFrom(init, opened), at: new Date().toISOString() }
     const settings = discovered.configOptions?.length ? `; its settings: ${discovered.configOptions.map((c) => c.id).join(', ')}` : ''
     step('session', true, `opened a session${discovered.modes?.length ? `; its modes: ${discovered.modes.join(', ')}` : '; no modes'}${settings}`)
+    if (o.steering) {
+      const r = await negotiateSteering(o.steering, init, (m, p) => request(m, fillTemplate(p ?? {}, { session: String(opened?.sessionId ?? '') }), limit))
+      discovered.steering = { ...r, hash: blockHash(o.steering), at: new Date().toISOString() }
+      const words = r.state === 'negotiated' ? `negotiated (${o.steering.request.method})`
+        : r.state === 'unsupported' ? `the agent doesn't offer it: ${r.detail}. Messages sent mid-turn will wait for the next turn`
+        : `negotiation failed: ${r.detail}. Messages sent mid-turn will wait for the next turn`
+      step('steering', r.state === 'negotiated', words)
+    }
     if (o.prompt) {
       try {
         const r = await request('session/prompt', { sessionId: opened.sessionId, prompt: [{ type: 'text', text: 'Reply with the word ok.' }] }, Math.max(limit, 60_000))
@@ -276,6 +299,21 @@ export async function probeAcp(o: {
     rmSync(cwd, { recursive: true, force: true })
   }
   return { ok: steps.every((s) => s.ok), steps, discovered }
+}
+
+/** The connection test's negotiation: the same conditions and opt-in a turn's keeper uses (acp-keeper.ts). */
+async function negotiateSteering(p: SteeringProtocol, init: unknown, ask: (method: string, params: unknown) => Promise<unknown>): Promise<Pick<SteeringResult, 'state' | 'detail'>> {
+  const unmet = conditionsProblem(p.require, init)
+  if (unmet) return { state: 'unsupported', detail: unmet }
+  if (p.enable) {
+    try {
+      const why = conditionsProblem(p.enable.require, await ask(p.enable.method, p.enable.params))
+      if (why) return { state: 'unsupported', detail: `${p.enable.method}: ${why}` }
+    } catch (e) {
+      return { state: 'failed', detail: `${p.enable.method}: ${(e as Error).message.slice(0, 200)}` }
+    }
+  }
+  return { state: 'negotiated' }
 }
 
 function lastLine(s: string): string {

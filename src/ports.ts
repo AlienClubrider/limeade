@@ -150,6 +150,11 @@ export interface TurnRequest {
    * turn of its own). Engines that can't steer never call this.
    */
   onSteerable?: (steer: Steer) => void
+  /**
+   * A message an earlier hub handed into this turn came back (not delivered), so the hub runs it as a
+   * turn of its own; `id` is its message id. Engines with a steering protocol only (domain/steering.ts).
+   */
+  onSteerReturned?: (id: string) => void
 }
 
 /** A message from him for the turn that's running, with any files sent with it. */

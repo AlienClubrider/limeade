@@ -60,6 +60,29 @@ If it says Limeade isn't answering, Limeade isn't running: tell the user.
 
 Only run `agents test <id> --prompt` if the user wants proof it answers: it sends one short message, which the agent may charge for.
 
+## Messages mid-turn (steering)
+
+By default a message the user sends while an added agent is working waits and runs as the next turn. Some agents can take it into the running turn through an ACP extension. Only set this up from evidence: the agent's docs (or the user) must name its steering extension. Never guess one.
+
+1. **The standard extension** (the one Limeade's own Claude and Codex adapters speak: the method `_session/steering`, advertised as `_meta.steering.supported` in `initialize`): add `"capabilities": { "steering": true }`.
+2. **Anything else**: write a `steering` block from its docs:
+   ```json
+   "steering": {
+     "initializeMeta": { "<what the client sends in initialize _meta, if its docs ask>": {} },
+     "require": [ { "path": "_meta.<where it advertises it>", "equals": true }, { "path": "_meta.<version path>", "min": 1, "max": 2 } ],
+     "enable": { "method": "<opt-in method, if any>", "params": { "sessionId": "$session" }, "require": [ { "path": "<in its answer>", "equals": true } ] },
+     "turnState": { "method": "<turn query, if any>", "params": { "sessionId": "$session" }, "require": [ { "path": "state", "equals": "running" } ], "turnId": "turnId" },
+     "request": { "method": "<its steer method>", "params": { "sessionId": "$session", "prompt": "$prompt", "inputId": "$input" } },
+     "response": { "state": "<path to its word in the answer>", "inputId": "<path to its own id, if any>", "map": { "<word>": "delivered", "<word>": "queued", "<word>": "rejected" } },
+     "updates": { "method": "<its notification>", "inputId": "<path>", "turnId": "<path, optional>", "state": "<path>", "map": { "<word>": "delivered", "<word>": "returned" } }
+   }
+   ```
+   Leave out `initializeMeta`, `enable`, `turnState` and `updates` when its docs don't have them. States: `delivered` (in the turn), `accepted`/`queued` (received, not final: needs `updates`), `rejected`/`returned` (Limeade keeps it and runs it next). Placeholders, as whole values only: `$session`, `$prompt`, `$input` (Limeade's id for the message), `$turn` (from `turnState.turnId`). No keys anywhere in it.
+3. `agents check --file def.json` (each error says how to fix it), then `agents add --file def.json --replace --test`. The test's `steering` step negotiates without spending anything.
+4. Tell the user what `agents show <id>` says under "Takes messages mid-turn": **Negotiated** (messages go into the running turn), **Set up, not negotiated yet** (run the test), **doesn't offer it** (with what was missing, such as a version) or **negotiation failed**. In the last two, messages wait for the next turn; nothing is lost.
+
+If the agent's protocol needs more than this (code, signatures, its own transport), it needs an adapter plugin (below), which handles messages mid-turn itself.
+
 ## Agents without ACP
 
 An agent that only has its own API, CLI or SDK needs an **adapter plugin**: a folder `agent-adapters/<name>/index.mjs` in Limeade's config folder (next to `limeade.env`) whose code turns Limeade's turns into the agent's calls. The definition then says `"transport": "adapter", "adapter": "<name>"` (and `options` for the plugin, never keys) instead of `command` and `args`. Limeade ships an example, `defaults/agent-adapters/echo-cli/`, in its app folder; its README explains the plugin interface.

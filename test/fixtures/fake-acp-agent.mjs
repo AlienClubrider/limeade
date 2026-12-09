@@ -12,6 +12,11 @@
 //                        values are kept in the session, so one turn's settings stay unless set again)
 //   FAKE_AGENT_BARE_SET  1: set_config_option answers {} (no configOptions)
 //   FAKE_AGENT_CASCADE   "id=value>other=value": setting the first also sets the second
+//   FAKE_AGENT_INIT_META _meta for its initialize answer (JSON), e.g. {"steering":{"supported":true}}
+//   FAKE_AGENT_STEER     how it steers (JSON): { method, answer (the result; "$input" and "$agentId" filled in) or
+//                        error, delayMs, updates: [{ ms, state, turnId?, by: "input"|"agent" }], enable: { method,
+//                        result | error }, turnState: { method, result }, exitOnSteer }
+//   FAKE_AGENT_SLOW_STEPS how many dots a "slow" prompt streams (50 ms each; default 100)
 // A prompt with "permit" asks permission first and says which option came back; "slow" streams for a while
 // (and stops on session/cancel); "env" says $FAKE_AGENT_SECRET. Every request goes to $FAKE_AGENT_DIR/log.jsonl.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -36,6 +41,7 @@ const file = (id) => join(dir, `session-${id}.json`)
 const load = (id) => (existsSync(file(id)) ? JSON.parse(readFileSync(file(id), 'utf8')) : null)
 const save = (s) => writeFileSync(file(s.id), JSON.stringify(s))
 
+const steerCfg = process.env.FAKE_AGENT_STEER ? JSON.parse(process.env.FAKE_AGENT_STEER) : null
 let session = null
 let cancelled = false
 const answers = new Map()
@@ -73,7 +79,7 @@ async function prompt(msg) {
     extra = ` [${r.outcome?.optionId ?? r.outcome?.outcome}]`
   }
   if (text.includes('slow')) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < Number(process.env.FAKE_AGENT_SLOW_STEPS || 100); i++) {
       if (cancelled) return out({ id: msg.id, result: { stopReason: 'cancelled' } })
       say('.')
       await sleep(50)
@@ -94,6 +100,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return out({ id: msg.id, result: {
         protocolVersion: 1,
         agentInfo: { name: 'fake-agent', version: '0.1.0' },
+        ...(process.env.FAKE_AGENT_INIT_META ? { _meta: JSON.parse(process.env.FAKE_AGENT_INIT_META) } : {}),
         agentCapabilities: {
           loadSession: sessionsMode === 'load',
           ...(sessionsMode === 'resume' ? { sessionCapabilities: { resume: {} } } : {}),
@@ -141,6 +148,33 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'session/prompt':
       return void prompt(msg)
     default:
+      if (steerCfg && steerAnswer(msg)) return
       if (msg.id !== undefined) out({ id: msg.id, error: { code: -32601, message: `unknown method ${msg.method}` } })
   }
 })
+
+let steers = 0
+/** The steering extension, as FAKE_AGENT_STEER says. True when the message was one of its methods. */
+function steerAnswer(msg) {
+  const c = steerCfg
+  if (c.enable && msg.method === c.enable.method) {
+    out(c.enable.error ? { id: msg.id, error: { code: -32000, message: c.enable.error } } : { id: msg.id, result: c.enable.result ?? {} })
+    return true
+  }
+  if (c.turnState && msg.method === c.turnState.method) {
+    out({ id: msg.id, result: c.turnState.result ?? {} })
+    return true
+  }
+  if (msg.method !== c.method) return false
+  if (c.exitOnSteer) process.exit(3)
+  const input = msg.params?.inputId
+  const agentId = `ag-${++steers}`
+  const fill = (v) => JSON.parse(JSON.stringify(v).replaceAll('$input', String(input)).replaceAll('$agentId', agentId))
+  setTimeout(() => {
+    out(c.error ? { id: msg.id, error: { code: -32000, message: c.error } } : { id: msg.id, result: fill(c.answer ?? {}) })
+  }, c.delayMs ?? 0)
+  for (const u of c.updates ?? []) {
+    setTimeout(() => out({ method: c.updatesMethod ?? '_test/steer_update', params: { inputId: u.by === 'agent' ? agentId : input, state: u.state, ...(u.turnId ? { turnId: u.turnId } : {}) } }), u.ms ?? 0)
+  }
+  return true
+}

@@ -1197,3 +1197,31 @@ test('"Just chat" is kept on the chat and asks a local model for a plain chat; C
   assert.equal(claude.calls[0]!.plainChat, undefined)
   assert.equal((await c.update(chat.id, { plainChat: false })).plainChat, undefined)
 })
+
+test('a message sent into a kept turn that comes back after a hub restart runs once, as a turn of its own', async () => {
+  // The first hub hands his message into the running turn, then goes away before it's settled.
+  const before = new FakeEngine((r) => new Promise(() => {
+    r.onStart?.('turn-1')
+    r.onSteerable?.(() => new Promise(() => {}))
+    r.onEvent({ type: 'text', text: 'Working' })
+  }))
+  const { c, store } = setup({ claude: before })
+  await c.send('assistant', 'start the job')
+  while (!store.get('assistant')?.liveTurn) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 10))
+  const steered = await c.send('assistant', 'use the staging db')
+  assert.deepEqual(store.get('assistant')!.queuedTurns ?? [], []) // it went into the turn, not the queue
+  await c.close()
+  // The next hub picks the turn up; its engine says that message came back (twice: a replay and the end).
+  const after = new FakeEngine(async (r) => ({ text: `ok: ${r.prompt}`, sessionId: 'sess-1' }))
+  ;(after as TurnEngine).reattach = async (_h, r) => {
+    r.onSteerReturned?.(steered.id)
+    r.onSteerReturned?.(steered.id)
+    return { text: 'Working. Done.', sessionId: 'sess-1' }
+  }
+  const c2 = hubWith(store, after)
+  await new Promise((r) => setTimeout(r, 20))
+  await idle(c2, 'assistant')
+  assert.deepEqual(after.calls.map((x) => x.prompt), ['use the staging db'])
+  assert.deepEqual(store.get('assistant')!.queuedTurns, [])
+})

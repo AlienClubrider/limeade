@@ -52,6 +52,14 @@ export interface AcpAgent {
   strictChoices?: boolean
   /** What the agent said about itself when the session opened (registry agents). */
   discovered?(info: any): void
+  /**
+   * Steering through the engine's own protocol (registry agents with one, domain/steering.ts): messages go
+   * in only once the keeper says it negotiated on this turn's connection, and a message comes back to
+   * Limeade unless the keeper says it was delivered.
+   */
+  steerProtocol?: boolean
+  /** How the negotiation went on a turn's connection, for diagnostics. */
+  steeringResult?(r: { state: 'negotiated' | 'unsupported' | 'failed'; detail?: string }): void
 }
 
 export interface AcpTurnsOptions {
@@ -372,6 +380,8 @@ export class AcpTurns implements TurnEngine {
       const told = new Map<string, (took: boolean) => void>()
       let endSeenAt = 0
       let loading = false
+      const protocol = this.agent.steerProtocol === true
+      let negotiated = false
 
       let sock: Socket | null = null
       let sockGone = false
@@ -422,7 +432,8 @@ export class AcpTurns implements TurnEngine {
             const optionId = optionFor(decision, options, this.agent.strictChoices)
             reply(optionId ? { outcome: { outcome: 'selected', optionId } } : { outcome: { outcome: 'cancelled' } })
             // A plain no stops the turn (as on the CLI path); a no with a reason tells the agent why.
-            if (decision === 'no') write(message && this.agent.steering !== false ? { keeper: 'steer', text: message } : { keeper: 'cancel' })
+            const canSay = protocol ? negotiated : this.agent.steering !== false
+            if (decision === 'no') write(message && canSay ? { keeper: 'steer', text: message } : { keeper: 'cancel' })
           },
         })
       }
@@ -444,6 +455,25 @@ export class AcpTurns implements TurnEngine {
         }
         if (tracer) for (const sig of tracer.read(msg, lineAt || Date.now())) req.onTrace!(sig)
         if (msg?.keeper === true) {
+          if (protocol && msg.steering && typeof msg.steering.state === 'string') {
+            this.agent.steeringResult?.(msg.steering)
+            if (msg.steering.state === 'negotiated' && !negotiated) {
+              negotiated = true
+              if (live && steerable && !end) req.onSteerable?.(steer)
+            }
+            return
+          }
+          if (typeof msg.steered === 'string' && protocol && 'final' in msg) {
+            // The engine's protocol: only a final word settles a message; delivered is the only "taken".
+            if (msg.final !== true || !unanswered.has(msg.steered)) return
+            unanswered.delete(msg.steered)
+            const took = msg.outcome === 'delivered'
+            const r = told.get(msg.steered)
+            told.delete(msg.steered)
+            if (r) r(took)
+            else if (!took) req.onSteerReturned?.(msg.steered) // handed in by an earlier hub
+            return
+          }
           if (typeof msg.steered === 'string') {
             unanswered.delete(msg.steered)
             // Taken in after the turn ended is too late to be answered in it.
@@ -514,10 +544,11 @@ export class AcpTurns implements TurnEngine {
           req.onEvent({ type: 'resumed', text: reader.text, steps: replaySteps })
           for (const msg of open.values()) handleRequest(msg)
           open.clear()
-          if (steerable && !end) req.onSteerable?.(steer)
+          if (steerable && !end && (!protocol || negotiated)) req.onSteerable?.(steer)
         }
-        // Steers still out when it ended: wait a moment for the keeper to say how they went.
-        if (end && unanswered.size && Date.now() - (endSeenAt ||= Date.now()) < 3_000) return
+        // Steers still out when it ended: wait a moment for the keeper to say how they went (a protocol's
+        // keeper has settled every message it had before its end line).
+        if (end && unanswered.size && !protocol && Date.now() - (endSeenAt ||= Date.now()) < 3_000) return
         if (end) return finish(null, false)
         const exit = readJson(file(KEEPER_FILES.exit))
         if (exit) {
@@ -542,6 +573,8 @@ export class AcpTurns implements TurnEngine {
         this.tidy(dir, session)
         sock?.end()
         for (const r of told.values()) r(false)
+        // Recorded but never settled (the keeper never got it, or vanished): back to Limeade.
+        if (protocol) for (const id of unanswered) if (!told.has(id)) req.onSteerReturned?.(id)
         told.clear()
         const e = end as typeof end
         if (timedOut) {
@@ -583,7 +616,7 @@ export class AcpTurns implements TurnEngine {
         watcher.on('error', () => {})
       } catch {}
       poll = setInterval(tick, 250)
-      if (live && steerable) req.onSteerable?.(steer)
+      if (live && steerable && !protocol) req.onSteerable?.(steer)
       tick()
     })
   }

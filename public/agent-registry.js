@@ -14,7 +14,7 @@
     ['steering', 'Takes messages mid-turn'],
   ]
   const APP_MODES = [['ask', 'Ask'], ['acceptEdits', 'Accept edits'], ['auto', 'Auto'], ['plan', 'Plan']]
-  const STEPS = { config: 'Definition', start: 'Start', initialize: 'Handshake', session: 'New session', prompt: 'Reply' }
+  const STEPS = { config: 'Definition', start: 'Start', initialize: 'Handshake', session: 'New session', steering: 'Messages mid-turn', prompt: 'Reply' }
   /** The fields the form edits; everything else in a definition is kept as it is. */
   const FORM_KEYS = ['id', 'name', 'transport', 'command', 'args', 'adapter', 'cwd', 'env', 'models', 'modes']
 
