@@ -106,6 +106,8 @@
       h('div', { class: 'titles' }, P.el.title, P.el.sub),
       h('button', { class: 'hbtn pg-wide', disabled: true, 'aria-label': 'Past runs (coming later)', title: 'Past runs: coming later' }, ico('clock')),
       h('button', { class: 'hbtn pg-wide', 'aria-label': 'New chat', title: 'New chat', onclick: newTest }, ico('compose')),
+      P.el.deleteBtn = h('button', { class: 'hbtn pg-wide', 'aria-label': 'Delete this test', title: 'Delete this test', onclick: deleteTest }, svg(ICON.trash)),
+      P.el.moreBtn = h('button', { class: 'hbtn pg-narrow', 'aria-label': 'More', title: 'More', onclick: testActions }, svg(ICON.more)),
       P.el.rightBtn)
     P.el.thread = h('div', { class: 'pg-thread scroll' })
     P.el.composer = composer({ hint: 'Message...', onSend: send, onStop: stop })
@@ -164,6 +166,7 @@
 
   function paintHead() {
     const t = P.test
+    P.el.deleteBtn.hidden = P.el.moreBtn.hidden = !t
     P.el.title.textContent = P.error ? 'Playground' : t ? t.title || 'New chat' : 'New chat'
     put(P.el.sub, PG.testLine(P.options, t))
     // Phone: "Context 31% ▬▬ developer · 3 skills · 1 MCP ›"
@@ -440,6 +443,35 @@
     P.live = null
     tellAssistant()
     paint()
+  }
+
+  /** Phone: the ⋯ in the header, with Delete (the trash button does it on a computer). */
+  function testActions() {
+    if (!P.test) return
+    const el = sheet(P.test.title || 'New chat', PG.testLine(P.options, P.test),
+      h('button', { class: 'pick attach-pick', onclick: () => { el.close(); setTimeout(deleteTest, 50) } }, svg(ICON.trash), h('span', {}, h('div', { class: 'name' }, 'Delete'))))
+  }
+
+  /** Delete the open test (its chat, setup and scratch folder), then open the newest one left. */
+  function deleteTest() {
+    const t = P.test
+    if (!t) return
+    dialog({
+      title: 'Delete this test?', text: 'The chat, its setup and its scratch folder go for good. Skills you saved stay.', ok: 'Delete', danger: true,
+      onOk: async () => {
+        try {
+          await api('DELETE', `/playground/tests/${encodeURIComponent(t.id)}`)
+          if (P.test?.id !== t.id) return
+          const { tests } = await api('GET', '/playground/tests')
+          const next = PG.nextAfterDelete(tests, t.id)
+          P.live = null
+          if (next) P.test = await api('GET', `/playground/tests/${encodeURIComponent(next)}`)
+          else { newTest(); return }
+          tellAssistant()
+          paint()
+        } catch (e) { toast(e.message) }
+      },
+    })
   }
 
   // ---------- Engine · Model ----------

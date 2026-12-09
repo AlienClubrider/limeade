@@ -251,7 +251,12 @@
     return !e || e.switches !== false
   }
 
-  const api = { switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, money, testCost, applyEvent }
+  /** After deleting a test: the newest one left (the hub lists newest first), or null for a fresh chat. */
+  function nextAfterDelete(tests, deletedId) {
+    return (tests || []).find((t) => t.id !== deletedId)?.id || null
+  }
+
+  const api = { nextAfterDelete, switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, money, testCost, applyEvent }
   if (typeof window !== 'undefined') window.playground = api
   if (typeof module !== 'undefined') module.exports = api
 })()

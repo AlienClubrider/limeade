@@ -179,3 +179,22 @@ test('no folder picker: tests get an empty scratch folder, nothing asks the hub 
   assert.doesNotMatch(page, /\/playground\/folders|folderSheet|folder:/)
   assert.equal('folder' in pg.draftTest(options, { agent: 'developer', engine: 'claude', model: 'claude:opus', effort: 'high', skills: {}, mcps: {} }), false)
 })
+
+test('deleting the open test opens the newest one left, or a fresh chat when none are', () => {
+  const tests = [{ id: 'pg_c' }, { id: 'pg_b' }, { id: 'pg_a' }]
+  assert.equal(pg.nextAfterDelete(tests, 'pg_c'), 'pg_b')
+  assert.equal(pg.nextAfterDelete(tests.slice(1), 'pg_c'), 'pg_b')
+  assert.equal(pg.nextAfterDelete([{ id: 'pg_c' }], 'pg_c'), null)
+  assert.equal(pg.nextAfterDelete([], 'pg_c'), null)
+  assert.equal(pg.nextAfterDelete(undefined, 'pg_c'), null)
+})
+
+test('playground page: trash in the header on a computer, ⋯ › Delete on a phone, both ask first', () => {
+  const page = read('playground-page.js')
+  assert.match(page, /class: 'hbtn pg-wide', 'aria-label': 'Delete this test'[^\n]*onclick: deleteTest/)
+  assert.match(page, /class: 'hbtn pg-narrow', 'aria-label': 'More'[^\n]*onclick: testActions/)
+  assert.match(page, /P\.el\.deleteBtn\.hidden = P\.el\.moreBtn\.hidden = !t/)
+  assert.match(page, /dialog\(\{\s*title: 'Delete this test\?'[^\n]*danger: true/)
+  assert.match(page, /api\('DELETE', `\/playground\/tests\/\$\{encodeURIComponent\(t\.id\)\}`\)/)
+  assert.match(page, /PG\.nextAfterDelete\(tests, t\.id\)/)
+})
