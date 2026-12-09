@@ -435,7 +435,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   .chat-page:not(.full-page) .pagebar { padding-left: 24px }
   /* a worker's conversation covers its page: Back returns there, and there's no list to resize */
   .chat-page.full-page .list-resizer { display: none }
-  #chats { padding: 8px max(0px, calc((100% - 880px) / 2)) 24px }
+  #chats, .pg-list { padding: 8px max(0px, calc((100% - 880px) / 2)) 24px }
   .chat-row { border-bottom: 0; border-radius: 12px; box-shadow: inset 0 -1px 0 var(--line) }
   .chat-row .row-item { box-shadow: none; background: transparent }
   .chat-row.on { background: var(--accentSoft); box-shadow: none }
@@ -1002,7 +1002,7 @@ button.pga-card-state.off { color: var(--accent2) }
    Teal marks what the picked agent brings: its "Brings" tags and the rows it turned on (edge + "from <agent>"). */
 :root, [data-theme=dark] { --pgTeal: #2DD4BF; --pgTealText: #5EE3CF; --pgTealSoft: rgba(45,212,191,.08); --pgTealTag: rgba(45,212,191,.13); --pgTealLine: rgba(45,212,191,.32) }
 [data-theme=light] { --pgTeal: #14A38F; --pgTealText: #0B7F6F; --pgTealSoft: rgba(20,163,143,.07); --pgTealTag: rgba(20,163,143,.12); --pgTealLine: rgba(20,163,143,.30) }
-body.on-playground .topbar { display: none }
+body.on-playground:not(.pg-listing) .topbar { display: none }
 .pg { position: absolute; inset: 0; display: flex; min-height: 0 }
 .pg-left, .pg-assistant { flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--bg2) }
 .pg-left { width: clamp(300px, 24vw, 360px); border-right: 1px solid var(--line) }

@@ -327,6 +327,13 @@ export class Playground extends EventEmitter {
    */
   async update(id: string, b: any): Promise<{ created: boolean; test: Awaited<ReturnType<Playground['get']>> }> {
     const t = this.test(id)
+    // A rename alone: no need for the agent and engine to still be there (the list's ⋯ › Rename).
+    if (typeof b?.title === 'string' && b.title.trim() && Object.keys(b).length === 1) {
+      Object.assign(t, { title: b.title.trim().slice(0, 80), renamed: true, updatedAt: this.iso() })
+      this.save()
+      this.emitEvent({ test: id, kind: 'test', summary: this.summary(t) })
+      return { created: false, test: await this.get(id) }
+    }
     const agent = typeof b?.agent === 'string' ? b.agent : t.agent
     const engine = typeof b?.engine === 'string' ? b.engine : t.engine
     let model = typeof b?.model === 'string' ? b.model : t.model

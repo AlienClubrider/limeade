@@ -11,6 +11,8 @@
     built: false,
     options: null,
     test: null, // the open Test from the hub, or null before the first message
+    tests: null, // the list of past tests (summaries, newest first), like the Chat list
+    listing: true, // the list shows, not a test; a row or + opens one
     live: null, // the reply being written: { replyId, text, steps }
     pick: null, // before the first message: { agent, engine, model, effort, skills, mcps }
     choosingAgent: false, // the agent list shows instead of the agent card
@@ -53,11 +55,8 @@
       P.error = null
       const d = P.options.defaults || {}
       if (!P.pick) P.pick = { agent: d.agent, engine: d.engine, model: d.model, effort: d.effort, skills: {}, mcps: {} }
-      if (!P.test && !load.once) {
-        const { tests } = await api('GET', '/playground/tests')
-        if (tests?.[0]) P.test = await api('GET', `/playground/tests/${encodeURIComponent(tests[0].id)}`)
-      } else if (P.test) P.test = await api('GET', `/playground/tests/${encodeURIComponent(P.test.id)}`)
-      load.once = true
+      P.tests = (await api('GET', '/playground/tests')).tests || []
+      if (P.test) P.test = await api('GET', `/playground/tests/${encodeURIComponent(P.test.id)}`)
     } catch (e) {
       P.error = e.status === 404 ? 'The Playground needs a newer hub.' : e.message
     }
@@ -70,6 +69,7 @@
     const d = e.detail || {}
     if (d.helper) return
     if (d.kind === 'skills') return void (P.built && S.tab === 'playground' && reloadOptions())
+    if (d.kind === 'test' && d.summary && P.tests) { P.tests = PG.listWith(P.tests, d.summary); paintList() }
     const what = PG.applyEvent(P, d)
     if (what === 'none') return
     if (what === 'live' || what === 'chat') paintChat()
@@ -89,6 +89,7 @@
   function build() {
     P.built = true
     const view = $('#view-playground')
+    P.el.list = h('div', { class: 'scroll pg-list' })
     P.el.setup = h('div', { class: 'pg-setup-body' })
     P.el.left = h('aside', { class: 'pg-left', 'aria-label': 'Test setup' },
       h('div', { class: 'pg-panel-head' },
@@ -101,10 +102,10 @@
     P.el.leftBtn = h('button', { class: 'pg-icon pg-wide', 'aria-label': 'Show test setup', title: 'Show test setup', onclick: () => setPanel('left', true) }, ico('panel'))
     P.el.rightBtn = h('button', { class: 'hbtn pg-open-right', 'aria-label': 'Assistant', title: 'Assistant: makes and edits skills', onclick: openAssistant }, ico('bubble'))
     P.el.head = h('div', { class: 'pg-head' },
-      h('button', { class: 'pg-icon pg-narrow', 'aria-label': 'Menu', onclick: () => openDrawer() }, ico('menu')),
+      h('button', { class: 'pg-icon pg-narrow', 'aria-label': 'All tests', onclick: showList }, svg(ICON.back)),
       P.el.leftBtn,
       h('div', { class: 'titles' }, P.el.title, P.el.sub),
-      h('button', { class: 'hbtn pg-wide', disabled: true, 'aria-label': 'Past runs (coming later)', title: 'Past runs: coming later' }, ico('clock')),
+      h('button', { class: 'hbtn pg-wide', 'aria-label': 'All tests', title: 'All tests', onclick: showList }, ico('clock')),
       h('button', { class: 'hbtn pg-wide', 'aria-label': 'New chat', title: 'New chat', onclick: newTest }, ico('compose')),
       P.el.deleteBtn = h('button', { class: 'hbtn pg-wide', 'aria-label': 'Delete this test', title: 'Delete this test', onclick: deleteTest }, svg(ICON.trash)),
       P.el.moreBtn = h('button', { class: 'hbtn pg-narrow', 'aria-label': 'More', title: 'More', onclick: testActions }, svg(ICON.more)),
@@ -116,7 +117,8 @@
     P.el.centre = h('section', { class: 'pg-centre' }, P.el.head, P.el.strip, P.el.thread, P.el.composerWrap)
     // The Assistant panel's column: empty here, filled by playground-assistant.js.
     P.el.right = h('aside', { class: 'pg-assistant', id: 'pg-assistant-slot', 'aria-label': 'Assistant' })
-    view.append(h('div', { class: 'pg' }, P.el.left, P.el.centre, P.el.right))
+    P.el.page = h('div', { class: 'pg' }, P.el.left, P.el.centre, P.el.right)
+    view.append(P.el.list, P.el.page)
     wide.addEventListener('change', paintPanels)
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePicker() })
     document.addEventListener('pointerdown', (e) => { if (P.el.picker && !P.el.picker.contains(e.target) && !e.target.closest('.pg-combo')) closePicker() })
@@ -157,6 +159,7 @@
   }
 
   function paint() {
+    paintList()
     paintPanels()
     paintHead()
     paintSetup()
@@ -181,6 +184,93 @@
       cost ? h('span', { class: 'pg-strip-cost mono', title: COST_HINT }, cost.text) : null,
       h('span', { class: 'pg-strip-setup' }, PG.setupLine(view)), svg(ICON.chevR))
     P.el.strip.setAttribute('aria-label', `${bar.title}.${cost ? ` ${cost.text} at API prices.` : ''} ${PG.setupLine(view)}. Open test setup`)
+  }
+
+  // ---------- the list of tests (the Chat list's rows, ⋯ menu and topbar) ----------
+
+  /** The list, or the open test: the topbar (title, menu, +) shows only over the list. */
+  function paintList() {
+    if (!P.built) return
+    P.el.list.hidden = !P.listing
+    P.el.page.hidden = P.listing
+    document.body.classList.toggle('pg-listing', P.listing)
+    if (!P.listing) return
+    if (!P.tests) return put(P.el.list, P.error ? h('div', { class: 'note' }, P.error) : h('div', { class: 'working' }, h('span', { class: 'spin' })))
+    if (!P.tests.length) return put(P.el.list, h('div', { class: 'note' }, 'No tests yet. Tap + to try an agent.'))
+    put(P.el.list, P.tests.map(testRow))
+  }
+
+  function testRow(t) {
+    const on = P.test?.id === t.id
+    return h('div', { class: 'chat-row' + (on ? ' on' : '') },
+      h('button', { class: 'row-item' + (on ? ' on' : ''), onclick: () => openTest(t.id) },
+        h('div', { class: 'body' },
+          h('div', { class: 'line1' },
+            P.test?.id === t.id && P.test.running ? h('span', { class: 'state-dot st-working pulse', style: 'margin-top:0' }) : null,
+            h('span', { class: 't' }, t.title || 'New chat'), h('span', { class: 'ago' }, ago(t.updatedAt))),
+          h('div', { class: 'now' }, PG.testLine(P.options, t)),
+          t.preview ? h('div', { class: 's one' }, t.preview) : null)),
+      h('button', { class: 'row-more', 'aria-label': `Rename or delete ${t.title || 'New chat'}`, onclick: () => rowActions(t) }, svg(ICON.more)))
+  }
+
+  function showList() {
+    P.listing = true
+    closePicker()
+    paint()
+    if (P.tests) api('GET', '/playground/tests').then((r) => { P.tests = r.tests || []; paintList() }).catch(() => {})
+  }
+
+  async function openTest(id) {
+    try {
+      if (P.test?.id !== id) { P.test = await api('GET', `/playground/tests/${encodeURIComponent(id)}`); P.live = null; P.toEnd = true }
+      P.listing = false
+      tellAssistant()
+      paint()
+    } catch (e) { toast(e.message) }
+  }
+
+  /** The + over the list: a fresh chat with the agent, engine and model of the newest test. */
+  function newFromList() {
+    if (!P.options) return
+    const last = P.tests?.[0]
+    P.test = null
+    if (last) P.pick = { ...P.pick, agent: last.agent, engine: last.engine, model: last.model, chosen: true }
+    P.listing = false
+    newTest()
+  }
+
+  /** A row's ⋯: Rename and Delete, as on the Chat list. */
+  function rowActions(t) {
+    const el = sheet(t.title || 'New chat', PG.testLine(P.options, t),
+      h('button', { class: 'pick attach-pick', onclick: () => { el.close(); setTimeout(() => renameTest(t), 50) } }, svg(ICON.pencil), h('span', {}, h('div', { class: 'name' }, 'Rename'))),
+      h('button', { class: 'pick attach-pick', onclick: () => { el.close(); setTimeout(() => askDelete(t, listDeleted), 50) } }, svg(ICON.trash), h('span', {}, h('div', { class: 'name' }, 'Delete'))))
+  }
+
+  function renameTest(t) {
+    const input = h('input', { value: t.title || '', maxlength: 80, 'aria-label': 'Test name' })
+    const save = async () => {
+      const title = input.value.trim()
+      if (!title) return
+      try {
+        const r = await api('PATCH', `/playground/tests/${encodeURIComponent(t.id)}`, { title })
+        P.tests = PG.listWith(P.tests, { ...t, title: r.title, updatedAt: r.updatedAt })
+        if (P.test?.id === t.id) P.test.title = r.title
+        paint()
+        el.close()
+      } catch (e) { toast(e.message) }
+    }
+    input.addEventListener('keydown', (e) => e.key === 'Enter' && save())
+    const el = sheet('Rename test', null, h('div', { class: 'field', style: 'margin:6px 16px 12px' }, input),
+      h('div', { style: 'padding:0 16px' }, h('button', { class: 'btn primary wide', onclick: save }, 'Save')))
+    input.focus()
+    input.select()
+  }
+
+  /** Deleted from the list: it leaves the list; if it was the open test, nothing is open any more. */
+  function listDeleted(t) {
+    P.tests = PG.listWithout(P.tests, t.id)
+    if (P.test?.id === t.id) { P.test = null; P.live = null; tellAssistant() }
+    paint()
   }
 
   // ---------- Test setup ----------
@@ -437,6 +527,7 @@
 
   /** The pencil in the header: a fresh chat with the same agent, engine and model. */
   function newTest() {
+    if (!P.options) return
     const v = shown()
     P.pick = { agent: v.agent, engine: v.engine, model: v.model, effort: v.effort, skills: {}, mcps: {}, chosen: true }
     P.test = null
@@ -452,26 +543,35 @@
       h('button', { class: 'pick attach-pick', onclick: () => { el.close(); setTimeout(deleteTest, 50) } }, svg(ICON.trash), h('span', {}, h('div', { class: 'name' }, 'Delete'))))
   }
 
-  /** Delete the open test (its chat, setup and scratch folder), then open the newest one left. */
-  function deleteTest() {
-    const t = P.test
-    if (!t) return
+  /** Ask, then delete a test (its chat, setup and scratch folder); `done(t)` runs once it's gone. */
+  function askDelete(t, done) {
     dialog({
       title: 'Delete this test?', text: 'The chat, its setup and its scratch folder go for good. Skills you saved stay.', ok: 'Delete', danger: true,
       onOk: async () => {
         try {
           await api('DELETE', `/playground/tests/${encodeURIComponent(t.id)}`)
-          if (P.test?.id !== t.id) return
-          const { tests } = await api('GET', '/playground/tests')
-          const next = PG.nextAfterDelete(tests, t.id)
-          P.live = null
-          if (next) P.test = await api('GET', `/playground/tests/${encodeURIComponent(next)}`)
-          else { newTest(); return }
-          tellAssistant()
-          paint()
+          await done(t)
         } catch (e) { toast(e.message) }
       },
     })
+  }
+
+  /** Delete the open test from its header, then open the newest one left. */
+  function deleteTest() {
+    if (P.test) askDelete(P.test, headerDeleted)
+  }
+
+  async function headerDeleted(t) {
+    if (P.tests) P.tests = PG.listWithout(P.tests, t.id)
+    if (P.test?.id !== t.id) return paintList()
+    const { tests } = await api('GET', '/playground/tests')
+    P.tests = tests || []
+    const next = PG.nextAfterDelete(tests, t.id)
+    P.live = null
+    if (next) P.test = await api('GET', `/playground/tests/${encodeURIComponent(next)}`)
+    else { newTest(); return }
+    tellAssistant()
+    paint()
   }
 
   // ---------- Engine · Model ----------
@@ -526,4 +626,5 @@
   }
 
   window.openPlayground = openPlayground
+  window.newPlaygroundTest = newFromList
 })()

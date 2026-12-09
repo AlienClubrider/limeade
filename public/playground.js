@@ -256,7 +256,19 @@
     return (tests || []).find((t) => t.id !== deletedId)?.id || null
   }
 
-  const api = { nextAfterDelete, switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, money, testCost, applyEvent }
+  /** The list after a test was made, renamed or sent to: that test's summary in place, newest first. */
+  function listWith(tests, summary) {
+    const old = (tests || []).find((t) => t.id === summary.id)
+    const rest = (tests || []).filter((t) => t.id !== summary.id)
+    return [{ ...old, ...summary }, ...rest].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+  }
+
+  /** The list after a test was deleted. */
+  function listWithout(tests, id) {
+    return (tests || []).filter((t) => t.id !== id)
+  }
+
+  const api = { listWith, listWithout, nextAfterDelete, switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, money, testCost, applyEvent }
   if (typeof window !== 'undefined') window.playground = api
   if (typeof module !== 'undefined') module.exports = api
 })()

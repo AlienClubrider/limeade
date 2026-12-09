@@ -428,6 +428,18 @@ test('deleting a test removes it, its folder and its Assistant thread', async ()
   await assert.rejects(pg.get(t.id), /No such test/)
 })
 
+test("renaming a test keeps the name, even when its agent is gone; other changes still check the agent", async () => {
+  const { pg, events } = setup()
+  const t = await pg.create({ agent: 'developer' })
+  ;(pg as any).state.tests[0].agent = 'removed-agent' // the agent was deleted since
+  const r = await pg.update(t.id, { title: '  Theme check  ' })
+  assert.equal(r.created, false)
+  assert.equal(r.test.title, 'Theme check')
+  assert.equal(pg.list().tests[0].title, 'Theme check')
+  assert.equal(events.at(-1).summary.title, 'Theme check')
+  await assert.rejects(pg.update(t.id, { title: 'x', effort: 'low' }), /Pick an agent/)
+})
+
 // ---------- scratch folders, on a real git folder ----------
 
 test('scratch folder: an empty git repo with one commit, private; setUp writes and takes back', async () => {

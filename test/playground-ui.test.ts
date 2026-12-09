@@ -197,4 +197,33 @@ test('playground page: trash in the header on a computer, ⋯ › Delete on a ph
   assert.match(page, /dialog\(\{\s*title: 'Delete this test\?'[^\n]*danger: true/)
   assert.match(page, /api\('DELETE', `\/playground\/tests\/\$\{encodeURIComponent\(t\.id\)\}`\)/)
   assert.match(page, /PG\.nextAfterDelete\(tests, t\.id\)/)
+  assert.match(page, /function deleteTest\(\) \{\s*if \(P\.test\) askDelete\(P\.test, headerDeleted\)/)
+})
+
+test('the list of tests keeps newest first as tests are made, renamed or sent to, and drops deleted ones', () => {
+  const list = [{ id: 'pg_b', title: 'B', updatedAt: '2026-12-09T10:00:00Z', preview: 'hi' }, { id: 'pg_a', title: 'A', updatedAt: '2026-12-09T09:00:00Z' }]
+  assert.deepEqual(pg.listWith(list, { id: 'pg_a', title: 'A2', updatedAt: '2026-12-09T11:00:00Z' }).map((t: any) => `${t.id}:${t.title}`), ['pg_a:A2', 'pg_b:B'])
+  assert.equal(pg.listWith(list, { id: 'pg_b', title: 'Renamed', updatedAt: '2026-12-09T10:00:00Z' })[0].preview, 'hi')
+  assert.deepEqual(pg.listWith(list, { id: 'pg_c', title: 'New', updatedAt: '2026-12-09T12:00:00Z' }).map((t: any) => t.id), ['pg_c', 'pg_b', 'pg_a'])
+  assert.deepEqual(pg.listWith(null, { id: 'pg_c', updatedAt: 'x' }).map((t: any) => t.id), ['pg_c'])
+  assert.deepEqual(pg.listWithout(list, 'pg_b').map((t: any) => t.id), ['pg_a'])
+  assert.deepEqual(pg.listWithout(null, 'pg_b'), [])
+})
+
+test('playground opens on a list like the Chat list: same rows, ⋯ › Rename / Delete, + for a new test', () => {
+  const page = read('playground-page.js')
+  const app = read('app.js')
+  const css = read('styles.css')
+  assert.match(page, /listing: true/)
+  assert.match(page, /h\('div', \{ class: 'chat-row' \+/)
+  assert.match(page, /class: 'row-more', 'aria-label': `Rename or delete/)
+  assert.match(page, /'Rename'[\s\S]*askDelete\(t, listDeleted\)/)
+  assert.match(page, /api\('PATCH', `\/playground\/tests\/\$\{encodeURIComponent\(t\.id\)\}`, \{ title \}\)/)
+  assert.doesNotMatch(page, /disabled: true, 'aria-label': 'Past runs/)
+  assert.match(page, /'aria-label': 'All tests', title: 'All tests', onclick: showList/)
+  assert.match(page, /class: 'pg-icon pg-narrow', 'aria-label': 'All tests', onclick: showList/)
+  assert.match(page, /window\.newPlaygroundTest = newFromList/)
+  assert.match(app, /tab === 'playground'\) actions\.append\(h\('button', \{ class: 'hbtn accent', 'aria-label': 'New test'/)
+  assert.match(css, /body\.on-playground:not\(\.pg-listing\) \.topbar \{ display: none \}/)
+  assert.match(css, /#chats, \.pg-list \{/)
 })

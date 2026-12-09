@@ -3416,6 +3416,7 @@ function setTab(tab) {
   actions.replaceChildren()
   if (isTool) actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New', onclick: () => openTool(null, S.toolKind) }, svg(ICON.plus)))
   if (tab === 'chat') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New chat', onclick: newChat }, svg(ICON.plus)))
+  if (tab === 'playground') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New test', onclick: () => window.newPlaygroundTest?.() }, svg(ICON.plus)))
   if (tab === 'assistant') actions.append(h('button', { class: 'bell', 'aria-label': 'Needs you', onclick: openBell }, svg(ICON.bell), h('b', { class: 'badge', id: 'bell-count', hidden: true })))
   if (tab === 'assistant') { markSeen(); S.assistant.end.toEnd() }
   if (tab === 'workers') loadWorkers()
