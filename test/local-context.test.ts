@@ -13,7 +13,7 @@ import { LocalTurns } from '../src/adapters/local-turns.ts'
 import { CodexContext } from '../src/adapters/codex-context.ts'
 import { codexConfig } from '../src/adapters/codex-acp.ts'
 import { LocalContextFit } from '../src/app/local-context.ts'
-import { breakdown, fits, overflowOf, tokensOf, type ContextSizes } from '../src/domain/context-budget.ts'
+import { breakdown, fits, nearlyFull, overflowOf, tokensOf, type ContextSizes } from '../src/domain/context-budget.ts'
 import { verifiedTools, type LiteLlmEntry } from '../src/domain/local-models.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
 
@@ -212,4 +212,10 @@ test("Codex's start-up is measured from its config, skills, AGENTS.md files and 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('the Assistant hands off at three quarters of its window, and never on an unknown window', () => {
+  assert.equal(nearlyFull(74_999, 100_000), false)
+  assert.equal(nearlyFull(75_000, 100_000), true)
+  assert.equal(nearlyFull(5, 0), false)
 })

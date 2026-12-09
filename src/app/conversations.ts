@@ -13,12 +13,13 @@ import { questionLine, readNeeds, reaskPrompt, type InboxItem } from '../domain/
 import { MAX_FILE_BYTES, attachmentIds, type Attachment, type StoredAttachment } from '../domain/attachments.ts'
 import { DEFAULT_MACHINE, machines, type Where } from '../domain/places.ts'
 import type {
-  ApprovalDecision, ApprovalRequest, AttachmentStore, ChatStore, EngineEvent, FleetLog, FleetModeStore, HomeFolders, InboxStore, KeyValue, Notice, NoticeLog, OneShot, Steer, TurnEngine,
+  ApprovalDecision, ApprovalRequest, AttachmentStore, ChatStore, EngineEvent, FleetLog, FleetModeStore, HomeFolders, InboxStore, KeyValue, Notice, NoticeLog, OneShot, Steer, TraceSignal, TurnEngine,
   TurnRequest, TurnResult,
 } from '../ports.ts'
 import { offeredChoices } from '../ports.ts'
 import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
 import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.ts'
+import { nearlyFull } from '../domain/context-budget.ts'
 
 /** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
 interface TurnTrace {
@@ -82,6 +83,20 @@ export function freshStart(fleet: FleetNotes | null | undefined): string {
   return `(New assistant conversation, reached through Limeade. Before anything else, run ${fleet.fleet} digest` +
     `${fleet.handoff ? ` and read ${fleet.handoff}` : ''} to pick up where the last assistant left off.)\n\n`
 }
+
+/**
+ * The Assistant's last turn in a session, on an engine other than Claude Code, when its context is nearly
+ * full: save what matters and write the handoff the next session reads.
+ */
+export function handoffPrompt(fleet: FleetNotes | null | undefined, percent: number): string {
+  const where = fleet?.handoff ? ` and write your handoff to ${fleet.handoff}` : ''
+  return `(From Limeade: your context is ${percent}% full, so a fresh session takes over after this turn. Don't start new work. ` +
+    `Run the wrap-up skill to save what's worth keeping${where}, so the next session can pick up where you left off. ` +
+    'Then reply with one short line starting with [quiet].)'
+}
+
+/** Said in the thread when the hub started a fresh Assistant session because its context was nearly full. */
+export const HANDED_OFF = 'Context nearly full: a fresh session took over'
 
 /** Told to every worker the hub runs, on top of its persona. */
 export const WORKER_NOTE = [
@@ -847,14 +862,20 @@ export class Conversations extends EventEmitter {
     return files
   }
 
+  /** Runs one turn; true when it finished without an error. `handingOff`: the Assistant's handoff turn. */
   private async runTurn(
     id: string, source: Source, prompt: string, events: readonly FleetEvent[], userMessageId: string | undefined, attachments: readonly StoredAttachment[],
-  ): Promise<void> {
+    handingOff = false,
+  ): Promise<boolean> {
     const chat = this.get(id)
     const parsed = parseModelId(chat.model)
     const replyId = randomUUID()
     const isAssistant = chat.kind === 'assistant'
     const said = prompt
+    // The Assistant off Claude Code: the hub watches how full its context gets (Claude Code hands off by itself).
+    const watchContext = isAssistant && (chat.agent ?? 'claude') !== 'claude'
+    let context: { used: number; size: number } | null = null
+    let finished: AgentResult | null = null
     if (isAssistant) {
       // Owed work rides on every turn, whatever woke it, so an acked event can't hide it.
       const header = this.owed ? await this.owed().catch(() => '') : ''
@@ -908,7 +929,7 @@ export class Conversations extends EventEmitter {
           ...(chat.worker && this.d.workerTurnTimeoutMs ? { timeoutMs: this.d.workerTurnTimeoutMs } : {}),
           signal,
           onEvent,
-          ...(trace.tap ? { onTrace: trace.tap.signal } : {}),
+          ...(watchContext ? { onTrace: (s: TraceSignal) => { if (s.type === 'usage') context = s; trace.tap?.signal(s) } } : trace.tap ? { onTrace: trace.tap.signal } : {}),
           // It runs on without the hub: remember how to pick it up after a restart.
           onStart: (handle) => {
             this.kept.add(id)
@@ -924,8 +945,24 @@ export class Conversations extends EventEmitter {
       const result = await attempt(session)
       const lost = result.sessionLost && !this.closing
       if (lost) this.kept.delete(id)
-      return { ...(lost ? await attempt(null) : result), agent: agentOfEngine(key) }
+      finished = { ...(lost ? await attempt(null) : result), agent: agentOfEngine(key) }
+      return finished
     })
+    const full = context as { used: number; size: number } | null
+    if (watchContext && !handingOff && !this.closing && full && nearlyFull(full.used, full.size)) await this.handOff(Math.round((100 * full.used) / full.size))
+    return !!finished && !(finished as AgentResult).error
+  }
+
+  /**
+   * The Assistant's context is nearly full (after a turn, before anything queued runs): it writes its handoff
+   * in one more turn, then the next turn starts a fresh session that reads it. A failed handoff still starts fresh.
+   */
+  private async handOff(percent: number): Promise<void> {
+    const ok = await this.runTurn(ASSISTANT_ID, 'system', handoffPrompt(this.d.fleetNotes, percent), [], undefined, [], true)
+    if (this.closing) return
+    if (!ok) console.error(`assistant handoff at ${percent}% context didn't finish; starting a fresh session anyway`)
+    await this.save(ASSISTANT_ID, (c) => ({ ...c, claudeSession: null }))
+    await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'system', HANDED_OFF))
   }
 
   /** A turn an earlier hub started, still running in its keeper: follow it to the end like any other. */

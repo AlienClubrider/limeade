@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Conversations, RESTARTED, WORKER_NOTE, assistantNote, freshStart, type FleetNotes } from '../src/app/conversations.ts'
+import { Conversations, HANDED_OFF, RESTARTED, WORKER_NOTE, assistantNote, freshStart, handoffPrompt, type FleetNotes } from '../src/app/conversations.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { FleetMode } from '../src/domain/fleet.ts'
 import type { ChatStore, Notice, NoticeLog, OneShot, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
@@ -1257,4 +1257,85 @@ test('a message sent into a kept turn that comes back after a hub restart runs o
   await idle(c2, 'assistant')
   assert.deepEqual(after.calls.map((x) => x.prompt), ['use the staging db'])
   assert.deepEqual(store.get('assistant')!.queuedTurns, [])
+})
+
+/** Codex replying as the Assistant, reporting `used` of a 100k window after each turn. */
+function codexAt(used: (req: TurnRequest) => number, fail?: (req: TurnRequest) => boolean) {
+  return new FakeEngine(async (r) => {
+    r.onTrace?.({ type: 'usage', at: 0, used: used(r), size: 100_000 })
+    if (fail?.(r)) throw new Error('handoff broke')
+    return { text: `codex: ${r.prompt.slice(-20)}`, sessionId: 'thread-1' }
+  })
+}
+
+test('the Assistant on Codex hands off by itself when its context is nearly full, before a queued message runs', async () => {
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  const codex = new FakeEngine(async (r) => {
+    if (r.prompt.endsWith('one')) await held
+    r.onTrace?.({ type: 'usage', at: 0, used: r.prompt.endsWith('one') ? 80_000 : 10_000, size: 100_000 })
+    return { text: '[quiet] ok', sessionId: 'thread-1' }
+  })
+  const { c } = setup({ codex, codexLocal: codex })
+  await c.update('assistant', { agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  await c.send('assistant', 'one')
+  await c.send('assistant', 'two') // queued behind the running turn
+  release()
+  await idle(c, 'assistant')
+  assert.equal(codex.calls.length, 3)
+  assert.equal(codex.calls[1]!.prompt, handoffPrompt(SCRIPTS, 80))
+  assert.equal(codex.calls[1]!.sessionId, 'thread-1') // written in the full session
+  assert.match(codex.calls[1]!.prompt, /wrap-up.*~\/\.claude\/handoffs\/assistant\.md/)
+  // His queued message runs in a fresh session that reads the digest and the handoff.
+  assert.equal(codex.calls[2]!.sessionId, null)
+  assert.equal(codex.calls[2]!.prompt, `${freshStart(SCRIPTS)}two`)
+  assert.equal(c.get('assistant').messages.filter((m) => m.text === HANDED_OFF).length, 1)
+  // Not full any more: no second handoff.
+  await c.send('assistant', 'three')
+  await idle(c, 'assistant')
+  assert.equal(codex.calls.length, 4)
+})
+
+test('no automatic handoff below the line, on Claude Code, or for a worker on Codex', async () => {
+  const claude = new FakeEngine(async (r) => {
+    r.onTrace?.({ type: 'usage', at: 0, used: 95_000, size: 100_000 })
+    return { text: 'ok', sessionId: 'sess-1' }
+  })
+  const codex = codexAt(() => 74_000)
+  const { c } = setup({ claude, codex })
+  await c.send('assistant', 'hi')
+  await idle(c, 'assistant')
+  assert.equal(claude.calls.length, 1)
+  await c.update('assistant', { agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  await c.send('assistant', 'hi')
+  await idle(c, 'assistant')
+  assert.equal(codex.calls.length, 1)
+  const full = codexAt(() => 99_000)
+  const w = setup({ codex: full })
+  const chat = await w.c.create({ agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  await w.c.send(chat.id, 'job')
+  await idle(w.c, chat.id)
+  assert.equal(full.calls.length, 1)
+})
+
+test('a failed handoff still starts a fresh session', async () => {
+  const codex = codexAt(() => 90_000, (r) => r.prompt.startsWith('(From Limeade'))
+  const { c } = setup({ codex })
+  await c.update('assistant', { agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  const errors: unknown[] = []
+  const was = console.error
+  console.error = (...a: unknown[]) => void errors.push(a)
+  try {
+    await c.send('assistant', 'one')
+    await idle(c, 'assistant')
+  } finally {
+    console.error = was
+  }
+  assert.equal(codex.calls.length, 2)
+  assert.equal(c.get('assistant').claudeSession, null)
+  assert.equal(c.get('assistant').messages.at(-1)!.text, HANDED_OFF)
+  assert.equal(errors.length, 1)
+  await c.send('assistant', 'two')
+  await idle(c, 'assistant')
+  assert.equal(codex.calls[2]!.sessionId, null)
 })

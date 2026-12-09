@@ -73,3 +73,11 @@ export function overflowOf(text: string | undefined): Overflow | null {
   const m = /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/i.exec(text)
   return m ? { requested: Number(m[1]), window: Number(m[2]) } : null
 }
+
+/** How full the Assistant's context may get (of its window) before a fresh session takes over (non-Claude Code engines). */
+export const HANDOFF_AT = 0.75
+
+/** Whether context in use (tokens, as the engine reported it) is past HANDOFF_AT of its window. */
+export function nearlyFull(used: number, window: number): boolean {
+  return window > 0 && used / window >= HANDOFF_AT
+}
