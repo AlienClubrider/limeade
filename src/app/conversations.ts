@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import {
-  ASSISTANT_ID, afterCut, openMarkdownFrom, dropTags, handoverPrompt, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
+  ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, handoverPrompt, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
 import { eventMarker, eventsToWake, noticeKindFor, noticeTitle, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
@@ -623,8 +623,8 @@ export class Conversations extends EventEmitter {
   /** The running turn's reply so far, as it lands above a message he sent into it: tags off, no notification. */
   private partReply(id: string, live: LiveText): Message {
     const parts = turnParts(live.text, live.steps)
-    const notes = parts.notes.map((n) => ({ ...n, text: dropTags(n.text).trim() })).filter((n) => n.text)
-    const unquiet = readQuiet(parts.reply)
+    const notes = parts.notes.map((n) => ({ ...n, text: dropTags(dropDirectives(n.text)).trim() })).filter((n) => n.text)
+    const unquiet = readQuiet(dropDirectives(parts.reply))
     const text = dropTags(id === ASSISTANT_ID ? readNeeds(unquiet.text).text : unquiet.text)
     return {
       ...this.newMessage('assistant', live.source, text),
@@ -1053,14 +1053,14 @@ export class Conversations extends EventEmitter {
     const isAssistant = chat.kind === 'assistant'
     // Updates it wrote on the way stay apart from the reply, which is only its last words.
     const parts = turnParts(t.said, steps, result.text)
-    const notes = parts.notes.map((n) => ({ ...n, text: dropTags(n.text).trim() })).filter((n) => n.text)
+    const notes = parts.notes.map((n) => ({ ...n, text: dropTags(dropDirectives(n.text)).trim() })).filter((n) => n.text)
     // An agent's own and local models share its session, so switching models keeps the conversation.
     // A chat-only local model has no session and leaves it alone.
     const agent = result.agent ?? 'claude'
     if (result.sessionId && (result.sessionId !== chat.claudeSession || agent !== (chat.sessionAgent ?? 'claude'))) {
       await this.save(id, ({ sessionAgent: _, ...c }) => ({ ...c, claudeSession: result.sessionId, ...(agent !== 'claude' ? { sessionAgent: agent } : {}) }))
     }
-    const unquiet = readQuiet(parts.reply)
+    const unquiet = readQuiet(dropDirectives(parts.reply))
     const quiet = unquiet.quiet
     const read = isAssistant ? readNeeds(unquiet.text) : { text: unquiet.text, needs: null }
     const { needs } = read

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { afterCut, openMarkdownFrom, turnParts, cliPermissionMode, dropTags, notificationText, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
+import { afterCut, openMarkdownFrom, turnParts, cliPermissionMode, dropDirectives, dropTags, notificationText, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
 import { eventMarker, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, parseFleetMode, workerName } from '../src/domain/fleet.ts'
 import { claudeGroup, claudeLabel, historyFor, LOCAL_HISTORY, localGroups, localLabel, parseModelId } from '../src/domain/models.ts'
 import { alwaysLabel, claudeArgs, endpointEnv } from '../src/adapters/claude-cli.ts'
@@ -273,6 +273,22 @@ test('dropTags: tags opening any paragraph go; tags in a sentence or in code sta
   assert.equal(dropTags('Start a reply with [quiet] when\n[quiet] mid-paragraph stays'), 'Start a reply with [quiet] when\n[quiet] mid-paragraph stays')
   assert.equal(dropTags('Example:\n\n```\n[quiet] Routine\n\n[quiet] Done\n```'), 'Example:\n\n```\n[quiet] Routine\n\n[quiet] Done\n```')
   assert.equal(dropTags('> [quiet] quoted'), '> [quiet] quoted')
+})
+
+test('dropDirectives: the browser-complete directive goes, its prose and order stay; code, sentences and other "::" text stay (#27)', () => {
+  const d = '::browser-complete{title="Stopped browser access attempt"}'
+  assert.equal(dropDirectives(`${d}\nI'll check the available connection and use that route.`), "I'll check the available connection and use that route.")
+  assert.equal(dropDirectives(`First.\n\n${d}\n\nThen this.`), 'First.\n\n\nThen this.')
+  assert.equal(dropDirectives(`${d} Back to the plan.`), 'Back to the plan.')
+  assert.equal(dropDirectives('::browser-complete{title="a } in it"}\nOk'), 'Ok')
+  assert.equal(dropDirectives('::browser-complete{}'), '')
+  assert.equal(dropDirectives(d).trim(), '')
+  const code = `Looks like:\n\n\`\`\`\n${d}\n\`\`\``
+  assert.equal(dropDirectives(code), code)
+  assert.equal(dropDirectives(`It writes ${d} when done.`), `It writes ${d} when done.`)
+  for (const kept of ['::note{x="y"}', '::browser-start{title="t"}', '::browser-complete is the name', 'std::vector<int>', '> ::browser-complete{title="q"}']) {
+    assert.equal(dropDirectives(kept), kept)
+  }
 })
 
 test('replySlot: a running turn\'s reply goes above the messages still waiting, else at the end', () => {

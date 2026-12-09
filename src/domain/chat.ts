@@ -392,6 +392,30 @@ export function dropTags(text: string): string {
 }
 
 /**
+ * Control directives an engine's tools write into the reply for their own app (#27), such as
+ * `::browser-complete{title="…"}` when browser use ends. Only these named ones, at the start of a line;
+ * public/live-turn.js knows the same names.
+ */
+const DIRECTIVE_AT_START = /^([ \t]*)::browser-complete(?:\{(?:"[^"\n]*"|[^}"\n])*\})[ \t]*/
+
+/**
+ * The reply without its engine's control directives: a directive on a line of its own goes with its
+ * line, one in front of prose leaves the prose. Code blocks, directives inside a sentence and any
+ * other "::" text stay. public/live-turn.js does the same to the text while it streams.
+ */
+export function dropDirectives(text: string): string {
+  const out: string[] = []
+  let fenced = false
+  for (const line of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced
+    const bare = fenced ? line : line.replace(DIRECTIVE_AT_START, '$1')
+    if (bare !== line && !bare.trim()) continue
+    out.push(bare)
+  }
+  return out.join('\n')
+}
+
+/**
  * Where a running turn's reply goes in the thread: above the messages still waiting their turn (sent
  * while it ran), so what was already on screen keeps its order. At the end when nothing waits.
  */

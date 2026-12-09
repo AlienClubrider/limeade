@@ -58,17 +58,32 @@
    */
   const TAG = /^([ \t]*)(\[(?:quiet|needs you)\][ \t]*)+/i
   const TAG_NAMES = ['[quiet]', '[needs you]']
+  /**
+   * An engine's control directives at the start of a line (#27), as the hub drops them (dropDirectives):
+   * only these names; a line of its own goes, prose after one stays. One still arriving in pieces
+   * ("::brow", '::browser-complete{title="Sto') shows as nothing until it is whole.
+   */
+  const DIRECTIVE = /^([ \t]*)::browser-complete(?:\{(?:"[^"\n]*"|[^}"\n])*\})[ \t]*/
+  const DIRECTIVE_NAMES = ['::browser-complete']
+  const partDirective = (line) => {
+    const t = line.trimStart()
+    if (!t) return false
+    return DIRECTIVE_NAMES.some((d) => d.startsWith(t) || (t.startsWith(`${d}{`) && !DIRECTIVE.test(t)))
+  }
   const untag = (s) => {
     const out = []
     let fenced = false
     let starts = true
     for (const line of s.split('\n')) {
       if (/^\s*(```|~~~)/.test(line)) fenced = !fenced
-      const bare = !fenced && starts ? line.replace(TAG, '$1') : line
+      const plain = fenced ? line : line.replace(DIRECTIVE, '$1')
+      if (plain !== line && !plain.trim()) continue
+      const bare = !fenced && starts ? plain.replace(TAG, '$1') : plain
       if (bare !== line && !bare.trim()) continue
       out.push(bare)
       starts = !line.trim()
     }
+    if (!fenced && out.length && partDirective(out[out.length - 1])) out.pop()
     const rest = out.join('\n').trim()
     if (fenced) return rest
     const para = rest.split(/\n[ \t]*\n/)

@@ -713,6 +713,39 @@ test('a turn with several progress updates lands them apart from its reply, whic
   assert.deepEqual(notices.items.map((n) => n.body), ['Done: open diagram.svg in Files.'])
 })
 
+test('a browser-complete directive never shows in the thread, saved history or notifications; one alone leaves nothing (#27)', async () => {
+  const d = '::browser-complete{title="Stopped browser access attempt"}'
+  let said = ''
+  const claude = new FakeEngine(async (r) => {
+    const say = (text: string) => { said += text; r.onEvent({ type: 'text', text }) }
+    if (r.prompt === 'only') {
+      say(d)
+      return { text: said, sessionId: 's' }
+    }
+    say('Opening the page.')
+    r.onEvent({ type: 'step', step: { tool: 'Browser', text: 'open' } })
+    say(`\n\n${d}`)
+    r.onEvent({ type: 'step', step: { tool: 'Browser', text: 'close' } })
+    say(`\n\n${d}\nI'll check the available connection and use that route.`)
+    return { text: said, sessionId: 's' }
+  })
+  const { c, store, notices } = setup({ claude })
+  await c.send('assistant', 'look it up')
+  await idle(c, 'assistant')
+  const reply = c.get('assistant').messages.at(-1)!
+  assert.equal(reply.text, "I'll check the available connection and use that route.")
+  assert.deepEqual(reply.notes, [{ text: 'Opening the page.', before: 0 }])
+  assert.ok(!JSON.stringify([...store.list()]).includes('::browser'))
+  assert.deepEqual(notices.items.map((n) => n.body), ["I'll check the available connection and use that route."])
+  said = ''
+  const before = c.get('assistant').messages.length
+  await c.send('assistant', 'only')
+  await idle(c, 'assistant')
+  const alone = c.get('assistant').messages.slice(before).filter((m) => m.role === 'assistant')
+  assert.deepEqual(alone.map((m) => [m.text, m.notes ?? null, m.steps?.length ?? 0]), [['', null, 0]])
+  assert.equal(notices.items.length, 1)
+})
+
 test('a chat on Codex runs its own models in Codex and local models in Codex too', async () => {
   const codex = new FakeEngine(async (r) => ({ text: `codex: ${r.prompt}`, sessionId: 'thread-1' }))
   const codexLocal = new FakeEngine(async (r) => ({ text: `codex local: ${r.prompt}`, sessionId: 'thread-1' }))

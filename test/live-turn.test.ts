@@ -173,3 +173,27 @@ test('live turn: a reply being written never shows half done; "Writing…" shows
   assert.doesNotMatch(paint, /liveTurn\.split\(/)
   assert.match(app, /writing \? 'Writing' :/)
 })
+
+test('live turn: the browser-complete directive never shows, even split across pieces at any point, and code keeps it (#27)', () => {
+  const d = '::browser-complete{title="Stopped browser access attempt"}'
+  const full = `${d}\nI'll check the available connection and use that route.`
+  // Every way the stream could cut it: the text so far never shows any of the directive.
+  for (let i = 1; i <= full.length; i++) {
+    const so = liveTurn.split(full.slice(0, i), [])
+    assert.ok(!so.now.includes('::'), JSON.stringify(full.slice(0, i)))
+    assert.ok("I'll check the available connection and use that route.".startsWith(so.now), so.now)
+  }
+  // Pieces put together by where they go, as the page does.
+  let have = ''
+  for (const text of ['::brow', 'ser-complete{title="Stopp', 'ed browser access attempt"}\nI\'ll', ' check.']) {
+    have = liveTurn.addPiece(have, text, have.length)
+    assert.ok(!liveTurn.split(have, []).now.includes('::'))
+  }
+  assert.deepEqual(liveTurn.split(have, []), { notes: [], now: "I'll check." })
+  // Before a step, as an update on the way: a directive-only update leaves no note.
+  assert.deepEqual(liveTurn.split(`${d}\nLooking.`, [{ tool: 'Bash', text: 'x', at: d.length + 9 }]), { notes: [{ before: 0, text: 'Looking.' }], now: '' })
+  assert.deepEqual(liveTurn.split(`${d}\n`, [{ tool: 'Bash', text: 'x', at: d.length + 1 }]), { notes: [], now: '' })
+  const code = `Looks like:\n\n\`\`\`\n${d}\n\`\`\``
+  assert.deepEqual(liveTurn.split(code, []), { notes: [], now: code })
+  for (const kept of ['std::vector', '::note{x="y"}', `It writes ${d}`, 'Ratio 3:']) assert.deepEqual(liveTurn.split(kept, []), { notes: [], now: kept })
+})
