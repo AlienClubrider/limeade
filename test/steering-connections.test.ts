@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { acpCapabilities, checkDefinition, steeringStatus, type AgentDefinition, type Discovered } from '../src/domain/agent-registry.ts'
-import { idsAt, initializeParams, negotiate, valueAt, waitingIds, type SteeringProtocol } from '../src/domain/steering.ts'
+import { agentIdsAt, fillTemplate, idsAt, initializeParams, negotiate, valueAt, waitingIds, type SteeringProtocol } from '../src/domain/steering.ts'
 import { RegistryAcp, probeAcp } from '../src/adapters/registry-acp.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from '../src/adapters/agent-definitions.ts'
 import { Bin } from '../src/adapters/agent-shelves.ts'
@@ -328,3 +328,51 @@ test('an agent that advertises a steering extension nobody set up is named in th
   assert.equal(s.state, 'off')
   assert.match(acpCapabilities(def({ steering: undefined }), d).steering.note!, /it advertises 'com.example.engine\/steering': describe it in a steering block/)
 })
+
+// ---------- the agent's ids keep their JSON type (issue #29) ----------
+
+test('agent ids keep their JSON type for sending back; comparison keys are text', () => {
+  assert.deepEqual(agentIdsAt({ inputId: 1 }, '/inputId'), [1])
+  assert.deepEqual(agentIdsAt({ ids: [1, 'in-2', '', null, {}] }, '/ids'), [1, 'in-2'])
+  assert.deepEqual(idsAt({ ids: [1, 'in-2'] }, '/ids'), ['1', 'in-2'])
+  const ret = block().return!
+  assert.deepEqual(fillTemplate(ret.params, { session: 's', agentInput: 1 }), { sessionId: 's', connectionId: undefined, requestId: undefined, inputId: 1 })
+  assert.deepEqual(fillTemplate(ret.params, { session: 's', agentInput: 'in-1' }), { sessionId: 's', connectionId: undefined, requestId: undefined, inputId: 'in-1' })
+})
+
+for (const [kind, numericIds, first] of [['numeric', true, 1], ['string', false, 'in-1']] as const) {
+  test(`${kind} agent ids: accepted, then delivered by a notice naming them`, async () => {
+    const { turn } = rig({ numericIds, updates: [{ ms: 300, status: 'delivered' }] })
+    const t = await turn({ steers: ['m-1'] })
+    assert.deepEqual(t.took, [true])
+    assert.deepEqual(t.log.filter((x) => x.notice).map((x) => x.notice.inputIds), [[first]])
+    assert.equal(sent(t.log, '_example/steers/return').length, 0)
+  })
+
+  test(`${kind} agent ids: accepted is not delivered; the return sends the id in its own JSON type`, async () => {
+    const { turn } = rig({ numericIds, atEnd: 'deferred' })
+    const t = await turn({ steers: ['m-1'] })
+    // Only accepted, then deferred: never delivered, so Limeade has it back once the agent returns it.
+    assert.deepEqual(t.took, [false])
+    const ret = sent(t.log, '_example/steers/return')
+    assert.equal(ret.length, 1)
+    assert.equal(ret[0].params.inputId, first)
+    assert.deepEqual(t.log.filter((x) => x.notice?.status === 'returned').map((x) => x.notice.inputIds), [[first]])
+  })
+
+  test(`${kind} agent ids: a held input is kept with its type and handed back on the reopened session`, async () => {
+    const h = rig({ numericIds, atEnd: 'deferred', returnRefused: true })
+    const t1 = await h.turn({ steers: ['m-1'] })
+    assert.deepEqual(t1.took, [true])
+    assert.equal(h.state.remembered?.steeringHeld?.[0]?.agentInput, first)
+    h.state.conn = { numericIds }
+    const t2 = await h.turn({ prompt: 'next', sessionId: t1.r.sessionId })
+    assert.equal(t2.r.error, undefined)
+    const ret = sent(t2.log, '_example/steers/return')
+    assert.equal(ret.length, 1)
+    assert.equal(ret[0].params.inputId, first)
+    assert.deepEqual(t2.log.filter((x) => x.notice?.status === 'returned').map((x) => x.notice.inputIds), [[first]])
+    assert.deepEqual(t2.returned, ['m-1'])
+    assert.equal(h.state.remembered?.steeringHeld, undefined)
+  })
+}

@@ -21,7 +21,8 @@
 //                        (JSON): { version (what it speaks, default 1), steer: status its steer answer gives
 //                        (default accepted), updates: [{ ms, status }] sent per input as session_info_update
 //                        (inputIds batched when given at the same ms), atEnd: carried | deferred (what an input
-//                        still accepted becomes when the turn ends), returnRefused, crashOnSteer, forgetOnCrash }.
+//                        still accepted becomes when the turn ends), returnRefused, crashOnSteer, forgetOnCrash,
+//                        numericIds (its input ids are JSON numbers; a return naming one as text is invalid params) }.
 //                        See connSteer below.
 // A prompt with "permit" asks permission first and says which option came back; "slow" streams for a while
 // (and stops on session/cancel); "env" says $FAKE_AGENT_SECRET. Every request goes to $FAKE_AGENT_DIR/log.jsonl.
@@ -264,6 +265,11 @@ function connSteer(msg) {
     return true
   }
   if (msg.method === '_example/steers/return') {
+    // Its ids have one JSON type: the other one is invalid params, as a typed protocol would say.
+    if (typeof p.inputId !== (conn.numericIds ? 'number' : 'string')) {
+      out({ id: msg.id, error: { code: -32602, message: `Invalid params: inputId must be a ${conn.numericIds ? 'number' : 'string'}` } })
+      return true
+    }
     const input = inputs.get(p.inputId) ?? (session?.waiting ?? []).find((w) => w.inputId === p.inputId)
     const ok = !conn.returnRefused && input && (input.status === 'deferred' || input.status === 'accepted')
     if (!ok) out({ id: msg.id, result: { returned: [] } })
@@ -284,7 +290,7 @@ function connSteer(msg) {
   }
   if (!turn) return refuse('no_active_turn')
   if (p.expectedTurnId !== turn.id) return refuse('turn_mismatch')
-  const input = { id: `in-${++nextInput}`, text, turnId: turn.id, status: 'accepted' }
+  const input = { id: conn.numericIds ? ++nextInput : `in-${++nextInput}`, text, turnId: turn.id, status: 'accepted' }
   inputs.set(input.id, input)
   if (conn.crashOnSteer) {
     // It dies holding the input: a reopened session lists it, unless it forgot.

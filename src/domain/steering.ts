@@ -70,8 +70,8 @@ export type SteeringState = 'off' | 'invalid' | 'configured' | 'negotiated' | 'u
 /** A message whose agent stopped unexpectedly while it held it: checked on that session's next connection. */
 export interface HeldSteer {
   messageId: string
-  /** The agent's id for it. */
-  agentInput: string
+  /** The agent's id for it, as the agent gave it (a number stays a number). */
+  agentInput: AgentInputId
   /** The agent's session it went to. */
   sessionId: string
   at: string
@@ -130,11 +130,24 @@ export function valueAt(obj: unknown, path: string): unknown {
   return cur
 }
 
-/** Ids at a path: a list of them, or one; empty when there are none. */
-export function idsAt(obj: unknown, path: string): string[] {
+/**
+ * An agent's id for an input, as it gave it: text or a number. Sent back as it came (issue #29: a protocol may
+ * want a JSON number); compared by idKey, so 1 and "1" name the same input.
+ */
+export type AgentInputId = string | number
+/** The comparison key of an agent's id. */
+export const idKey = (id: AgentInputId) => String(id)
+
+/** Agent ids at a path, with their JSON type kept: a list of them, or one; empty when there are none. */
+export function agentIdsAt(obj: unknown, path: string): AgentInputId[] {
   const v = valueAt(obj, path)
-  const one = (x: unknown) => (typeof x === 'string' && x) || (typeof x === 'number' ? String(x) : '')
-  return (Array.isArray(v) ? v.map(one) : [one(v)]).filter(Boolean)
+  const one = (x: unknown): AgentInputId | null => (typeof x === 'string' && x) || (typeof x === 'number' && Number.isFinite(x) ? x : null)
+  return (Array.isArray(v) ? v.map(one) : [one(v)]).filter((x): x is AgentInputId => x !== null)
+}
+
+/** Ids at a path as comparison keys (idKey): a list of them, or one; empty when there are none. */
+export function idsAt(obj: unknown, path: string): string[] {
+  return agentIdsAt(obj, path).map(idKey)
 }
 
 /** The ids of the inputs the agent keeps for its next turn, from a turnState answer. */
@@ -183,8 +196,8 @@ export interface SteerValues {
   connection?: string
   /** A fresh id for this request. */
   request?: string
-  /** The agent's id for the input (else Limeade's). */
-  agentInput?: string
+  /** The agent's id for the input (else Limeade's), in the JSON type the agent gave it. */
+  agentInput?: AgentInputId
 }
 
 /** A template with its placeholders ("$session", "$prompt", "$input", "$turn", "$connection", "$request", "$agentInput") filled in. */

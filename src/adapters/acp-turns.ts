@@ -11,6 +11,7 @@ import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { stepFor, type Step } from '../domain/chat.ts'
+import type { AgentInputId } from '../domain/steering.ts'
 import type { ApprovalDecision, ApprovalRequest, CallTokens, EngineEvent, SteerMessage, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { userContent } from './claude-cli.ts'
@@ -61,7 +62,7 @@ export interface AcpAgent {
   /** How the negotiation went on a turn's connection, for diagnostics. */
   steeringResult?(r: { state: 'negotiated' | 'unsupported' | 'failed'; detail?: string }): void
   /** A message its agent held when it stopped unexpectedly: kept until a later connection says whose it is. */
-  steerHeld?(h: { messageId: string; agentInput: string; sessionId: string }): void
+  steerHeld?(h: { messageId: string; agentInput: AgentInputId; sessionId: string }): void
   /** A later connection said whose a held message is (delivered: the agent's; returned: Limeade's). */
   steerReconciled?(messageId: string, outcome: 'delivered' | 'returned'): void
 }
@@ -483,7 +484,7 @@ export class AcpTurns implements TurnEngine {
             // Held: the agent stopped unexpectedly while it had it. Not run again now (it may still be the
             // agent's); the session's next connection checks it (steerReconciled).
             const isHeld = msg.outcome === 'held'
-            if (isHeld) this.agent.steerHeld?.({ messageId: msg.steered, agentInput: String(msg.agentInput ?? msg.steered), sessionId: String(msg.sessionId ?? session ?? '') })
+            if (isHeld) this.agent.steerHeld?.({ messageId: msg.steered, agentInput: typeof msg.agentInput === 'number' || typeof msg.agentInput === 'string' ? msg.agentInput : msg.steered, sessionId: String(msg.sessionId ?? session ?? '') })
             const took = msg.outcome === 'delivered' || isHeld
             const r = told.get(msg.steered)
             told.delete(msg.steered)

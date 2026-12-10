@@ -35,8 +35,8 @@ import { configOptionsOf, currentValues, discoveredFrom, modeIds, modelOption } 
 import { configProblem } from '../domain/agent-registry.ts'
 import { fillKeys, unsupportedFor } from '../domain/agent-mcp.ts'
 import {
-  agentOwns, canMove, conditionsProblem, fillTemplate, idsAt, initializeParams, isFinal, negotiate, readState, valueAt, waitingIds,
-  type SteerState, type SteerValues, type SteeringProtocol,
+  agentIdsAt, agentOwns, canMove, conditionsProblem, fillTemplate, idKey, idsAt, initializeParams, isFinal, negotiate, readState, valueAt, waitingIds,
+  type AgentInputId, type SteerState, type SteerValues, type SteeringProtocol,
 } from '../domain/steering.ts'
 
 /** The turn the hub hands the keeper in first.json. */
@@ -69,7 +69,7 @@ export interface AcpTurnSpec {
     /** Its steering protocol: on for this turn only once negotiated on this connection. */
     steering?: SteeringProtocol
     /** Messages an earlier connection's agent held when it stopped unexpectedly: checked on this one. */
-    held?: { id: string; agentInput: string }[]
+    held?: { id: string; agentInput: AgentInputId }[]
   }
 }
 
@@ -164,7 +164,7 @@ let promptAnswered = false
 /** Every message settled and the end written: whatever comes after is stale. */
 let steersSettled = false
 /** Each message the hub handed in: where it stands, the agent's own id for it, the turn it went to. */
-const ledger = new Map<string, { state: SteerState | 'sending'; agentId?: string; turn?: string }>()
+const ledger = new Map<string, { state: SteerState | 'sending'; agentId?: AgentInputId; turn?: string }>()
 let inFlight = 0
 /** Updates naming an id no message has yet, while a steer's answer (which tells it) is still coming. */
 let held: unknown[] = []
@@ -196,7 +196,10 @@ function steerUpdate(params: unknown) {
   const said = up.turnId ? valueAt(params, up.turnId) : undefined
   let unknown = false
   for (const key of keys) {
-    const id = [...ledger.keys()].find((k) => k === key || ledger.get(k)!.agentId === key)
+    const id = [...ledger.keys()].find((k) => {
+      const a = ledger.get(k)!.agentId
+      return k === key || (a !== undefined && idKey(a) === key)
+    })
     if (!id) {
       unknown = true
       continue
@@ -252,7 +255,7 @@ function steerVia(id: string, prompt: unknown[]) {
     } finally {
       inFlight--
     }
-    if (p.response.inputId) e.agentId = idsAt(r, p.response.inputId)[0]
+    if (p.response.inputId) e.agentId = agentIdsAt(r, p.response.inputId)[0]
     if (p.response.turnId) {
       const t = valueAt(r, p.response.turnId)
       if (typeof t === 'string' || typeof t === 'number') e.turn = String(t)
@@ -284,7 +287,7 @@ async function settleSteers(ms: number) {
     const agentInput = e.agentId ?? id
     try {
       const r = await within(request(p.return.method, fillTemplate(p.return.params ?? {}, { session: sessionId, input: id, agentInput, request: newRequestId(), ...(connection ? { connection } : {}) })), 10_000)
-      if (idsAt(r, p.return.returned).includes(agentInput)) settleOne(id, 'returned', 'handed back')
+      if (idsAt(r, p.return.returned).includes(idKey(agentInput))) settleOne(id, 'returned', 'handed back')
     } catch {}
   }
 }
@@ -333,7 +336,7 @@ async function endTurn(end: Record<string, unknown>) {
  * Messages an earlier connection's agent held when it stopped unexpectedly: the reopened session says
  * whether it still keeps each (it reads them first this turn: delivered) or not (Limeade's: returned).
  */
-async function reconcile(p: SteeringProtocol, before: { id: string; agentInput: string }[]) {
+async function reconcile(p: SteeringProtocol, before: { id: string; agentInput: AgentInputId }[]) {
   const stay = (reason: string) => before.forEach((h) => note({ reconciled: h.id, outcome: 'held', why: reason }))
   if (!negotiated) return stay("steering wasn't negotiated on this connection")
   // Handed back on this connection, where the agent can: Limeade's again.
@@ -342,7 +345,7 @@ async function reconcile(p: SteeringProtocol, before: { id: string; agentInput: 
     for (const h of before) {
       try {
         const r = await within(request(p.return.method, fillTemplate(p.return.params ?? {}, { session: sessionId!, input: h.id, agentInput: h.agentInput, request: newRequestId(), ...(connection ? { connection } : {}) })), 10_000)
-        if (idsAt(r, p.return.returned).includes(h.agentInput)) {
+        if (idsAt(r, p.return.returned).includes(idKey(h.agentInput))) {
           note({ reconciled: h.id, outcome: 'returned' })
           continue
         }
@@ -356,7 +359,7 @@ async function reconcile(p: SteeringProtocol, before: { id: string; agentInput: 
   try {
     const r = await within(request(p.turnState.method, fillTemplate(p.turnState.params ?? {}, { session: sessionId!, request: newRequestId(), ...(connection ? { connection } : {}) })), 10_000)
     const waiting = new Set(waitingIds(r, p.turnState.waiting))
-    for (const h of before) note({ reconciled: h.id, outcome: waiting.has(h.agentInput) ? 'delivered' : 'returned' })
+    for (const h of before) note({ reconciled: h.id, outcome: waiting.has(idKey(h.agentInput)) ? 'delivered' : 'returned' })
   } catch (err) {
     stay(`${p.turnState.method}: ${why(err)}`)
   }
