@@ -9,7 +9,7 @@ import { createConnection, createServer, type Server, type Socket } from 'node:n
 import { dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import {
-  INSIDE_PROXY_PORT, LINUX_SYSTEM, bwrapArgs, loopbackPorts, hostAllowed, installFolders, sandboxEnv, seatbeltProfile, seedPathProblem, seedPaths, stripConfig,
+  INSIDE_PROXY_PORT, LINUX_SYSTEM, bwrapArgs, loopbackPorts, hostAllowed, installFolders, sandboxEnv, scratchPaths, seatbeltProfile, seedPathProblem, seedPaths, stripConfig,
   type AgentSandboxSpec, type SandboxLayout,
 } from '../domain/acp-sandbox.ts'
 import { onPath } from './acp-turns.ts'
@@ -277,6 +277,14 @@ export class AcpSandbox {
     if (!existsSync(l.work)) throw new Error("the run's copy isn't there")
     await fs.mkdir(l.tmp, { recursive: true, mode: 0o700 })
     await seedHome(this.o.home, l.home, o.spec)
+    const scratch = scratchPaths(o.spec)
+    if (scratch.length && this.platform === 'darwin') throw new Error(`this agent writes ~/${scratch[0]} whatever its HOME, and macOS's sandbox can't give it a throwaway folder there`)
+    l.scratch = []
+    for (const [i, rel] of scratch.entries()) {
+      const from = join(runDir, 'scratch', String(i))
+      await fs.mkdir(from, { recursive: true, mode: 0o700 })
+      l.scratch.push({ from, at: join(this.o.home, rel) })
+    }
     const real = await fs.realpath(o.bin)
     l.readOnly = installFolders(o.bin, real, this.o.env.PATH ?? '', this.o.home)
     const proxy = new EgressProxy(o.spec.hosts, this.o.log)

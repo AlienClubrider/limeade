@@ -116,7 +116,11 @@ engine as their chats (`RegistryAcp` with `sandboxed`: the keeper starts the wra
   `home` the sign-in and config files it needs, relative to home. No `sandbox`: refused ("… its definition
   doesn't say what it needs inside the sandbox"). Plugin (adapter) agents run inside Limeade and are
   always refused. A `home` path under another tool's keys (`~/.ssh`, `~/.config` whole, `~/.codex/auth.json`,
-  the rest of `SECRET_PATHS`) is an error in the definition.
+  the rest of `SECRET_PATHS`) is an error in the definition. Optional `scratch`: home folders the agent
+  writes whatever HOME says (Tirion takes its file leases in `~/.local/share/Tirion`, found from the user
+  database); each gets an empty folder of the run's (`<run>/scratch/<n>`) bound at that path, before the
+  install folders and before `/home` goes read-only. macOS's Seatbelt can't put one folder in another's
+  place, so there a definition with `scratch` is refused when the run starts.
 - **Linux, bubblewrap**: `--unshare-all` (no network but its own loopback, its own PIDs), `--die-with-parent`,
   `--new-session`; `/usr`, `/etc` and the merged-usr links read-only; empty `/home`, `/tmp`, `/run`, `/var`,
   then remounted read-only; the agent's install folders (its command's folder and, for an npm package, the

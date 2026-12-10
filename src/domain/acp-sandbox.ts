@@ -14,6 +14,12 @@ export interface AgentSandboxSpec {
   hosts: string[]
   /** Files or folders under home it needs (its sign-in, its model settings), relative: ".gemini/oauth_creds.json". */
   home?: string[]
+  /**
+   * Folders under the real home the agent writes no matter what HOME says (Tirion's ".local/share/Tirion"):
+   * each gets an empty, throwaway folder of the run's at that path. Nothing of the real folder goes in or
+   * comes back. Linux only: Seatbelt can't put a folder in another's place.
+   */
+  scratch?: string[]
 }
 
 const HOST = /^(\*\.)?([a-z0-9-]+\.)*[a-z0-9-]+(:\d{1,5})?$/i
@@ -28,7 +34,7 @@ export function sandboxSpecProblems(raw: unknown): [string, string][] {
   const example = '{"hosts": ["generativelanguage.googleapis.com"], "home": [".gemini/oauth_creds.json"]}'
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [['sandbox', `sandbox is an object, like ${example}`]]
   const r = raw as Record<string, unknown>
-  for (const k of Object.keys(r)) if (k !== 'hosts' && k !== 'home') out.push([`sandbox.${k}`, `unknown field '${k}': sandbox has "hosts" (the model hosts it reaches) and "home" (files it needs from home)`])
+  for (const k of Object.keys(r)) if (k !== 'hosts' && k !== 'home' && k !== 'scratch') out.push([`sandbox.${k}`, `unknown field '${k}': sandbox has "hosts" (the model hosts it reaches), "home" (files it needs from home) and "scratch" (folders under home it must write)`])
   if (!Array.isArray(r.hosts) || !r.hosts.length) out.push(['sandbox.hosts', `hosts is required: the model hosts the agent must reach, like ["generativelanguage.googleapis.com"] or ["127.0.0.1:4000"]`])
   else r.hosts.forEach((h, i) => {
     if (typeof h !== 'string' || !(HOST.test(h) || IPV4.test(h)) || h === '*' || /^\*\.[^.]+$/.test(h)) out.push([`sandbox.hosts.${i}`, `'${String(h)}' isn't a host: write "host", "host:port" or "*.example.com" (no scheme, no path)`])
@@ -40,6 +46,16 @@ export function sandboxSpecProblems(raw: unknown): [string, string][] {
       r.home.forEach((p, i) => {
         const why = seedPathProblem(p)
         if (why) out.push([`sandbox.home.${i}`, why])
+      })
+    }
+  }
+  if (r.scratch !== undefined) {
+    if (!Array.isArray(r.scratch)) out.push(['sandbox.scratch', 'scratch is a list of folders under your home folder the agent writes, like [".local/share/Tirion"]'])
+    else {
+      if (r.scratch.length > SEED_MAX) out.push(['sandbox.scratch', `at most ${SEED_MAX} folders`])
+      r.scratch.forEach((p, i) => {
+        const why = seedPathProblem(p)
+        if (why) out.push([`sandbox.scratch.${i}`, why])
       })
     }
   }
@@ -58,6 +74,9 @@ export function seedPathProblem(p: unknown): string | null {
 
 /** Home-relative seed paths, "~/" taken off. */
 export const seedPaths = (spec: AgentSandboxSpec): string[] => (spec.home ?? []).map((p) => p.replace(/^~\//, ''))
+
+/** Home-relative scratch folders, "~/" taken off. */
+export const scratchPaths = (spec: AgentSandboxSpec): string[] => (spec.scratch ?? []).map((p) => p.replace(/^~\//, ''))
 
 /** Whether the proxy may connect to host:port. */
 export function hostAllowed(host: string, port: number, hosts: readonly string[]): boolean {
@@ -103,6 +122,8 @@ export interface SandboxLayout {
   realHome: string
   /** Read-only extras: the agent's install folder(s), and PATH folders outside the system. */
   readOnly: string[]
+  /** Scratch folders: an empty folder in the run folder (`from`) put at a real-home path (`at`). Linux only. */
+  scratch?: { from: string; at: string }[]
   /** The command, inside. */
   bin: string
   args: string[]
@@ -124,6 +145,8 @@ export function bwrapArgs(l: SandboxLayout, o: { socket: string; system: { path:
   const a = ['--unshare-all', '--die-with-parent', '--new-session']
   for (const s of o.system) a.push(...(s.link ? ['--symlink', s.link, s.path] : ['--ro-bind-try', s.path, s.path]))
   a.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', '/home', '--tmpfs', '/run', '--tmpfs', '/var')
+  // Scratch folders first: an install folder inside one still goes in read-only on top.
+  for (const s of l.scratch ?? []) a.push('--bind', s.from, s.at)
   for (const p of l.readOnly) a.push('--ro-bind-try', p, p)
   a.push('--bind', l.runDir, l.runDir)
   // The empty folders read-only too, once the binds inside them are made: the run folder is the only place to write.

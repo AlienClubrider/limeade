@@ -37,6 +37,10 @@ test("a definition's sandbox: model hosts required, home paths only plain ones t
     'sandbox.net', 'sandbox.home.0', 'sandbox.home.1', 'sandbox.home.2', 'sandbox.home.3', 'sandbox.home.4', 'sandbox.home.5',
   ])
   // ".config" would carry gcloud, gh and Limeade's own config in with it.
+  // Scratch folders: plain home paths too, never other tools' keys.
+  assert.deepEqual(paths({ hosts: ['a.com'], scratch: ['.local/share/Tirion', '~/.cache/x'] }), [])
+  assert.deepEqual(paths({ hosts: ['a.com'], scratch: ['/var/x', '../x', '.ssh', '.local/share/Tirion/'] }), ['sandbox.scratch.0', 'sandbox.scratch.1', 'sandbox.scratch.2', 'sandbox.scratch.3'])
+  assert.deepEqual(paths({ hosts: ['a.com'], scratch: '.x' }), ['sandbox.scratch'])
   assert.match(seedPathProblem('.config')!, /keys or sign-ins/)
   assert.equal(seedPathProblem('.config/opencode'), null)
   // In a definition: checked there, and not for plugins.
@@ -88,6 +92,13 @@ test('bubblewrap: every namespace new, system read-only, an empty home and tmp, 
   assert.deepEqual(loopbackPorts(['127.0.0.1:4000', 'localhost:11434', 'api.x.com', '127.0.0.1', '10.0.0.2:11434']), [4000, 11434])
   assert.deepEqual(a.slice(-3), ['agent', '/opt/node/bin/agent', '--acp'].slice(-3))
   assert.deepEqual(a.slice(a.indexOf('--') + 1, a.indexOf('--') + 3), ['/bin/sh', '-c'])
+  // A scratch folder: the run's empty folder at the real-home path, after the empty home is made, before the
+  // install folders (one inside it still goes in read-only) and before home goes read-only.
+  const sc = bwrapArgs(layout({ scratch: [{ from: '/tmp/x/e1/B1/scratch/0', at: '/Users/u/.local/share' }] }), { socket: '/s', system: [], socat: 'socat' }).join(' ')
+  const at = sc.indexOf('--bind /tmp/x/e1/B1/scratch/0 /Users/u/.local/share')
+  assert.ok(at > sc.indexOf('--tmpfs /home'))
+  assert.ok(at < sc.indexOf('--ro-bind-try /Users/u/.local/share/agent'))
+  assert.ok(at < sc.indexOf('--remount-ro /home'))
 })
 
 test('Seatbelt (macOS): no network but the proxy port, writes only in the run folder, the real home unreadable, no keychain', () => {
@@ -287,5 +298,27 @@ test('a sandboxed ACP agent can reach only its model: no other network, no write
     await close()
     model.server.close()
     other.server.close()
+  }
+})
+
+test('a scratch folder: the agent writes at its real-home path, into the run folder; the real home never changes', { skip: !linuxSandbox && 'needs Linux with bubblewrap and socat' }, async () => {
+  const root = tmp()
+  const realHome = join(root, 'home')
+  mkdirSync(join(realHome, '.local', 'share', 'Tool'), { recursive: true })
+  writeFileSync(join(realHome, '.local', 'share', 'Tool', 'real.txt'), 'REAL')
+  const runDir = join(root, 'run')
+  mkdirSync(join(runDir, 'work'), { recursive: true, mode: 0o700 })
+  const box = new AcpSandbox({ home: realHome, env: { PATH: '/usr/bin:/bin' } })
+  const at = join(realHome, '.local', 'share', 'Tool')
+  const s = await box.open({ runDir, bin: '/bin/sh', args: ['-c', `ls ${at}; mkdir -p ${at}/leases && echo hi > ${at}/leases/one && echo ok`], spec: { hosts: ['a.com'], scratch: ['.local/share/Tool'] }, agentEnv: {} })
+  try {
+    const out = execFileSync(s.bin, s.args, { env: s.env, encoding: 'utf8' })
+    // Empty inside (the real file isn't there), writable, and the write lands in the run folder.
+    assert.equal(out.trim(), 'ok')
+    assert.equal(readFileSync(join(runDir, 'scratch', '0', 'leases', 'one'), 'utf8'), 'hi\n')
+    assert.equal(existsSync(join(at, 'leases')), false)
+    assert.equal(readFileSync(join(at, 'real.txt'), 'utf8'), 'REAL')
+  } finally {
+    await s.close()
   }
 })
