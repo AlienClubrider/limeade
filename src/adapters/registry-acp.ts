@@ -13,7 +13,7 @@ import type { TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 import { discoveredFrom } from './acp-discovery.ts'
 import { blockHash, conditionsProblem, fillTemplate, steeringFor, type SteeringProtocol, type SteeringResult } from '../domain/steering.ts'
-import { AcpTurns, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
+import { AcpTurns, modeNotice, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
 
 /** A registry agent's kept sessions are marked with this when the agent can't reopen them: the hub tells the next turn the conversation instead. */
 export const NO_SESSION = 'limeade-nosession-'
@@ -225,7 +225,7 @@ export async function probeAcp(o: {
       else w?.resolve(msg.result)
     } else if (msg?.method === 'session/update') {
       const u = msg.params?.update
-      if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') text += u.content.text
+      if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text' && !modeNotice(u)) text += u.content.text
     } else if (msg?.method && 'id' in msg) {
       // Never grant anything in a test.
       const reply = msg.method === 'session/request_permission' ? { result: { outcome: { outcome: 'cancelled' } } } : { error: { code: -32601, message: 'Not supported' } }

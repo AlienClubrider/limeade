@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { acpCapabilities, checkDefinition, configProblem, modeConfig, pickMode, registryModel, withHistory, type AgentDefinition } from '../src/domain/agent-registry.ts'
 import { parseModelId, turnEngine, agentOfEngine } from '../src/domain/models.ts'
-import { approvalFor, optionFor } from '../src/adapters/acp-turns.ts'
+import { AcpReplyReader, AcpTraceReader, approvalFor, modeNotice, optionFor } from '../src/adapters/acp-turns.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from '../src/adapters/agent-definitions.ts'
 import { Bin } from '../src/adapters/agent-shelves.ts'
 import { NO_SESSION, RegistryAcp, genericTool, probeAcp, registryHandlePrefix } from '../src/adapters/registry-acp.ts'
@@ -481,4 +481,24 @@ test('a registered agent is picked for a chat and holds a conversation; turning 
   await c.send(chat.id, 'third')
   await idle()
   assert.match(c.get(chat.id).messages.at(-1)!.text, /Fake Agent can't run now/)
+})
+
+test("an agent's mode-change notice (Gemini's \"[MODE_UPDATE] yolo\") is never reply text or output", () => {
+  const notice = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[MODE_UPDATE] yolo' } }
+  const reply = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: "Hello! I'm ready." } }
+  const r = new AcpReplyReader({ alias: 'x', reportModel: false, agent: { tool: genericTool } })
+  const ev = [
+    { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'search', title: 'Searching', status: 'completed', rawInput: { query: 'x' } },
+    notice,
+    reply,
+  ].flatMap((u) => r.read(u))
+  assert.equal(r.text, "Hello! I'm ready.")
+  assert.equal(r.last, "Hello! I'm ready.")
+  assert.deepEqual(ev.filter((e) => e.type === 'text').map((e: any) => e.text), ["Hello! I'm ready."])
+  const t = new AcpTraceReader({ tool: genericTool })
+  assert.deepEqual(t.read({ method: 'session/update', params: { update: notice } }, 1), [])
+  assert.equal(t.read({ method: 'session/update', params: { update: reply } }, 2).length, 1)
+  // Only a whole notice: a reply that mentions one stays.
+  assert.equal(modeNotice({ content: { type: 'text', text: 'Gemini sends [MODE_UPDATE] yolo when it changes mode.' } }), false)
+  assert.equal(modeNotice({ content: { type: 'text', text: '[MODE_UPDATE] autoEdit\n' } }), true)
 })

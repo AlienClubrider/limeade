@@ -157,6 +157,14 @@ export function optionFor(decision: ApprovalDecision, options: readonly Permissi
  * messages, like the CLI path), a step per tool call once its input is known, and which Claude version an
  * alias is. Subagents' own tool calls stay inside their step, as on the CLI path.
  */
+/**
+ * A mode change the agent announces as message text (Gemini CLI sends "[MODE_UPDATE] yolo" after set_mode):
+ * a status notice, never part of the reply.
+ */
+export function modeNotice(update: any): boolean {
+  return update?.content?.type === 'text' && /^\s*\[MODE_UPDATE\]\s+\S+\s*$/.test(String(update.content.text ?? ''))
+}
+
 export class AcpReplyReader {
   /** Everything streamed. */
   text = ''
@@ -180,7 +188,7 @@ export class AcpReplyReader {
       out.push({ type: 'model', alias: this.o.alias, modelId })
     }
     if (kind === 'agent_message_chunk' && update.content?.type === 'text' && update.content.text) {
-      if (this.o.agent.noise?.(update)) return out
+      if (this.o.agent.noise?.(update) || modeNotice(update)) return out
       const id = typeof update.messageId === 'string' ? update.messageId : null
       const fresh = id ? id !== this.messageId : this.toolSince
       if (id) this.messageId = id
@@ -234,6 +242,7 @@ export class AcpTraceReader {
     const u = msg.params?.update
     const kind = u?.sessionUpdate
     if ((kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') && u.content?.type === 'text' && u.content.text) {
+      if (modeNotice(u)) return []
       return [{ type: 'output', at, ...(kind === 'agent_thought_chunk' ? { thought: true } : {}), ...(typeof u.messageId === 'string' ? { call: u.messageId } : {}) }]
     }
     if (kind === 'usage_update' && typeof u.used === 'number' && typeof u.size === 'number') {
