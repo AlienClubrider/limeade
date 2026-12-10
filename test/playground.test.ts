@@ -336,6 +336,51 @@ test("Codex and added engines: their own share measured once by a one-line turn 
   assert.equal(codex.reqs.length, 1)
 })
 
+test("an added engine gets the role's instructions the way a worker on it does, and the Context shows them sent", async () => {
+  const gemini = fakeEngine(async (r) => {
+    r.onTrace?.({ type: 'usage', at: 0, used: 20_000, size: 1_048_576 })
+    return { text: 'gemini says hi', sessionId: null }
+  })
+  const opened: string[] = []
+  const takes = new Map([['gemini', true], ['quiet', false]])
+  const added = (id: string, label: string) => ({ id, label, installed: true, ready: true, models: [{ id: `agent:${id}:m1`, label: 'M1', hint: '', group: '', online: true, local: false, chatOnly: false }] })
+  const { pg } = setup(undefined, undefined, {
+    engines: async () => [added('gemini', 'Gemini CLI'), added('quiet', 'Quiet')],
+    acp: {
+      problem: async () => null,
+      engine: async (id) => (opened.push(id), { engine: gemini.engine, mode: 'acceptEdits' as const, close: async () => {} }),
+      takesInstructions: (id) => takes.get(id) ?? true,
+    },
+  })
+  const t = await pg.create({ agent: 'developer', engine: 'gemini', model: 'agent:gemini:m1' })
+  await settle()
+  const probe = gemini.reqs.length
+  // The base probe runs as no role: just the note.
+  assert.deepEqual([gemini.reqs[0]!.agent, gemini.reqs[0]!.appendSystemPrompt], [undefined, TEST_NOTE])
+  pg.send(t.id, 'hello')
+  await settle()
+  const req = gemini.reqs[probe]!
+  assert.equal(req.agent, 'developer')
+  assert.equal(req.appendSystemPrompt, TEST_NOTE)
+  assert.doesNotMatch(req.prompt, /scratch folder/)
+  const c = (await pg.get(t.id)).context
+  const role = c.rows.find((r: any) => r.id === 'role')!
+  assert.deepEqual([role.how, (role.tokens ?? 0) > 0], ['estimate', true])
+  assert.equal(c.rows.reduce((n: number, r: any) => n + (r.tokens ?? 0), 0), c.used)
+  // An engine whose definition takes no instructions: the note goes in the message, the role says why it isn't sent.
+  const q = await pg.create({ agent: 'developer', engine: 'quiet', model: 'agent:quiet:m1' })
+  await settle()
+  pg.send(q.id, 'hey')
+  await settle()
+  const last = gemini.reqs.at(-1)!
+  assert.deepEqual([last.agent, last.appendSystemPrompt], [undefined, undefined])
+  assert.match(last.prompt, /hey$/)
+  assert.ok(last.prompt.startsWith(TEST_NOTE))
+  const qr = (await pg.get(q.id)).context.rows.find((r: any) => r.id === 'role')!
+  assert.equal(qr.how, 'not-sent')
+  assert.match(qr.basis, /takes no instructions/)
+})
+
 test('a draft (no test yet) gets its rows from the server: Claude Code reports on the picked setup', async () => {
   const { pg } = setup(undefined, undefined, {
     claudeContext: async (req) => ({ total_tokens: req.sandbox?.mcpServers ? 20_000 : 13_000, raw_max_tokens: 1_000_000, categories: [{ name: 'System prompt', tokens: 13_000, kind: 'used' }, ...(req.sandbox?.mcpServers ? [{ name: 'MCP tools', tokens: 7_000, kind: 'used' }] : [])], mcp_tools: req.sandbox?.mcpServers ? [{ name: 'mcp__github__x', server_name: 'github', tokens: 7_000 }] : [], memory_files: [], agents: [] }),

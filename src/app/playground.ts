@@ -310,6 +310,7 @@ export class Playground extends EventEmitter {
   private ledger(x: { engine: string; model: string; agent: AgentOption | null; skills: SetupItem[]; mcps: SetupItem[]; messages: PlaygroundMessage[]; measured: number | null; report: ClaudeReport | null }, c: Catalog): Context {
     const label = c.engines.find((e) => e.id === x.engine)?.label ?? x.engine
     const switchable = x.engine === 'claude' || x.engine === 'codex'
+    const takesRole = switchable || this.takesInstructions(x.engine)
     const key = baseKey(x.engine, x.model)
     const stored = this.state.bases![key]
     const base = baseFresh(stored, this.now()) ? stored : null
@@ -327,8 +328,8 @@ export class Playground extends EventEmitter {
         : null,
       note: { tokens: tokensOf(TEST_NOTE) },
       role: {
-        name: x.agent?.name ?? 'Role', tokens: x.agent?.instructionsTokens ?? 0, sent: !!x.agent && switchable,
-        ...(switchable ? {} : { notSentWhy: `${label} doesn't get the role's instructions in a Playground test yet` }),
+        name: x.agent?.name ?? 'Role', tokens: x.agent?.instructionsTokens ?? 0, sent: !!x.agent && takesRole,
+        ...(takesRole ? {} : { notSentWhy: `${label} takes no instructions (its definition says "instructions": "none")` }),
       },
       mcps: switchable ? x.mcps.filter((m) => m.on).map((m) => ({ id: m.id, name: m.name, tokens: m.tokens, measured: !!readMcp.get(m.id) })) : null,
       skills: switchable ? x.skills.filter((s) => s.on).map((s) => ({ id: s.id, name: s.name, listTokens: listTokens.get(s.id) ?? 0, tokens: s.tokens, used: !!s.usedInChat })) : null,
@@ -336,6 +337,11 @@ export class Playground extends EventEmitter {
       measured: x.measured,
       ...(x.engine === 'codex' ? { measuredWhy: "Codex reports tokens per turn, not per model call, so its tool calls and results can't be measured apart" } : {}),
     })
+  }
+
+  /** Whether an added engine takes a role's instructions; its definition can say it takes none. */
+  private takesInstructions(engine: string): boolean {
+    return this.d.acp?.takesInstructions?.(engine) ?? true
   }
 
   // ---------- windows and measuring ----------
@@ -724,7 +730,12 @@ export class Playground extends EventEmitter {
     if ('acp' in eng) {
       const opened = await this.d.acp!.engine(eng.acp, o.dest)
       try {
-        const result = await opened.engine.run({ ...base, prompt: `${TEST_NOTE}\n\n${o.prompt}`, model: eng.name, mode: opened.mode, sessionId: null, cwd: work, onTrace })
+        // The role and the note go the way a worker's do on this engine (RegistryAcp: with the first message, or as
+        // the session's instructions); one that takes none gets the note in the message, as before.
+        const told = this.takesInstructions(eng.acp)
+          ? { prompt: o.prompt, appendSystemPrompt: TEST_NOTE, ...(o.agentId ? { agent: o.agentId } : {}) }
+          : { prompt: `${TEST_NOTE}\n\n${o.prompt}` }
+        const result = await opened.engine.run({ ...base, ...told, model: eng.name, mode: opened.mode, sessionId: null, cwd: work, onTrace })
         return { result, setupNow, local, name: eng.name }
       } finally {
         await opened.close().catch(() => undefined)

@@ -666,6 +666,7 @@ const playground = new Playground({
   acp: {
     problem: async (id) => (await acpSandbox.problem()) ?? registry.experimentProblem(id),
     engine: (id, runDir) => registry.experimentEngine(id, (o) => acpSandbox.open({ ...o, runDir })),
+    takesInstructions: (id) => registry.takesInstructions(id),
   },
   log: (line) => console.error(line),
 })

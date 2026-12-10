@@ -503,6 +503,11 @@ export class AgentRegistry {
     return { engine, mode: def.modes?.auto !== undefined ? 'auto' : 'acceptEdits', close: () => box.close() }
   }
 
+  /** Whether a registry agent takes a role's instructions (its definition doesn't say "none"). */
+  takesInstructions(id: string): boolean {
+    return this.loaded().find((x) => x.stem === id)?.def?.instructions !== 'none'
+  }
+
   /** A registry agent's name, for messages. */
   nameOf(id: string): string | null {
     return this.loaded().find((x) => x.stem === id)?.def?.name ?? null

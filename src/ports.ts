@@ -569,6 +569,8 @@ export interface SandboxedAgents {
   engine(agent: string, runDir: string): Promise<{ engine: TurnEngine; mode: 'auto' | 'acceptEdits'; close(): Promise<void> }>
   /** Ends a run's turn an earlier hub started. */
   kill?(handle: string): Promise<void>
+  /** False when its definition says it takes no instructions ("instructions": "none"); absent: it takes them. */
+  takesInstructions?(agent: string): boolean
 }
 
 /** The checks worker's Scorecards (DESIGN-insights.md §12.5), as experiments use it. */
