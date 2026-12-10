@@ -60,7 +60,8 @@
    */
   function contextRows(context) {
     const rows = context?.rows || []
-    return PARTS.map(([key, label]) => {
+    // Not itemised (the engine's count minus the rows, maybe below 0) is its own section, after the bar's parts.
+    return [...PARTS, ['rest', 'Not itemised']].map(([key, label]) => {
       const mine = rows.filter((r) => r.group === key)
       return {
         key, label, total: rowTokens({ tokens: mine.reduce((t, r) => t + (r.tokens || 0), 0) }),
@@ -230,7 +231,7 @@
       ...base,
       skills: rows(options?.skills, agent.skills || [], pick.skills),
       mcps: rows(options?.mcps, agent.mcps || [], pick.mcps),
-      context: { window: window_, used: 0, percent: window_ ? 0 : null, parts: { always: 0, mcps: 0, skills: 0, chat: 0 }, measured: false, pending: true, rows: [] },
+      context: { window: window_, used: 0, percent: window_ ? 0 : null, parts: { always: 0, mcps: 0, skills: 0, chat: 0, rest: 0 }, measured: false, pending: true, rows: [] },
     }
   }
 

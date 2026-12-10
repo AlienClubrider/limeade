@@ -5,7 +5,8 @@
 
 import { CHARS_PER_TOKEN } from './context-budget.ts'
 
-export type ContextGroup = 'always' | 'mcps' | 'skills' | 'chat'
+/** rest: a measured total minus the rows (may be below 0), kept apart so no other group ever sums below 0. */
+export type ContextGroup = 'always' | 'mcps' | 'skills' | 'chat' | 'rest'
 export const CONTEXT_GROUPS: readonly ContextGroup[] = ['always', 'mcps', 'skills', 'chat']
 
 /**
@@ -223,7 +224,7 @@ function claudeRows(i: LedgerInput, r: ClaudeReport): ContextRow[] {
   // Before a chat, its Messages count is only the /context request itself, which is never sent: left out.
   if (turns.length) {
     const chatLeft = r.messages - (gap ?? 0) - sum(turns)
-    if (chatLeft !== 0) rows.push({ id: 'chat:rest', group: 'chat', label: 'Rest of the chat', tokens: chatLeft, how: 'rest', basis: `${own} of the messages (${r.messages.toLocaleString('en-US')}) minus the notes and the turns above` })
+    if (chatLeft !== 0) rows.push({ id: 'chat:rest', group: chatLeft < 0 ? 'rest' : 'chat', label: 'Rest of the chat', tokens: chatLeft, how: 'rest', basis: `${own} of the messages (${r.messages.toLocaleString('en-US')}) minus the notes and the turns above` })
   }
   return rows
 }
@@ -247,12 +248,15 @@ function otherRows(i: LedgerInput): ContextRow[] {
   // No base, but a measure: the engine's row is what the measure leaves once the rest is taken out.
   if (!i.base && i.measured !== null) {
     const engine = rows[0]!
-    Object.assign(engine, { tokens: i.measured - sum(rows), how: 'rest', basis: `${i.engineLabel}'s reported use at its last call (${i.measured.toLocaleString('en-US')}) minus the rows below; holds its tool calls and results too, as its own share isn't measured${i.baseProblem ? ` (${i.baseProblem})` : ''}` })
+    const left = i.measured - sum(rows)
+    // Below 0 the estimates are too high: the engine's row stays at 0 and the difference gets its own row.
+    if (left < 0) rows.push({ id: 'rest', group: 'rest', label: 'Not itemised', tokens: left, how: 'rest', basis: `${i.engineLabel}'s reported use at its last call (${i.measured.toLocaleString('en-US')}) minus the rows above: the estimates are that much too high` })
+    Object.assign(engine, { tokens: Math.max(0, left), how: 'rest', basis: `${i.engineLabel}'s reported use at its last call (${i.measured.toLocaleString('en-US')}) minus the rows below; holds its tool calls and results too, as its own share isn't measured${i.baseProblem ? ` (${i.baseProblem})` : ''}` })
     return rows
   }
   if (i.measured !== null && i.base) {
     const left = i.measured - sum(rows)
-    if (left !== 0) rows.push({ id: 'rest', group: 'chat', label: 'Not itemised', tokens: left, how: 'rest', basis: `${i.engineLabel}'s reported use at its last call (${i.measured.toLocaleString('en-US')}) minus the rows above${left < 0 ? ': the estimates are that much too high' : ''}` })
+    if (left !== 0) rows.push({ id: 'rest', group: 'rest', label: 'Not itemised', tokens: left, how: 'rest', basis: `${i.engineLabel}'s reported use at its last call (${i.measured.toLocaleString('en-US')}) minus the rows above${left < 0 ? ': the estimates are that much too high' : ''}` })
   } else if (i.measuredWhy && i.messages.length) {
     rows.push({ id: 'rest', group: 'chat', label: 'Tool calls and results', tokens: null, how: 'unknown', basis: i.measuredWhy })
   }
@@ -262,7 +266,7 @@ function otherRows(i: LedgerInput): ContextRow[] {
 /** A test's context, row by row. */
 export function contextLedger(i: LedgerInput): Context {
   const rows = i.report ? claudeRows(i, i.report) : otherRows(i)
-  const parts = { always: 0, mcps: 0, skills: 0, chat: 0 }
+  const parts = { always: 0, mcps: 0, skills: 0, chat: 0, rest: 0 }
   for (const r of rows) parts[r.group] += r.tokens ?? 0
   const used = Math.max(0, sum(rows))
   const measured = !!i.report || i.measured !== null

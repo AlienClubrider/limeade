@@ -107,6 +107,23 @@ test("an added engine: its own MCPs and skills are in its base, the role's instr
   assert.equal(c.used, 12_000 + 110)
 })
 
+test("the engine's count minus the rows is its own group, so no other group ever sums below 0", () => {
+  const sumOf = (c: any, g: string) => c.rows.filter((r: any) => r.group === g).reduce((t: number, r: any) => t + (r.tokens ?? 0), 0)
+  // Estimates too high: a negative Not itemised, outside This chat.
+  const low = contextLedger(input({ messages: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'ok', contextAdded: 30 }], measured: 12_000 }))
+  const rest = low.rows.find((r) => r.id === 'rest')!
+  assert.equal(rest.group, 'rest')
+  assert.ok(rest.tokens! < 0)
+  assert.equal(sumOf(low, 'chat'), 30)
+  assert.equal(low.parts.rest, rest.tokens)
+  assert.equal(low.used, 12_000)
+  // No base and the estimates already above the measure: the engine's row stays at 0, the difference has its own row.
+  const none = contextLedger(input({ base: null, mcps: [], skills: [], measured: 1_000 }))
+  assert.deepEqual([none.rows[0]!.tokens, none.rows.find((r) => r.id === 'rest')!.group], [0, 'rest'])
+  assert.equal(none.used, 1_000)
+  for (const c of [low, none]) for (const g of ['always', 'mcps', 'skills', 'chat']) assert.ok(sumOf(c, g) >= 0, g)
+})
+
 test("not measured yet: the engine's row says so with no number; a measure without a base fills it from what's left", () => {
   const c = contextLedger(input({ base: null, baseProblem: null, mcps: [], skills: [] }))
   assert.deepEqual([c.rows[0]!.tokens, c.rows[0]!.how], [null, 'unknown'])

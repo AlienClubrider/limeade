@@ -1065,6 +1065,7 @@ body.on-playground:not(.pg-listing) .topbar { display: none }
 .pg-bar { display: flex; height: 8px; border-radius: 4px; background: var(--surface2); overflow: hidden; margin: 12px 0 8px }
 .pg-part.always, .pg-key.always i { background: var(--s5) } .pg-part.mcps, .pg-key.mcps i { background: var(--s3) }
 .pg-part.skills, .pg-key.skills i { background: var(--s4) } .pg-part.chat, .pg-key.chat i { background: var(--s1) }
+.pg-key.rest i { background: var(--muted) }
 .pg-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-size: 13.5px }
 .pg-key { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap }
 .pg-key i { width: 9px; height: 9px; border-radius: 2px }
