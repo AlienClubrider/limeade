@@ -10,15 +10,19 @@ import { ASSISTANT_ID, handoverPrompt, isEffort, titleFrom, turnParts, type Effo
 import { CODEX_RUN_HOME, codexRunConfig, runEnv } from '../domain/experiments.ts'
 import { parseModelId, turnEngine } from '../domain/models.ts'
 import {
-  BASE_TOKENS, HELPER_NOTE, MCP_GUESS_TOKENS, OTHER_BASE_TOKENS, TEST_NOTE,
-  agentOption, claudeMcpConfig, credentialPaths, claudeTestSettings, codexMcpConfig, contextOf, helperSkillNote, isOn, isTestId, mcpName,
-  mergeOverrides, modelWindow, setupItems, setupKey, skillOption, skillProblem, skillsUsed, stepContext, stepKind, testAgentFile,
-  type AgentOption, type Context, type McpOption, type PlaygroundMessage, type PlaygroundState, type PlaygroundStep, type SavedSkill,
+  HELPER_NOTE, MCP_GUESS_TOKENS, TEST_NOTE,
+  agentOption, claudeMcpConfig, credentialPaths, claudeTestSettings, codexMcpConfig, helperSkillNote, isOn, isTestId, mcpName,
+  mergeOverrides, setupItems, setupKey, skillOption, skillProblem, skillsUsed, stepContext, stepKind, testAgentFile, tokensOf,
+  type AgentOption, type Context, type McpOption, type Overrides, type PlaygroundMessage, type PlaygroundState, type PlaygroundStep, type SavedSkill,
   type SetupItem, type SkillOption, type StoredHelper, type StoredTest,
 } from '../domain/playground.ts'
+import {
+  PROBE_PROMPT, baseFresh, baseFromProbe, baseKey, contextLedger, estimateTokens, parseClaudeReport, windowFor,
+  type ClaudeReport, type StoredBase,
+} from '../domain/context-ledger.ts'
 import type { McpServer } from '../domain/shared-config.ts'
 import type { EngineView } from '../domain/roles.ts'
-import type { CallTokens, SandboxCheck, SandboxedAgents, TraceSignal, TurnEngine, TurnRequest } from '../ports.ts'
+import type { CallTokens, ContextRequest, SandboxCheck, SandboxedAgents, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { addTokens, turnCost } from '../domain/model-prices.ts'
 
 export class PlaygroundError extends Error {
@@ -82,6 +86,13 @@ export interface PlaygroundDeps {
   turnEngines: Partial<Record<TestEngineKey, TurnEngine>>
   /** Added ACP agents, each turn's process inside Limeade's own sandbox; absent: those engines can't run tests. */
   acp?: SandboxedAgents | null
+  /**
+   * Claude Code's own breakdown of a turn's context (/context's context_usage) for a request as a turn would
+   * make it; no model call. Absent: Claude Code tests show estimates against a measured base.
+   */
+  claudeContext?(req: ContextRequest): Promise<unknown | null>
+  /** Context windows engines list for their models (Codex's model list), by model id. */
+  engineWindows?(): Promise<Record<string, number>>
   /** The Assistant panel's model (Claude Code). */
   helperModel?: string
   now?: () => number
@@ -91,6 +102,7 @@ export interface PlaygroundDeps {
 
 const ENGINE_MAKERS: Record<string, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google', opencode: 'any model, incl. local' }
 const KEEP_DAYS = 7
+type Catalog = Awaited<ReturnType<Playground['catalog']>>
 const DEFAULT_TIMEOUT_MS = 30 * 60_000
 
 interface Running {
@@ -104,12 +116,19 @@ export class Playground extends EventEmitter {
   private running = new Map<string, Running>() // test id or "helper:<id>"
   private queue = new Map<string, { id: string; text: string; skill?: string }[]>()
   private measuring = new Set<string>()
+  /** Engine + model pairs being measured, and why the last try failed. */
+  private probing = new Set<string>()
+  private probeProblems = new Map<string, string>()
+  /** Claude Code reports being read, by test id or preview key. */
+  private reporting = new Map<string, Promise<ClaudeReport | null>>()
+  private previews = new Map<string, { report: ClaudeReport | null; at: number }>()
+  private listedWindows: { at: number; byModel: Record<string, number> } | null = null
 
   constructor(d: PlaygroundDeps) {
     super()
     this.d = d
     const s = d.doc.read()
-    this.state = { tests: s?.tests ?? [], helpers: s?.helpers ?? [], mcpSizes: s?.mcpSizes ?? {} }
+    this.state = { tests: s?.tests ?? [], helpers: s?.helpers ?? [], mcpSizes: s?.mcpSizes ?? {}, bases: s?.bases ?? {}, windows: s?.windows ?? {} }
   }
 
   /** What a turn never reads besides the usual secrets: the hub's state and config, and every sign-in. */
@@ -168,6 +187,7 @@ export class Playground extends EventEmitter {
   async options() {
     const c = await this.catalog()
     this.measureMcps(c.mcpList)
+    await this.loadListedWindows()
     const problem = await this.d.sandbox.problem()
     const engines = c.engines.map((e) => {
       const supported = this.engineSupported(e.id)
@@ -176,7 +196,10 @@ export class Playground extends EventEmitter {
         id: e.id, label: e.label, maker: ENGINE_MAKERS[e.id] ?? '', ready: !why, problem: why,
         // Switches for skills and MCPs apply on Claude Code and Codex; an added agent runs with its own.
         switches: e.id === 'claude' || e.id === 'codex',
-        models: e.models.filter((m) => !m.chatOnly).map((m) => ({ id: m.id, label: m.label, window: modelWindow(m.id) })),
+        models: e.models.filter((m) => !m.chatOnly).map((m) => {
+          const w = this.windowOf(e.id, m.id, c)
+          return { id: m.id, label: m.label, window: w.tokens, windowBasis: w.basis }
+        }),
       }
     })
     const first = engines.find((e) => e.ready && e.models.length)
@@ -187,7 +210,6 @@ export class Playground extends EventEmitter {
       efforts: ['low', 'medium', 'high'],
       skills: c.skills,
       mcps: c.mcps,
-      baseTokens: BASE_TOKENS,
       defaults: {
         agent: dev?.id ?? null,
         engine: first?.id ?? 'claude',
@@ -248,7 +270,7 @@ export class Playground extends EventEmitter {
     return this.view(t, c)
   }
 
-  private view(t: StoredTest, c: Awaited<ReturnType<Playground['catalog']>>) {
+  private view(t: StoredTest, c: Catalog) {
     const { skills, mcps, context } = this.setup(t, c)
     return {
       id: t.id, title: t.title, agent: t.agent, engine: t.engine, model: t.model, effort: t.effort,
@@ -259,23 +281,244 @@ export class Playground extends EventEmitter {
     }
   }
 
-  private setup(t: StoredTest, c: Awaited<ReturnType<Playground['catalog']>>): { skills: SetupItem[]; mcps: SetupItem[]; context: Context; agent: AgentOption | null } {
+  private setup(t: StoredTest, c: Catalog): { skills: SetupItem[]; mcps: SetupItem[]; context: Context; agent: AgentOption | null } {
     const agent = c.agents.find((a) => a.id === t.agent) ?? null
     const used = [...new Set(t.messages.flatMap((m) => skillsUsed((m.steps ?? []) as Step[])))]
     const skills = setupItems(c.skills, agent?.skills ?? [], t.skills, { fresh: t.fresh, used })
     const mcps = setupItems(c.mcps, agent?.mcps ?? [], t.mcps)
-    const byId = new Map(c.skills.map((s) => [s.id, s]))
-    const engineModel = c.engines.find((e) => e.id === t.engine)?.models.find((m) => m.id === t.model)
-    const context = contextOf({
-      window: modelWindow(t.model, (engineModel as { window?: number } | undefined)?.window),
-      base: BASE_TOKENS[t.engine] ?? OTHER_BASE_TOKENS,
-      instructions: agent?.instructionsTokens ?? 0,
-      mcps: mcps.filter((m) => m.on),
-      skills: skills.filter((s) => s.on).map((s) => ({ tokens: s.tokens, listTokens: byId.get(s.id)?.listTokens ?? 0, used: !!s.usedInChat })),
-      measured: t.measured,
-      chatText: Math.ceil(t.messages.reduce((n, m) => n + m.text.length, 0) / 3),
-    })
+    // Claude Code's own breakdown, when it was read on this setup and chat; else it's read now, in the background.
+    const key = this.reportKey(t, skills, mcps, t.messages.length)
+    const report = t.report && t.reportKey === key ? t.report : null
+    if (!report && this.reportable(t) && !this.running.has(t.id)) this.refreshReport(t, key)
+    const context = this.ledger({ engine: t.engine, model: t.model, agent, skills, mcps, messages: t.messages, measured: t.measured, report }, c)
     return { skills, mcps, context, agent }
+  }
+
+  /** What a Claude Code report was read on: the setup, the model and how long the chat was. */
+  private reportKey(t: Pick<StoredTest, 'agent' | 'engine' | 'model'>, skills: readonly SetupItem[], mcps: readonly SetupItem[], messages: number): string {
+    const on = (l: readonly SetupItem[]) => l.filter((x) => x.on).map((x) => x.id)
+    return JSON.stringify([setupKey({ agent: t.agent, engine: t.engine, skillsOn: on(skills), mcpsOn: on(mcps) }), t.model, messages])
+  }
+
+  /** Whether Claude Code can report on a test: an Anthropic model, and its session would carry on (or there's no chat yet). */
+  private reportable(t: StoredTest): boolean {
+    if (t.engine !== 'claude' || !this.d.claudeContext || !t.model.startsWith('claude:')) return false
+    return !t.messages.length || (!!t.sessionId && t.sessionSetup !== null)
+  }
+
+  /** The rows of a test's (or a draft's) context, from whatever is known best. */
+  private ledger(x: { engine: string; model: string; agent: AgentOption | null; skills: SetupItem[]; mcps: SetupItem[]; messages: PlaygroundMessage[]; measured: number | null; report: ClaudeReport | null }, c: Catalog): Context {
+    const label = c.engines.find((e) => e.id === x.engine)?.label ?? x.engine
+    const switchable = x.engine === 'claude' || x.engine === 'codex'
+    const key = baseKey(x.engine, x.model)
+    const stored = this.state.bases![key]
+    const base = baseFresh(stored, this.now()) ? stored : null
+    if (!base) this.ensureBase(x.engine, x.model, c)
+    const listTokens = new Map(c.skills.map((s) => [s.id, s.listTokens]))
+    const readMcp = new Map(c.mcps.map((m) => [m.id, m.measured]))
+    return contextLedger({
+      engineLabel: label,
+      window: this.windowOf(x.engine, x.model, c),
+      base: base ? { tokens: base.tokens, basis: base.basis, how: base.how } : null,
+      baseProblem: this.problemOf(key) ?? (this.canMeasure(x.engine, x.model) ? null : `${label} can't run tests on this hub, so its own share can't be measured`),
+      report: x.report,
+      gap: x.engine === 'claude' && stored?.gap != null
+        ? { tokens: stored.gap, basis: `measured ${String(stored.gapAt ?? '').slice(0, 10)}: Claude Code's real first call on a test was this much more than its own breakdown (/context) before the chat` }
+        : null,
+      note: { tokens: tokensOf(TEST_NOTE) },
+      role: {
+        name: x.agent?.name ?? 'Role', tokens: x.agent?.instructionsTokens ?? 0, sent: !!x.agent && switchable,
+        ...(switchable ? {} : { notSentWhy: `${label} doesn't get the role's instructions in a Playground test yet` }),
+      },
+      mcps: switchable ? x.mcps.filter((m) => m.on).map((m) => ({ id: m.id, name: m.name, tokens: m.tokens, measured: !!readMcp.get(m.id) })) : null,
+      skills: switchable ? x.skills.filter((s) => s.on).map((s) => ({ id: s.id, name: s.name, listTokens: listTokens.get(s.id) ?? 0, tokens: s.tokens, used: !!s.usedInChat })) : null,
+      messages: x.messages.map((m) => ({ role: m.role, text: m.text, ...(m.contextAdded != null ? { contextAdded: m.contextAdded } : {}) })),
+      measured: x.measured,
+      ...(x.engine === 'codex' ? { measuredWhy: "Codex reports tokens per turn, not per model call, so its tool calls and results can't be measured apart" } : {}),
+    })
+  }
+
+  // ---------- windows and measuring ----------
+
+  /** A model's window: what its engine reported, else its engine's model list, else its definition. */
+  private windowOf(engine: string, model: string, c: Catalog): { tokens: number | null; basis: string } {
+    const label = c.engines.find((e) => e.id === engine)?.label ?? engine
+    const listed = this.listedWindows?.byModel[model]
+    const defined = c.engines.find((e) => e.id === engine)?.models.find((m) => m.id === model)?.window
+    return windowFor({ modelId: model, engineLabel: label, reported: this.state.windows![model] ?? (listed ? { tokens: listed, basis: `from ${label}'s model list` } : null), defined })
+  }
+
+  private learnWindow(model: string, tokens: number, basis: string) {
+    if (!(tokens > 0) || this.state.windows![model]?.tokens === tokens) return
+    this.state.windows![model] = { tokens, basis }
+    this.save()
+  }
+
+  /** Engines' own lists of their models' windows (Codex's), read at most hourly. */
+  private async loadListedWindows() {
+    if (!this.d.engineWindows || (this.listedWindows && this.now() - this.listedWindows.at < 3_600_000)) return
+    this.listedWindows = { at: this.now(), byModel: this.listedWindows?.byModel ?? {} }
+    this.listedWindows.byModel = await this.d.engineWindows().catch(() => this.listedWindows!.byModel)
+  }
+
+  private canMeasure(engine: string, model: string): boolean {
+    if (engine === 'claude') return model.startsWith('claude:') ? !!this.d.claudeContext : !!this.d.turnEngines.local
+    if (engine === 'codex') return !!this.d.turnEngines.codex
+    return !!this.d.acp
+  }
+
+  private problemOf(key: string): string | null {
+    const p = this.probeProblems.get(key)
+    if (!p) return null
+    // A failed try is said for ten minutes, then tried again.
+    if (this.now() - Number(p.split('\n')[0]) > 600_000) {
+      this.probeProblems.delete(key)
+      return null
+    }
+    return p.split('\n').slice(1).join('\n')
+  }
+
+  /** Measures an engine + model's own share once (kept BASE_KEEP_DAYS), in the background. */
+  private ensureBase(engine: string, model: string, c: Catalog) {
+    const key = baseKey(engine, model)
+    if (this.probing.has(key) || this.problemOf(key) !== null || !this.canMeasure(engine, model)) return
+    this.probing.add(key)
+    const label = c.engines.find((e) => e.id === engine)?.label ?? engine
+    void this.measureBase(engine, model, label, c)
+      .then((b) => {
+        if (!b) throw new Error(`${label} reported no token use`)
+        const old = this.state.bases![key]
+        this.state.bases![key] = { ...b, gap: old?.gap ?? null, gapAt: old?.gapAt ?? null }
+        this.save()
+      })
+      .catch((err) => this.probeProblems.set(key, `${this.now()}\nCouldn't measure it: ${String((err as Error).message).slice(0, 200)}`))
+      .finally(() => {
+        this.probing.delete(key)
+        this.emitEvent({ kind: 'measured', engine, model })
+        for (const t of this.state.tests) if (t.engine === engine && t.model === model) void this.pushContext(t).catch(() => undefined)
+      })
+  }
+
+  /**
+   * An engine's own share: Claude Code's own count on an empty test (no model call), or for other engines one
+   * small turn on an empty test: its first call's reported use minus the note and prompt.
+   */
+  private async measureBase(engine: string, model: string, label: string, c: Catalog): Promise<StoredBase | null> {
+    const at = this.iso()
+    const dest = join(this.d.dir, 'measure', createHash('sha1').update(baseKey(engine, model)).digest('hex').slice(0, 12))
+    await this.d.folders.remove(dest).catch(() => undefined)
+    await this.d.folders.prepare(dest)
+    try {
+      const eng = this.engineFor({ engine, model })
+      if ('key' in eng && eng.key === 'claude' && this.d.claudeContext) {
+        const req = await this.claudeRequest({ name: eng.name, agentId: null, skillsOn: [], mcpsOn: [], work: join(dest, 'work'), sessionId: null, effort: 'low' }, c)
+        const r = parseClaudeReport(await this.d.claudeContext(req))
+        if (!r) throw new Error('Claude Code gave no breakdown')
+        this.learnWindow(model, r.window, "Claude Code's own figure")
+        const own = Math.max(0, r.total - r.messages - tokensOf(TEST_NOTE))
+        return { tokens: own, how: 'engine', at, basis: `Claude Code's own count (/context) on an empty test, ${at.slice(0, 10)}: its system prompt, built-in tools and built-in skills` }
+      }
+      let first: number | null = null
+      let turnIn: number | null = null
+      const ctl = new AbortController()
+      const timer = setTimeout(() => ctl.abort(), 5 * 60_000)
+      try {
+        const out = await this.runTurn({
+          engine, model, effort: 'low', agentId: null, skills: {}, mcps: {}, dest, prompt: PROBE_PROMPT, sessionId: null, signal: ctl.signal, c,
+          onEvent: (ev) => void (ev.type === 'approval' && ev.answer('no', 'Not now.')),
+          onContext: (used) => void (first ??= used),
+          onTrace: (s) => void (s.type === 'tokens' && s.scope === 'turn' && (turnIn = s.usage.in)),
+        })
+        if (first === null && turnIn === null && out.result.error) throw new Error(out.result.error)
+      } finally {
+        clearTimeout(timer)
+      }
+      return first !== null
+        ? baseFromProbe(first, tokensOf(TEST_NOTE), label, at, 'first model call')
+        : baseFromProbe(turnIn, tokensOf(TEST_NOTE), label, at, 'input tokens for a one-line turn')
+    } finally {
+      await this.d.folders.remove(dest).catch(() => undefined)
+    }
+  }
+
+  /** Reads Claude Code's own breakdown of a test, in the background; the page hears `context` when it's in. */
+  private refreshReport(t: StoredTest, key: string) {
+    if (this.reporting.has(t.id)) return
+    const job = (async () => {
+      const c = await this.catalog()
+      const eng = this.engineFor(t)
+      const dest = join(this.d.dir, t.id, 'run')
+      const work = join(dest, 'work')
+      if (!(await this.d.folders.exists(work))) await this.d.folders.prepare(dest)
+      const agentInfo = c.agents.find((a) => a.id === t.agent)
+      const skillsOn = c.skillFiles.filter((s) => isOn(s.id, agentInfo?.skills ?? [], t.skills))
+      const mcpsOn = c.mcpList.filter((m) => isOn(m.id, agentInfo?.mcps ?? [], t.mcps))
+      const setupNow = setupKey({ agent: t.agent, engine: t.engine, skillsOn: skillsOn.map((s) => s.id), mcpsOn: mcpsOn.map((m) => m.id) })
+      const resume = t.sessionId && t.sessionSetup === setupNow ? t.sessionId : null
+      if (t.messages.length && !resume) return null
+      const req = await this.claudeRequest({ name: eng.name, agentId: t.agent, skillsOn, mcpsOn, work, sessionId: resume, effort: t.effort }, c)
+      return parseClaudeReport(await this.d.claudeContext!(req))
+    })()
+      .catch(() => null)
+      .then((r) => {
+        if (r && this.state.tests.includes(t) && !this.running.has(t.id)) {
+          t.report = r
+          t.reportKey = key
+          this.learnWindow(t.model, r.window, "Claude Code's own figure")
+          this.save()
+          void this.pushContext(t).catch(() => undefined)
+        }
+        return r
+      })
+      .finally(() => this.reporting.delete(t.id))
+    this.reporting.set(t.id, job)
+  }
+
+  /** POST /playground/preview: what a test not started yet would have on and how full it would be. */
+  async preview(b: any) {
+    const c = await this.checkPick(b?.agent, String(b?.engine ?? ''), String(b?.model ?? ''))
+    await this.loadListedWindows()
+    const t = { agent: b.agent as string, engine: String(b.engine), model: String(b.model), skills: mergeOverrides({}, b?.skills), mcps: mergeOverrides({}, b?.mcps) }
+    const agent = c.agents.find((a) => a.id === t.agent) ?? null
+    const skills = setupItems(c.skills, agent?.skills ?? [], t.skills)
+    const mcps = setupItems(c.mcps, agent?.mcps ?? [], t.mcps)
+    let report: ClaudeReport | null = null
+    if (t.engine === 'claude' && t.model.startsWith('claude:') && this.d.claudeContext) {
+      const key = this.reportKey(t, skills, mcps, 0)
+      const cached = this.previews.get(key)
+      report = cached && this.now() - cached.at < 600_000 ? cached.report : await this.previewReport(key, t, c)
+    }
+    return { skills, mcps, context: this.ledger({ engine: t.engine, model: t.model, agent, skills, mcps, messages: [], measured: null, report }, c) }
+  }
+
+  private previewReport(key: string, t: { agent: string; engine: string; model: string; skills: Overrides; mcps: Overrides }, c: Catalog): Promise<ClaudeReport | null> {
+    const running = this.reporting.get(`preview:${key}`)
+    if (running) return running
+    const job = (async () => {
+      const dest = join(this.d.dir, 'preview', createHash('sha1').update(key).digest('hex').slice(0, 12))
+      await this.d.folders.prepare(dest)
+      try {
+        const agentInfo = c.agents.find((a) => a.id === t.agent)
+        const req = await this.claudeRequest({
+          name: this.engineFor(t).name, agentId: t.agent, work: join(dest, 'work'), sessionId: null, effort: 'high',
+          skillsOn: c.skillFiles.filter((s) => isOn(s.id, agentInfo?.skills ?? [], t.skills)),
+          mcpsOn: c.mcpList.filter((m) => isOn(m.id, agentInfo?.mcps ?? [], t.mcps)),
+        }, c)
+        const r = parseClaudeReport(await this.d.claudeContext!(req))
+        if (r) this.learnWindow(t.model, r.window, "Claude Code's own figure")
+        return r
+      } finally {
+        await this.d.folders.remove(dest).catch(() => undefined)
+      }
+    })()
+      .catch(() => null)
+      .then((report) => {
+        this.previews.set(key, { report, at: this.now() })
+        return report
+      })
+      .finally(() => this.reporting.delete(`preview:${key}`))
+    this.reporting.set(`preview:${key}`, job)
+    return job
   }
 
   private async pushContext(t: StoredTest) {
@@ -420,7 +663,7 @@ export class Playground extends EventEmitter {
     void this.pump(id)
   }
 
-  private engineFor(t: StoredTest): { key: TestEngineKey; engine: TurnEngine; name: string } | { acp: string; name: string } {
+  private engineFor(t: { engine: string; model: string }): { key: TestEngineKey; engine: TurnEngine; name: string } | { acp: string; name: string } {
     const p = parseModelId(t.model)
     if (!p) throw new PlaygroundError(400, `Unknown model ${t.model}`)
     if (t.engine !== 'claude' && t.engine !== 'codex') {
@@ -431,6 +674,75 @@ export class Playground extends EventEmitter {
     const engine = key ? this.d.turnEngines[key] : undefined
     if (!key || !engine) throw new PlaygroundError(409, `${t.engine === 'claude' ? 'Claude Code' : 'Codex'} can't run ${t.model} here`)
     return { key, engine, name: p.name }
+  }
+
+  /**
+   * Claude Code's request for a test turn (or its /context): the agent file and skills on written into the
+   * scratch folder, the MCP servers on, the sandbox.
+   */
+  private async claudeRequest(o: { name: string; agentId: string | null; skillsOn: readonly FoundSkillFile[]; mcpsOn: readonly { id: string; server: McpServer }[]; work: string; sessionId: string | null; effort: Effort }, c: Catalog) {
+    const agentFile = o.agentId ? c.agentFiles.find((a) => a.id === o.agentId) : undefined
+    await this.d.folders.setUp(o.work, agentFile ? { id: agentFile.id, text: testAgentFile(agentFile.markdown) } : null, o.skillsOn.map((s) => ({ id: s.id, folder: s.folder })))
+    const mcp = claudeMcpConfig(o.mcpsOn, this.d.keyValue)
+    if (mcp.missing.length) throw new Error(`An MCP server is missing a key: ${mcp.missing.join('; ')}. Add it on the MCP page, or switch that server off.`)
+    return {
+      model: o.name, effort: o.effort, mode: 'acceptEdits' as const, sessionId: o.sessionId, cwd: o.work,
+      ...(agentFile ? { agent: agentFile.id } : {}),
+      appendSystemPrompt: TEST_NOTE,
+      sandbox: {
+        settings: claudeTestSettings(this.d.home, this.denied()),
+        env: { ...runEnv(this.d.env), ...mcp.env },
+        settingSources: 'project',
+        ...(o.mcpsOn.length ? { mcpServers: mcp.servers } : {}),
+      },
+    }
+  }
+
+  /** One turn on an engine in `dest` (its scratch folder is dest/work), with the agent, skills and MCPs given. */
+  private async runTurn(o: {
+    engine: string; model: string; effort: Effort; agentId: string | null; skills: Overrides; mcps: Overrides
+    dest: string; prompt: string; sessionId: string | null; signal: AbortSignal; c: Catalog
+    onEvent: TurnRequest['onEvent']; onContext(used: number): void; onTrace(s: TraceSignal): void
+  }): Promise<{ result: TurnResult; setupNow: string; local: boolean; name: string }> {
+    const { c } = o
+    const eng = this.engineFor(o)
+    const work = join(o.dest, 'work')
+    const agentInfo = o.agentId ? c.agents.find((a) => a.id === o.agentId) : undefined
+    const skillsOn = c.skillFiles.filter((s) => isOn(s.id, agentInfo?.skills ?? [], o.skills))
+    const mcpsOn = c.mcpList.filter((m) => isOn(m.id, agentInfo?.mcps ?? [], o.mcps))
+    const setupNow = setupKey({ agent: o.agentId ?? '', engine: o.engine, skillsOn: skillsOn.map((s) => s.id), mcpsOn: mcpsOn.map((m) => m.id) })
+    const label = c.engines.find((e) => e.id === o.engine)?.label ?? o.engine
+    const onTrace = (s: TraceSignal) => {
+      if (s.type === 'usage') {
+        o.onContext(s.used)
+        if (s.size > 0) this.learnWindow(o.model, s.size, `${label} reported it`)
+      }
+      o.onTrace(s)
+    }
+    const local = 'key' in eng && (eng.key === 'local' || eng.key === 'codexLocal')
+    const base = { history: [], effort: o.effort, signal: o.signal, onEvent: o.onEvent, onContext: o.onContext, timeoutMs: this.d.turnTimeoutMs ?? DEFAULT_TIMEOUT_MS }
+    if ('acp' in eng) {
+      const opened = await this.d.acp!.engine(eng.acp, o.dest)
+      try {
+        const result = await opened.engine.run({ ...base, prompt: `${TEST_NOTE}\n\n${o.prompt}`, model: eng.name, mode: opened.mode, sessionId: null, cwd: work, onTrace })
+        return { result, setupNow, local, name: eng.name }
+      } finally {
+        await opened.close().catch(() => undefined)
+      }
+    }
+    if (eng.key === 'codex' || eng.key === 'codexLocal') {
+      const mcp = codexMcpConfig(mcpsOn, this.d.keyValue)
+      const settings = { ...codexRunConfig(this.d.home, { copy: work, runHome: join(o.dest, CODEX_RUN_HOME) }, this.denied()), mcp_servers: mcp.config }
+      const result = await eng.engine.run({
+        ...base, prompt: o.prompt, model: eng.name, mode: 'acceptEdits', sessionId: null, cwd: work, ...(o.agentId ? { agent: o.agentId } : {}), appendSystemPrompt: TEST_NOTE,
+        sandbox: { settings, env: { ...runEnv(this.d.env), ...mcp.env }, skillsOff: c.skillFiles.filter((s) => !skillsOn.includes(s)).map((s) => s.id) },
+        onTrace,
+      })
+      return { result, setupNow, local, name: eng.name }
+    }
+    const req = await this.claudeRequest({ name: eng.name, agentId: o.agentId, skillsOn, mcpsOn, work, sessionId: o.sessionId, effort: o.effort }, c)
+    const result = await eng.engine.run({ ...base, ...req, prompt: o.prompt, onTrace })
+    return { result, setupNow, local, name: eng.name }
   }
 
   private async turn(id: string, replyId: string, prompt: string) {
@@ -444,19 +756,24 @@ export class Playground extends EventEmitter {
     const order: ({ call: number } | { step: number })[] = []
     const before = t.measured
     let setupTokens = 0
+    // A first turn on a test Claude Code reported on: what its real first call adds to its own breakdown.
+    let firstReport: ClaudeReport | null = null
     if (before === null) {
-      const p = (await this.get(id).catch(() => null))?.context.parts
+      const v = await this.get(id).catch(() => null)
+      const p = v?.context.parts
       setupTokens = p ? p.always + p.mcps + p.skills : 0
+      if (t.messages.length === 1 && t.report && v) firstReport = t.reportKey === this.reportKey(t, v.skills, v.mcps, 0) ? t.report : null
     }
+    let firstCall: number | null = null
     let lastCall: number | null = null
     let model: string | undefined
     let tokens: CallTokens | null = null
     let tokensModel: string | undefined
     let reported: number | undefined
     let local = false
-    let box: { close(): Promise<void> } | null = null
     let error: string | null = null
     let final = ''
+    let sentPrompt = prompt
     try {
       const problem = await this.d.sandbox.problem()
       if (problem) throw new Error(problem)
@@ -469,14 +786,13 @@ export class Playground extends EventEmitter {
         await this.d.folders.prepare(dest)
       }
       const agentInfo = c.agents.find((a) => a.id === t.agent)
-      const agentFile = c.agentFiles.find((a) => a.id === t.agent)
       const skillsOn = c.skillFiles.filter((s) => isOn(s.id, agentInfo?.skills ?? [], t.skills))
       const mcpsOn = c.mcpList.filter((m) => isOn(m.id, agentInfo?.mcps ?? [], t.mcps))
       const setupNow = setupKey({ agent: t.agent, engine: t.engine, skillsOn: skillsOn.map((s) => s.id), mcpsOn: mcpsOn.map((m) => m.id) })
       // A changed setup (or an engine without sessions here) starts again with the chat so far handed over.
       const resume = 'key' in eng && (eng.key === 'claude' || eng.key === 'local') && t.sessionId && t.sessionSetup === setupNow ? t.sessionId : null
       const history = t.messages.slice(0, -1)
-      const fullPrompt = resume ? prompt : handoverPrompt(history, prompt, agentInfo?.name ?? t.agent)
+      sentPrompt = resume ? prompt : handoverPrompt(history, prompt, agentInfo?.name ?? t.agent)
       const onEvent: TurnRequest['onEvent'] = (ev) => {
         if (ev.type === 'text') {
           text += ev.text
@@ -491,61 +807,35 @@ export class Playground extends EventEmitter {
       }
       const onContext = (used: number) => {
         order.push({ call: used })
+        firstCall ??= used
         lastCall = used
       }
       const onTrace = (s: TraceSignal) => {
-        if (s.type === 'usage') onContext(s.used)
-        else if (s.type === 'tokens') {
+        if (s.type === 'tokens') {
           tokens = addTokens(tokens, s.usage)
           if (s.model) tokensModel = s.model
         }
       }
-      local = 'key' in eng && (eng.key === 'local' || eng.key === 'codexLocal')
-      const base = { history: [], effort: t.effort, signal: ctl.signal, onEvent, onContext, timeoutMs: this.d.turnTimeoutMs ?? DEFAULT_TIMEOUT_MS }
-      let result
-      if ('acp' in eng) {
-        const opened = await this.d.acp!.engine(eng.acp, dest)
-        box = opened
-        result = await opened.engine.run({
-          ...base, prompt: `${TEST_NOTE}\n\n${fullPrompt}`, model: eng.name, mode: opened.mode, sessionId: null, cwd: work,
-          onTrace,
-        })
-      } else if (eng.key === 'codex' || eng.key === 'codexLocal') {
-        const mcp = codexMcpConfig(mcpsOn, this.d.keyValue)
-        const settings = { ...codexRunConfig(this.d.home, { copy: work, runHome: join(dest, CODEX_RUN_HOME) }, this.denied()), mcp_servers: mcp.config }
-        result = await eng.engine.run({
-          ...base, prompt: fullPrompt, model: eng.name, mode: 'acceptEdits', sessionId: null, cwd: work, agent: t.agent, appendSystemPrompt: TEST_NOTE,
-          sandbox: { settings, env: { ...runEnv(this.d.env), ...mcp.env }, skillsOff: c.skillFiles.filter((s) => !skillsOn.includes(s)).map((s) => s.id) },
-          onTrace,
-        })
-      } else {
-        await this.d.folders.setUp(work, agentFile ? { id: t.agent, text: testAgentFile(agentFile.markdown) } : null, skillsOn.map((s) => ({ id: s.id, folder: s.folder })))
-        const mcp = claudeMcpConfig(mcpsOn, this.d.keyValue)
-        if (mcp.missing.length) throw new Error(`An MCP server is missing a key: ${mcp.missing.join('; ')}. Add it on the MCP page, or switch that server off.`)
-        result = await eng.engine.run({
-          ...base, prompt: fullPrompt, model: eng.name, mode: 'acceptEdits', sessionId: resume, cwd: work,
-          ...(agentFile ? { agent: t.agent } : {}),
-          appendSystemPrompt: TEST_NOTE,
-          sandbox: {
-            settings: claudeTestSettings(this.d.home, this.denied()),
-            env: { ...runEnv(this.d.env), ...mcp.env },
-            settingSources: 'project',
-            ...(mcpsOn.length ? { mcpServers: mcp.servers } : {}),
-          },
-        })
-      }
+      const out = await this.runTurn({
+        engine: t.engine, model: t.model, effort: t.effort, agentId: t.agent, skills: t.skills, mcps: t.mcps,
+        dest, prompt: sentPrompt, sessionId: resume, signal: ctl.signal, c, onEvent, onContext, onTrace,
+      })
+      const result = out.result
+      local = out.local
       final = result.text
       reported = result.costUsd
-      tokensModel ??= eng.name
+      tokensModel ??= out.name
       if (result.error) error = ctl.signal.aborted ? null : result.error
       t.sessionId = result.sessionLost ? null : result.sessionId
       t.sessionSetup = setupNow
     } catch (err) {
       error = (err as Error).message
     } finally {
-      await box?.close().catch(() => undefined)
       this.running.delete(id)
     }
+    if (firstReport && firstCall !== null) this.learnGap(t, firstCall - (firstReport.total - firstReport.messages + estimateTokens(sentPrompt.length)))
+    // A first turn grows from what was there before the message: the real first call less the message.
+    if (before === null && firstCall !== null) setupTokens = Math.max(0, firstCall - estimateTokens(sentPrompt.length))
     const added = stepContext(order, before)
     for (const [i, n] of added) steps[i]!.contextAdded = n
     if (lastCall !== null) t.measured = lastCall
@@ -572,6 +862,15 @@ export class Playground extends EventEmitter {
     if (this.state.tests.includes(t)) this.save()
     this.emitEvent({ test: id, kind: 'busy', running: false })
     if (this.state.tests.includes(t)) await this.pushContext(t).catch(() => undefined)
+  }
+
+  /** Keeps what Claude Code's real first call had beyond its own breakdown, for this model's later reports. */
+  private learnGap(t: StoredTest, gap: number) {
+    const b = this.state.bases![baseKey(t.engine, t.model)]
+    if (!b) return
+    b.gap = gap
+    b.gapAt = this.iso()
+    this.save()
   }
 
   // ---------- skills ----------

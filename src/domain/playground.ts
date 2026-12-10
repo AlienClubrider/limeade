@@ -4,6 +4,7 @@
 // docs/designs/playground-api.md.
 
 import { CHARS_PER_TOKEN } from './context-budget.ts'
+import type { ClaudeReport, StoredBase } from './context-ledger.ts'
 import { claudeRunSettings, SECRET_PATHS } from './experiments.ts'
 import { body, frontmatter, keysUsed, validId, type McpServer } from './shared-config.ts'
 import type { Effort, Message, Step } from './chat.ts'
@@ -142,57 +143,7 @@ export function setupKey(t: { agent: string; engine: string; skillsOn: readonly 
 
 // ---------- context ----------
 
-export interface Context {
-  window: number
-  used: number
-  percent: number
-  parts: { always: number; mcps: number; skills: number; chat: number }
-  measured: boolean
-}
-
-/** Engines' own system prompt and built-in tools, estimated (no engine reports it apart). */
-export const BASE_TOKENS: Record<string, number> = { claude: 14500, codex: 9000 }
-export const OTHER_BASE_TOKENS = 8000
-
-/** A model's context window, as far as the hub knows it. Claude: 200k (a "[1m]" model: 1M); Codex: 272k; else 32k. */
-export function modelWindow(modelId: string, known?: number | null): number {
-  if (known && known > 0) return known
-  if (/\[1m\]$/i.test(modelId)) return 1_000_000
-  if (modelId.startsWith('claude:')) return 200_000
-  if (modelId.startsWith('codex:')) return 272_000
-  return 32_768
-}
-
-/**
- * How full a test's context is. Before any turn: estimates (base + agent instructions, MCPs on, skills on);
- * after one, `measured` is the engine's own figure and "this chat" is what's left of it once the rest is
- * taken out. Without a measure, the chat's part is estimated from its text.
- */
-export function contextOf(o: {
-  window: number
-  base: number
-  instructions: number
-  mcps: readonly { tokens: number }[]
-  skills: readonly { tokens: number; listTokens: number; used: boolean }[]
-  measured: number | null
-  chatText: number
-}): Context {
-  let always = o.base + o.instructions
-  let mcps = o.mcps.reduce((n, m) => n + m.tokens, 0)
-  let skills = o.skills.reduce((n, s) => n + (s.used ? s.tokens : s.listTokens), 0)
-  const fixed = always + mcps + skills
-  // The engine's measure is the truth: estimates above it are scaled down to fit (an engine may load MCP
-  // tools only when they're searched for), and the chat gets what's left.
-  if (o.measured !== null && fixed > o.measured) {
-    const k = o.measured / fixed
-    always = Math.round(always * k)
-    mcps = Math.round(mcps * k)
-    skills = o.measured - always - mcps
-  }
-  const chat = o.measured !== null ? Math.max(0, o.measured - always - mcps - skills) : o.chatText
-  const used = always + mcps + skills + chat
-  return { window: o.window, used, percent: Math.min(100, Math.round((used / o.window) * 100)), parts: { always, mcps, skills, chat }, measured: o.measured !== null }
-}
+export type { Context, ContextRow } from './context-ledger.ts'
 
 /**
  * What each step added to the context: the growth between the model call before it and the one after,
@@ -378,6 +329,9 @@ export interface StoredTest {
   sessionSetup: string | null
   /** The engine's last measure of the context in use. */
   measured: number | null
+  /** Claude Code's own breakdown of this test (/context), and the setup and chat length it was read at. */
+  report?: ClaudeReport | null
+  reportKey?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -395,4 +349,8 @@ export interface PlaygroundState {
   helpers: StoredHelper[]
   /** Tool-list sizes of MCP servers, by id, with a fingerprint of the server they were read from. */
   mcpSizes: Record<string, { tokens: number; key: string }>
+  /** Each engine + model's own share (system prompt and built-in tools), measured on an empty test (baseKey). */
+  bases?: Record<string, StoredBase>
+  /** Context windows engines reported, by model id. */
+  windows?: Record<string, { tokens: number; basis: string }>
 }

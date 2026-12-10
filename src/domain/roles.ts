@@ -21,6 +21,8 @@ export interface CatalogModel {
   online: boolean
   local: boolean
   chatOnly: boolean
+  /** Its context window in tokens, when its definition says. */
+  window?: number
 }
 
 export interface CatalogEngine {
@@ -54,7 +56,7 @@ export function catalogFrom(
   // Built-in engines first, as the model picker shows them.
   engines.sort((a, b) => rank(a.id) - rank(b.id))
   const models = groups.flatMap((g) =>
-    g.models.map((m) => ({ id: m.id, label: m.label, hint: m.hint, group: g.title, online: g.online, local: g.engine === 'local', chatOnly: !!m.chatOnly })),
+    g.models.map((m) => ({ id: m.id, label: m.label, hint: m.hint, group: g.title, online: g.online, local: g.engine === 'local', chatOnly: !!m.chatOnly, ...(m.window ? { window: m.window } : {}) })),
   )
   return { engines, models }
 }

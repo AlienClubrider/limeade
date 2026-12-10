@@ -21,6 +21,8 @@ export interface DefinedModel {
   id: string
   label?: string
   hint?: string
+  /** Its context window in tokens, when the agent doesn't report one (the Playground's context bar). */
+  window?: number
 }
 
 export interface AgentDefinition {
@@ -227,7 +229,8 @@ export function checkDefinition(raw: unknown, o: { file?: string; commandFound?:
         if (!isObj(m) || typeof m.id !== 'string' || !m.id || /\s/.test(m.id)) return err(path, 'each model needs an id without spaces, like {"id": "gemini-2.5-pro"}')
         if (seen.has(m.id)) err(`${path}.id`, `model '${m.id}' is listed twice`)
         seen.add(m.id)
-        for (const k of Object.keys(m)) if (!['id', 'label', 'hint'].includes(k)) err(`${path}.${k}`, `unknown field '${k}': a model has id, label and hint`)
+        for (const k of Object.keys(m)) if (!['id', 'label', 'hint', 'window'].includes(k)) err(`${path}.${k}`, `unknown field '${k}': a model has id, label, hint and window`)
+        if (m.window !== undefined && (!Number.isInteger(m.window) || (m.window as number) < 1024)) err(`${path}.window`, 'window is the context window in tokens, a whole number like 1048576')
         if (m.label !== undefined && typeof m.label !== 'string') err(`${path}.label`, 'label is text')
         if (m.hint !== undefined && typeof m.hint !== 'string') err(`${path}.hint`, 'hint is text')
       })
@@ -308,9 +311,9 @@ function secretsIn(obj: unknown, path: string, err: (path: string, message: stri
 export const hasErrors = (problems: readonly Problem[]) => problems.some((p) => p.level === 'error')
 
 /** The models a definition offers: its own list, or the agent's default. */
-export function definedModels(def: Pick<AgentDefinition, 'models'>): { id: string; label: string; hint: string }[] {
+export function definedModels(def: Pick<AgentDefinition, 'models'>): { id: string; label: string; hint: string; window?: number }[] {
   if (!def.models?.length) return [{ id: 'default', label: 'Default model', hint: "The agent's own choice" }]
-  return def.models.map((m) => ({ id: m.id, label: m.label || m.id, hint: m.hint ?? '' }))
+  return def.models.map((m) => ({ id: m.id, label: m.label || m.id, hint: m.hint ?? '', ...(m.window ? { window: m.window } : {}) }))
 }
 
 /** "agent:gemini:pro" -> { agent: "gemini", model: "pro" }. */

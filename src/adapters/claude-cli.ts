@@ -12,7 +12,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
 import { cliPermissionMode, stepFor, type Step } from '../domain/chat.ts'
-import type { ApprovalDecision, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
+import type { ApprovalDecision, ContextRequest, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { KEEPER_FILES, allowSteers, recordSteer, steerIds, turnLimit, writeLimit } from './turn-files.ts'
 
 const KEEPER = fileURLToPath(new URL('./turn-keeper.ts', import.meta.url))
@@ -547,6 +547,64 @@ export class ClaudeCli implements TurnEngine, OneShot {
     })
     this.closing.set(session, exited)
     void exited.then(() => this.closing.get(session) === exited && this.closing.delete(session))
+  }
+
+  /**
+   * Claude Code's own breakdown of a turn's context (`/context`'s structured `context_usage`), started exactly
+   * as that turn would be (same arguments, settings, MCP file and environment). No model call; with a
+   * session it's read, never written (--no-session-persistence). Null when Claude Code gave none.
+   */
+  contextUsage(req: ContextRequest, timeoutMs = 60_000): Promise<unknown | null> {
+    const dir = join(this.o.turnsDir, `context-${randomUUID()}`)
+    let args: string[]
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const settings = turnSettings(req, this.o.endpoint)
+      if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
+      if (req.sandbox?.mcpServers) writeFileSync(join(dir, MCP_FILE), JSON.stringify({ mcpServers: req.sandbox.mcpServers }), { mode: 0o600 })
+      args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined), '--no-session-persistence']
+    } catch {
+      rmSync(dir, { recursive: true, force: true })
+      return Promise.resolve(null)
+    }
+    return new Promise((resolve) => {
+      const child = spawn(this.o.bin, args, {
+        cwd: req.cwd ?? this.o.cwd,
+        env: req.sandbox
+          ? { ...req.sandbox.env, ...(this.o.endpoint ? endpointEnv(req.model, this.o.endpoint) : {}) }
+          : { ...process.env, ...this.o.keys?.(), ...this.o.env, ...(this.o.endpoint ? endpointEnv(req.model, this.o.endpoint) : {}), ...req.env },
+        stdio: ['pipe', 'pipe', 'ignore'],
+      })
+      let found: unknown = null
+      let buf = ''
+      const done = () => {
+        clearTimeout(timer)
+        child.kill('SIGTERM')
+        rmSync(dir, { recursive: true, force: true })
+        resolve(found)
+      }
+      const timer = setTimeout(done, timeoutMs)
+      child.stdout.on('data', (d: Buffer) => {
+        buf += d
+        let nl
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl)
+          buf = buf.slice(nl + 1)
+          let msg: any
+          try {
+            msg = JSON.parse(line)
+          } catch {
+            continue
+          }
+          if (msg?.context_usage) found = msg.context_usage
+          if (msg?.type === 'result') return done()
+        }
+      })
+      child.on('error', done)
+      child.on('close', done)
+      child.stdin.on('error', () => {})
+      child.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content: '/context' } }) + '\n')
+    })
   }
 
   /** One reply, no tools, no MCP servers, nothing saved (same as Toolbox's own drafting). */

@@ -179,6 +179,9 @@ export interface TurnResult {
   costUsd?: number
 }
 
+/** What a turn starts with, without the turn itself: to ask an engine about its context (Claude Code's /context). */
+export type ContextRequest = Pick<TurnRequest, 'model' | 'effort' | 'mode' | 'sessionId' | 'agent' | 'appendSystemPrompt' | 'sandbox' | 'cwd' | 'env'>
+
 export interface TurnEngine {
   run(req: TurnRequest): Promise<TurnResult>
   /**

@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { acpCapabilities, checkDefinition, configProblem, modeConfig, pickMode, registryModel, withHistory, type AgentDefinition } from '../src/domain/agent-registry.ts'
+import { acpCapabilities, checkDefinition, configProblem, definedModels, modeConfig, pickMode, registryModel, withHistory, type AgentDefinition } from '../src/domain/agent-registry.ts'
 import { parseModelId, turnEngine, agentOfEngine } from '../src/domain/models.ts'
 import { AcpReplyReader, AcpTraceReader, approvalFor, modeNotice, optionFor } from '../src/adapters/acp-turns.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from '../src/adapters/agent-definitions.ts'
@@ -39,6 +39,10 @@ test('a definition is checked with errors that say how to fix them', () => {
   assert.match(msgs({ ...fakeDef(), modes: { yolo: 'x' } }).join('\n'), /'yolo' isn't one of the app's modes/)
   assert.match(msgs({ ...fakeDef(), command: 'nope' }, { commandFound: () => false }).join('\n'), /^warning command: 'nope' isn't installed/)
   assert.equal(msgs('[]').length, 1)
+  // A model may say its context window (the Playground's bar); it's a whole number of tokens.
+  assert.deepEqual(checkDefinition({ ...fakeDef(), models: [{ id: 'm', label: 'M', window: 1_048_576 }] }), [])
+  assert.match(msgs({ ...fakeDef(), models: [{ id: 'm', window: '1M' }] }).join('\n'), /window is the context window in tokens/)
+  assert.deepEqual(definedModels({ models: [{ id: 'm', window: 1_048_576 }] }), [{ id: 'm', label: 'm', hint: '', window: 1_048_576 }])
 })
 
 test('secrets never go in a definition: references are fine, keys are refused', () => {

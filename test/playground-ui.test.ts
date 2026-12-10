@@ -26,7 +26,6 @@ const options = {
     { id: 'github', name: 'GitHub', description: 'Repos', tokens: 9600 },
     { id: 'obsidian', name: 'Obsidian', description: 'notes vault', tokens: 3400 },
   ],
-  baseTokens: { claude: 14500, codex: 9000 },
   defaults: { agent: 'developer', engine: 'claude', model: 'claude:opus', effort: 'high' },
 }
 
@@ -38,6 +37,7 @@ test('playground: token sizes as the rows, legend and header show them', () => {
   assert.equal(pg.k(undefined), '0.0K')
   assert.equal(pg.kWhole(62000), '62K')
   assert.equal(pg.kWhole(61600), '62K')
+  assert.deepEqual([pg.kWhole(1_000_000), pg.kWhole(1_048_576)], ['1M', '1.05M'])
 })
 
 test('playground: the context bar says how full it is, part by part, and hides "This chat" until there is one', () => {
@@ -51,6 +51,28 @@ test('playground: the context bar says how full it is, part by part, and hides "
   assert.equal(fresh.percent, 1)
   assert.deepEqual(fresh.parts.map((p: any) => p.key), ['always', 'mcps', 'skills'])
   assert.equal(fresh.estimate, true)
+  // A window nobody has reported: tokens, never a guessed percent.
+  const unknown = pg.contextBar({ window: null, used: 13_000, percent: null, parts: { always: 13_000, mcps: 0, skills: 0, chat: 0 }, measured: true })
+  assert.deepEqual([unknown.title, unknown.short, unknown.amount, unknown.parts[0].width], ['Context 13K', '13K', 'window unknown', 0])
+})
+
+test('playground: every row sent, grouped as the bar, with how each is known; the window line says where it came from', () => {
+  const context = {
+    window: 1_048_576, windowBasis: "from Gemini CLI's agent definition", used: 13_100,
+    rows: [
+      { id: 'engine', group: 'always', label: 'Gemini CLI system prompt and tools', tokens: 13_000, how: 'measured', basis: 'measured 2026-12-09' },
+      { id: 'role', group: 'always', label: 'developer instructions', tokens: 0, how: 'not-sent', basis: "Gemini CLI doesn't get it" },
+      { id: 'note', group: 'always', label: 'Playground note', tokens: 100, how: 'estimate', basis: 'by length' },
+      { id: 'rest', group: 'chat', label: 'Not itemised', tokens: -1200, how: 'rest', basis: 'the rest' },
+      { id: 'x', group: 'chat', label: 'Tool calls', tokens: null, how: 'unknown', basis: 'per turn' },
+    ],
+  }
+  const g = pg.contextRows(context)
+  assert.deepEqual(g.map((x: any) => [x.key, x.label, x.total]), [['always', 'Always there', '13.1K'], ['chat', 'This chat', '−1.2K']])
+  assert.deepEqual(g[0].rows.map((r: any) => [r.tokens, r.how]), [['13.0K', 'measured'], ['0.0K', 'not sent'], ['0.1K', 'estimate']])
+  assert.deepEqual(g[1].rows.map((r: any) => [r.tokens, r.how]), [['−1.2K', "what's left"], ['—', 'not known']])
+  assert.equal(pg.windowLine(context), "Window 1.05M: from Gemini CLI's agent definition")
+  assert.match(pg.windowLine({ window: null, windowBasis: 'not said yet' }), /^Window not known: not said yet/)
 })
 
 test('playground: a blank test turns on what the agent brings, and the toggles flip only this test', () => {
@@ -58,10 +80,15 @@ test('playground: a blank test turns on what the agent brings, and the toggles f
   // on rows first, then the rest, each keeping the server's order
   assert.deepEqual(t.skills.map((i: any) => [i.id, i.on, i.from]), [['ponytail', true, 'agent'], ['frontend-design', true, 'agent'], ['commit-style', false, null]])
   assert.deepEqual(t.mcps.map((i: any) => [i.id, i.on, i.from]), [['github', true, 'agent'], ['obsidian', false, null]])
-  // estimate: engine base + agent instructions; MCPs whole; skills only their name + description until used
-  assert.deepEqual(t.context.parts, { always: 16600, mcps: 9600, skills: 110, chat: 0 })
-  assert.equal(t.context.window, 200000)
-  assert.equal(t.context.measured, false)
+  // No guessed numbers before the hub has measured this pick: the context says it's being measured.
+  assert.deepEqual(t.context.parts, { always: 0, mcps: 0, skills: 0, chat: 0 })
+  assert.equal(t.context.pending, true)
+  assert.equal(pg.contextBar(t.context).pending, true)
+  // The hub's preview for exactly this pick is what shows; a preview for another pick isn't used.
+  const pick = { agent: 'developer', engine: 'claude', model: 'claude:opus', effort: 'high', skills: {}, mcps: {} }
+  const data = { skills: [], mcps: [], context: { window: 1_000_000, used: 14_000, parts: { always: 14_000, mcps: 0, skills: 0, chat: 0 }, measured: true, rows: [] } }
+  assert.equal(pg.draftTest(options, pick, { key: pg.previewKey(pick), data }).context.used, 14_000)
+  assert.equal(pg.draftTest(options, { ...pick, mcps: { github: false } }, { key: pg.previewKey(pick), data }).context.pending, true)
 
   const flipped = pg.draftTest(options, { agent: 'developer', engine: 'claude', model: 'claude:opus', skills: { 'commit-style': true, ponytail: false }, mcps: {} })
   const by = Object.fromEntries(flipped.skills.map((i: any) => [i.id, i]))

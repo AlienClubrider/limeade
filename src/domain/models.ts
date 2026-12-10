@@ -44,6 +44,8 @@ export interface ModelOption {
   efforts: boolean
   /** A local model that can't call tools: it only chats (no files, commands or folder). */
   chatOnly?: boolean
+  /** Its context window in tokens, when known from its definition. */
+  window?: number
 }
 
 export interface ModelGroup {

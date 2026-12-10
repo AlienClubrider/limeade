@@ -398,7 +398,7 @@ export class AgentRegistry {
   }
 
   /** Model groups for the picker: one per enabled agent (offline when it can't run now). */
-  async groups(): Promise<{ title: string; engine: 'agent'; agent: string; online: boolean; models: { id: string; label: string; hint: string; efforts: boolean }[] }[]> {
+  async groups(): Promise<{ title: string; engine: 'agent'; agent: string; online: boolean; models: { id: string; label: string; hint: string; efforts: boolean; window?: number }[] }[]> {
     const out = []
     for (const l of this.loaded()) {
       if (!l.def || l.def.enabled === false) continue
@@ -408,7 +408,7 @@ export class AgentRegistry {
         engine: 'agent' as const,
         agent: l.def.id,
         online,
-        models: definedModels(l.def).map((m) => ({ id: registryModelId(l.def!.id, m.id), label: m.label, hint: m.hint, efforts: !!l.def!.effortConfig })),
+        models: definedModels(l.def).map((m) => ({ id: registryModelId(l.def!.id, m.id), label: m.label, hint: m.hint, efforts: !!l.def!.effortConfig, ...(m.window ? { window: m.window } : {}) })),
       })
     }
     return out

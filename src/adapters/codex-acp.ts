@@ -110,7 +110,19 @@ export function soloLauncher(codexBin: string, catalog: string): string {
   return `#!/bin/sh\nexec ${sh(codexBin)} -c ${sh(`model_catalog_json=${JSON.stringify(catalog)}`)} "$@"\n`
 }
 
-function codexModels(bin: string): (env: NodeJS.ProcessEnv) => Promise<string> {
+/** Each model's context window from Codex's model catalog (`codex debug models`), by slug. */
+export function codexWindows(json: string): Record<string, number> {
+  const out: Record<string, number> = {}
+  try {
+    const d = JSON.parse(json)
+    for (const m of Array.isArray(d) ? d : Array.isArray(d?.models) ? d.models : []) {
+      if (typeof m?.slug === 'string' && typeof m.context_window === 'number' && m.context_window > 0) out[m.slug] = m.context_window
+    }
+  } catch {}
+  return out
+}
+
+export function codexModels(bin: string): (env: NodeJS.ProcessEnv) => Promise<string> {
   return (env) => new Promise((resolve, reject) => {
     execFile(bin, ['debug', 'models'], { env, timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) =>
       err ? reject(new Error(`Codex couldn't list its models: ${codexCause(String(stderr || err.message))}`)) : resolve(stdout))

@@ -38,7 +38,32 @@
   }
   const ico = (name) => svg(PICON[name] || ICON[name] || ICON.chip)
   const narrow = () => !wide.matches
-  const shown = () => P.test || PG.draftTest(P.options, P.pick)
+  const shown = () => {
+    if (P.test) return P.test
+    const d = PG.draftTest(P.options, P.pick, P.preview)
+    // While a new pick is measured, the last one's rows stay up, marked as being measured.
+    if (d.context.pending && P.previewLast?.data) d.context = { ...P.previewLast.data.context, pending: true }
+    return d
+  }
+
+  /** A draft's context comes from the hub (POST /playground/preview), once per pick. */
+  async function ensurePreview() {
+    if (P.test || !P.options || !P.pick?.agent || !P.pick?.model) return
+    const key = PG.previewKey(P.pick)
+    if (P.preview?.key === key) return
+    P.preview = { key, data: null }
+    const { agent, engine, model, skills, mcps } = P.pick
+    try {
+      const data = await api('POST', '/playground/preview', { agent, engine, model, skills, mcps })
+      if (P.preview?.key !== key) return
+      P.preview = P.previewLast = { key, data }
+    } catch {
+      if (P.preview?.key === key) P.preview = { key, data: null, failed: true }
+      return
+    }
+    paintSetup()
+    paintHead()
+  }
   const agentOf = (id) => P.options?.agents.find((a) => a.id === id) || null
 
   // ---------- loading ----------
@@ -69,6 +94,8 @@
     const d = e.detail || {}
     if (d.helper) return
     if (d.kind === 'skills') return void (P.built && S.tab === 'playground' && reloadOptions())
+    // An engine's own share was just measured: a draft asks again (an open test hears its own context event).
+    if (d.kind === 'measured') return void (!P.test && P.built && ((P.preview = null), ensurePreview()))
     if (d.kind === 'test' && d.summary && P.tests) { P.tests = PG.listWith(P.tests, d.summary); paintList() }
     const what = PG.applyEvent(P, d)
     if (what === 'none') return
@@ -98,7 +125,7 @@
       P.el.setup)
     P.el.title = h('h1', {})
     P.el.sub = h('div', { class: 'sub' })
-    P.el.strip = h('button', { class: 'pg-strip', onclick: openSetupSheet })
+    P.el.strip = h('button', { class: 'pg-strip', onclick: () => { P.rowsOpen = true; openSetupSheet() } })
     P.el.leftBtn = h('button', { class: 'pg-icon pg-wide', 'aria-label': 'Show test setup', title: 'Show test setup', onclick: () => setPanel('left', true) }, ico('panel'))
     P.el.rightBtn = h('button', { class: 'hbtn pg-open-right', 'aria-label': 'Assistant', title: 'Assistant: makes and edits skills', onclick: openAssistant }, ico('bubble'))
     P.el.head = h('div', { class: 'pg-head' },
@@ -159,6 +186,7 @@
   }
 
   function paint() {
+    void ensurePreview()
     paintList()
     paintPanels()
     paintHead()
@@ -356,14 +384,35 @@
   function contextBlock(context, test) {
     const bar = PG.contextBar(context)
     const cost = PG.testCost(test)
-    return h('div', { class: 'pg-context' },
-      h('div', { class: 'pg-context-head' }, h('h3', {}, bar.title), h('span', { class: 'mono' }, bar.amount)),
-      h('div', { class: 'pg-bar', role: 'img', 'aria-label': `${bar.title}: ${bar.parts.map((p) => p.text).join(', ')}` },
-        bar.parts.map((p) => h('span', { class: `pg-part ${p.key}`, style: `width:${p.width}%` }))),
-      h('div', { class: 'pg-legend' }, bar.parts.map((p) => h('span', { class: `pg-key ${p.key}` }, h('i', {}), p.text))),
-      bar.estimate && context?.used ? h('div', { class: 'pg-estimate' }, 'Estimated until the first reply') : null,
+    const open = !!P.rowsOpen
+    const flip = () => { P.rowsOpen = !open; paintSetup() }
+    return h('div', { class: `pg-context${open ? ' open' : ''}` },
+      h('button', { class: 'pg-context-tap', 'aria-expanded': String(open), 'aria-label': `${bar.title}. ${open ? 'Hide' : 'Show'} everything in it`, onclick: flip },
+        h('div', { class: 'pg-context-head' }, h('h3', {}, bar.title), h('span', { class: 'mono' }, bar.amount, svg(open ? ICON.chevD : ICON.chevR))),
+        h('div', { class: 'pg-bar', role: 'img', 'aria-label': `${bar.title}: ${bar.parts.map((p) => p.text).join(', ')}` },
+          bar.parts.map((p) => h('span', { class: `pg-part ${p.key}`, style: `width:${p.width}%` }))),
+        h('div', { class: 'pg-legend' }, bar.parts.map((p) => h('span', { class: `pg-key ${p.key}` }, h('i', {}), p.text)))),
+      bar.pending ? h('div', { class: 'pg-estimate' }, 'Measuring this setup…')
+        : bar.estimate && context?.rows?.length ? h('div', { class: 'pg-estimate' }, 'Some rows are estimates until the first reply') : null,
+      open ? contextRowList(context) : null,
       cost ? h('div', { class: 'pg-cost', title: COST_HINT },
         h('span', {}, 'This test ', h('b', { class: 'mono' }, cost.text)), h('span', { class: 'pg-cost-hint' }, 'at API prices')) : null)
+  }
+
+  /** Everything sent, row by row, in the setup lists' rows: what it is, how it's known, its tokens. */
+  function contextRowList(context) {
+    const groups = PG.contextRows(context)
+    if (!groups.length) return h('div', { class: 'pg-card pg-ctx-rows' }, h('div', { class: 'pg-note' }, 'Measuring…'))
+    return h('div', { class: 'pg-card pg-items pg-ctx-rows' },
+      groups.map((g) => [
+        h('div', { class: `pg-ctx-group ${g.key}` }, h('span', { class: `pg-key ${g.key}` }, h('i', {}), g.label), h('span', { class: 'mono' }, g.total)),
+        g.rows.map((r) => h('div', { class: 'pg-item on pg-ctx-row' },
+          h('div', { class: 'pg-item-text' },
+            h('div', { class: 'name' }, h('span', { class: 'n', title: r.label }, r.label), h('span', { class: `pg-how ${r.kind}` }, r.how)),
+            h('div', { class: 'pg-sub' }, h('span', { class: 'n wrap' }, r.basis))),
+          h('span', { class: 'pg-size mono' }, r.tokens))),
+      ]),
+      h('div', { class: 'pg-ctx-window' }, PG.windowLine(context)))
   }
 
   function itemList(kind, items, agent) {

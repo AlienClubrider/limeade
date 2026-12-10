@@ -11,7 +11,7 @@ import { Conversations } from './app/conversations.ts'
 import { ClaudeCli, type LocalEndpoint } from './adapters/claude-cli.ts'
 import { ClaudeAcp, adapterEntry } from './adapters/claude-acp.ts'
 import { ChosenEngine, claudeOnAcp } from './adapters/engine-choice.ts'
-import { CodexAcp, codexAdapterEntry } from './adapters/codex-acp.ts'
+import { CodexAcp, codexAdapterEntry, codexModels, codexWindows } from './adapters/codex-acp.ts'
 import { CodexExec } from './adapters/codex-exec.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from './adapters/agent-definitions.ts'
 import { RegistryAcp, probeAcp, registryHandlePrefix } from './adapters/registry-acp.ts'
@@ -653,6 +653,8 @@ const playground = new Playground({
     return tools ? Math.ceil(JSON.stringify(tools).length / 3) : null
   },
   saveSkill: async (id, content, isNew) => void (await shared.save('skill', id, content, isNew)),
+  claudeContext: (req) => claudeCli.contextUsage(req),
+  engineWindows: async () => Object.fromEntries(Object.entries(codexWindows(await codexModels(codexBin)({ ...process.env, ...codexEnv }))).map(([slug, w]) => [`codex:${slug}`, w])),
   folders: new PlaygroundFolderFiles(playgroundDir),
   sandbox: new OsSandboxCheck(),
   turnEngines: {

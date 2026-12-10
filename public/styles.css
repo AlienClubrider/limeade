@@ -1072,6 +1072,20 @@ body.on-playground:not(.pg-listing) .topbar { display: none }
 .pg-cost { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 13.5px }
 .pg-cost b { color: var(--text); font-weight: 600 }
 .pg-cost-hint { color: var(--faint); font-size: 12.5px }
+.pg-context-tap { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer }
+.pg-context-head .mono { display: inline-flex; align-items: center; gap: 4px }
+.pg-context-head .mono svg { width: 16px; height: 16px }
+.pg-ctx-rows { margin-top: 12px }
+.pg-ctx-group { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px 6px; color: var(--muted); font-size: 13.5px; border-bottom: 1px solid var(--line) }
+.pg-ctx-group .pg-key { color: var(--text); font-weight: 600 }
+.pg-item.pg-ctx-row { min-height: 0; align-items: flex-start }
+.pg-ctx-row .pg-sub { align-items: flex-start; font-size: 12.5px }
+.pg-ctx-row .pg-sub .n.wrap { white-space: normal; overflow: visible }
+.pg-ctx-row .pg-size { padding-top: 2px }
+.pg-how { flex: none; padding: 0 6px; border-radius: 6px; background: var(--surface2); color: var(--muted); font-size: 12px; line-height: 18px; white-space: nowrap }
+.pg-how.engine, .pg-how.measured { background: var(--pgTealTag); color: var(--pgTealText) }
+.pg-how.unknown, .pg-how.not-sent { color: var(--faint) }
+.pg-ctx-window { padding: 10px 16px; color: var(--faint); font-size: 12.5px }
 .pg-strip-cost { flex: none; color: var(--text) }
 
 .pg-item { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line); min-height: 62px }

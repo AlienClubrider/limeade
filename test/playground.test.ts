@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import {
-  agentBrings, claudeMcpConfig, claudeTestSettings, credentialPaths, codexMcpConfig, contextOf, mergeOverrides, modelWindow, setupItems,
-  skillOption, skillProblem, stepContext, stepKind, testAgentFile, type PlaygroundState,
+  agentBrings, claudeMcpConfig, claudeTestSettings, credentialPaths, codexMcpConfig, mergeOverrides, setupItems,
+  skillOption, skillProblem, stepContext, stepKind, testAgentFile, TEST_NOTE, type PlaygroundState,
 } from '../src/domain/playground.ts'
 import { claudeArgs, contextOf as cliContextOf } from '../src/adapters/claude-cli.ts'
-import { Playground, PlaygroundError, type PlaygroundFolders } from '../src/app/playground.ts'
+import { Playground, PlaygroundError, type PlaygroundDeps, type PlaygroundFolders } from '../src/app/playground.ts'
 import { PlaygroundFolderFiles } from '../src/adapters/playground-folders.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
 
@@ -65,20 +65,6 @@ test("switches: the agent's own are on and marked, a hand switch is 'test', orde
   assert.deepEqual(mergeOverrides({ a: true }, { b: false, c: 'yes', d: 1 }), { a: true, b: false })
 })
 
-test('context: estimates before a turn; after, the chat is what the real measure leaves', () => {
-  const base = { window: 200_000, base: 14_000, instructions: 2_000, mcps: [{ tokens: 9_000 }], skills: [{ tokens: 4_000, listTokens: 50, used: false }, { tokens: 1_800, listTokens: 30, used: true }] }
-  const est = contextOf({ ...base, measured: null, chatText: 100 })
-  assert.deepEqual(est.parts, { always: 16_000, mcps: 9_000, skills: 1_850, chat: 100 })
-  assert.equal(est.measured, false)
-  const real = contextOf({ ...base, measured: 60_000, chatText: 100 })
-  assert.equal(real.parts.chat, 60_000 - 16_000 - 9_000 - 1_850)
-  assert.equal(real.used, 60_000)
-  assert.equal(real.percent, 30)
-  // A measure below the estimates scales them down to fit it; the chat is never negative.
-  const low = contextOf({ ...base, measured: 13_425, chatText: 0 })
-  assert.deepEqual([low.used, low.parts.chat, low.parts.always], [13_425, 0, 8_000])
-})
-
 test("each step gets the growth between the model calls around it, split over the steps in between", () => {
   const m = stepContext([{ call: 20_000 }, { step: 0 }, { call: 21_800 }, { step: 1 }, { step: 2 }, { call: 25_800 }, { step: 3 }], 18_000)
   assert.deepEqual([...m], [[0, 1_800], [1, 2_000], [2, 2_000]])
@@ -86,9 +72,6 @@ test("each step gets the growth between the model calls around it, split over th
 })
 
 test('windows, labels, step kinds and skill checks', () => {
-  assert.equal(modelWindow('claude:opus'), 200_000)
-  assert.equal(modelWindow('claude:opus[1m]'), 1_000_000)
-  assert.equal(modelWindow('local:qwen', 65_536), 65_536)
   assert.deepEqual(['Skill', 'Bash', 'github · get_issue', 'Read', 'WebFetch', 'TodoWrite'].map(stepKind), ['skill', 'command', 'mcp', 'file', 'web', 'other'])
   assert.equal(skillProblem('commit-style', '---\nname: commit-style\ndescription: Write commits\n---\nDo it'), null)
   assert.match(skillProblem('bad id', '---\ndescription: x\n---')!, /id/)
@@ -189,7 +172,7 @@ function fakeEngine(script: Script) {
 
 const SKILL = (id: string, d = 'Does things') => `---\nname: ${id}\ndescription: ${d}\n---\n\nStep one.\n`
 
-function setup(script: Script = (r) => ({ text: 'Hi', sessionId: 's1' }), codexScript: Script = (r) => ({ text: 'codex says hi', sessionId: null })) {
+function setup(script: Script = (r) => ({ text: 'Hi', sessionId: 's1' }), codexScript: Script = (r) => ({ text: 'codex says hi', sessionId: null }), extra: Partial<PlaygroundDeps> = {}) {
   const folders = new FakeFolders()
   const claude = fakeEngine(script)
   const codex = fakeEngine(codexScript)
@@ -221,6 +204,7 @@ function setup(script: Script = (r) => ({ text: 'Hi', sessionId: 's1' }), codexS
     sandbox: { problem: async () => null },
     turnEngines: { claude: claude.engine, codex: codex.engine },
     now: () => Date.parse('2026-12-07T12:00:00Z'),
+    ...extra,
   })
   pg.on('playground', (e) => events.push(e))
   return { pg, folders, claude, codex, doc, saved, events, skills }
@@ -236,7 +220,9 @@ test('options: agents with what they bring, engines with their models and proble
   // Only servers on the MCP list and skills that exist count as the agent's.
   assert.deepEqual([dev.skills, dev.mcps], [['ponytail', 'humanizer'], ['github']])
   assert.deepEqual(o.engines.map((e) => [e.id, e.ready, e.problem]), [['claude', true, null], ['codex', true, null], ['gemini', false, 'Not installed']])
-  assert.equal(o.engines[0]!.models[0]!.window, 200_000)
+  // No engine has said its window here and there's no guess: unknown, and said so.
+  assert.equal(o.engines[0]!.models[0]!.window, null)
+  assert.match(o.engines[0]!.models[0]!.windowBasis, /hasn't said yet/)
   assert.equal(o.mcps.find((m) => m.id === 'github')!.measured, false)
   assert.deepEqual(o.defaults, { agent: 'developer', engine: 'claude', model: 'claude:opus', effort: 'high' })
   await settle()
@@ -291,6 +277,75 @@ test("a test: the agent's skills and MCPs on, a turn in a sandboxed scratch fold
   assert.ok(events.some((e) => e.kind === 'delta' && e.text === 'Done.'))
   assert.ok(events.some((e) => e.kind === 'context'))
   assert.ok(events.some((e) => e.kind === 'test' && e.summary.title === 'Write a commit message'))
+})
+
+test("Claude Code tests: its own /context rows on the test's exact setup, the window it reports, the gap its first call shows", async () => {
+  const report = (total: number, messages: number) => ({
+    total_tokens: total, raw_max_tokens: 1_000_000,
+    categories: [{ name: 'System prompt', tokens: 3_000, kind: 'used' }, { name: 'System tools', tokens: total - 3_000 - messages, kind: 'used' }, { name: 'Messages', tokens: messages, kind: 'used' }],
+    mcp_tools: [], memory_files: [], agents: [],
+  })
+  const asked: any[] = []
+  const { pg } = setup(async (r) => {
+    r.onContext?.(19_000)
+    return { text: 'ok', sessionId: 'sess-9' }
+  }, undefined, {
+    claudeContext: async (req) => (asked.push(req), req.agent ? report(14_000, 10) : report(13_000, 10)),
+  })
+  const t = await pg.create({ agent: 'developer', mcps: { github: false }, skills: { ponytail: false, humanizer: false } })
+  await settle()
+  const got = await pg.get(t.id)
+  // Asked as the turn would start: the agent, the note, the sandbox; the empty-test base too (no agent).
+  assert.ok(asked.some((r) => r.agent === 'developer' && r.appendSystemPrompt && r.sandbox?.settingSources === 'project' && r.sessionId === null))
+  assert.ok(asked.some((r) => !r.agent))
+  assert.equal(got.context.window, 1_000_000)
+  assert.equal(got.context.used, 14_000 - 10) // the /context request's own message is never sent
+  assert.equal(got.context.rows.reduce((n: number, r: any) => n + (r.tokens ?? 0), 0), 14_000 - 10)
+  assert.ok(got.context.rows.some((r: any) => r.id === 'gap' && r.tokens === null))
+  pg.send(t.id, 'Reply with ok')
+  await settle()
+  await settle()
+  // The first call (19,000) less the report without its /context message, less the prompt: what Claude Code doesn't itemise.
+  const after = await pg.get(t.id)
+  const gap = after.context.rows.find((r: any) => r.id === 'gap')!
+  assert.equal(gap.tokens, 19_000 - (14_000 - 10 + 5))
+  // After a turn it's asked again on the same session, read only.
+  assert.ok(asked.some((r) => r.sessionId === 'sess-9'))
+})
+
+test("Codex and added engines: their own share measured once by a one-line turn on an empty test; the window from the engine's list", async () => {
+  const { pg, codex } = setup(undefined, async (r) => {
+    r.onTrace?.({ type: 'tokens', at: 0, scope: 'turn', usage: { in: 12_500, out: 3, cached: 0, thinking: 0 } })
+    return { text: 'ok', sessionId: null }
+  }, { engineWindows: async () => ({ 'codex:gpt-6.1-sol': 500_000 }) })
+  const t = await pg.create({ agent: 'developer', engine: 'codex', model: 'codex:gpt-6.1-sol' })
+  const before = (await pg.get(t.id)).context
+  assert.deepEqual([before.rows[0]!.tokens, before.rows[0]!.how], [null, 'unknown'])
+  await settle()
+  // One probe: no agent, nothing switched on, the one-line prompt.
+  assert.equal(codex.reqs.length, 1)
+  assert.deepEqual([codex.reqs[0]!.agent, codex.reqs[0]!.prompt, codex.reqs[0]!.sandbox!.skillsOff!.length], [undefined, 'Reply with the single word: ok', 2])
+  const c = (await pg.get(t.id)).context
+  assert.equal(c.rows[0]!.how, 'measured')
+  assert.equal(c.rows[0]!.tokens, 12_500 - Math.ceil(TEST_NOTE.length / 3) - 10)
+  assert.equal(c.window, 500_000)
+  assert.equal(c.rows.find((r: any) => r.id === 'role')!.how, 'estimate')
+  // Kept: another test on the same model doesn't measure again.
+  await pg.create({ agent: 'writer', engine: 'codex', model: 'codex:gpt-6.1-sol' })
+  await settle()
+  assert.equal(codex.reqs.length, 1)
+})
+
+test('a draft (no test yet) gets its rows from the server: Claude Code reports on the picked setup', async () => {
+  const { pg } = setup(undefined, undefined, {
+    claudeContext: async (req) => ({ total_tokens: req.sandbox?.mcpServers ? 20_000 : 13_000, raw_max_tokens: 1_000_000, categories: [{ name: 'System prompt', tokens: 13_000, kind: 'used' }, ...(req.sandbox?.mcpServers ? [{ name: 'MCP tools', tokens: 7_000, kind: 'used' }] : [])], mcp_tools: req.sandbox?.mcpServers ? [{ name: 'mcp__github__x', server_name: 'github', tokens: 7_000 }] : [], memory_files: [], agents: [] }),
+  })
+  const on = await pg.preview({ agent: 'developer', engine: 'claude', model: 'claude:opus' })
+  assert.equal(on.context.used, 20_000)
+  assert.deepEqual(on.context.rows.filter((r: any) => r.group === 'mcps').map((r: any) => [r.label, r.tokens]), [['github', 7_000]])
+  const off = await pg.preview({ agent: 'developer', engine: 'claude', model: 'claude:opus', mcps: { github: false } })
+  assert.equal(off.context.used, 13_000)
+  await assert.rejects(pg.preview({ agent: 'nobody', engine: 'claude', model: 'claude:opus' }), /Pick an agent/)
 })
 
 test('the session carries on while the setup is the same; a switch starts it again with the chat handed over', async () => {

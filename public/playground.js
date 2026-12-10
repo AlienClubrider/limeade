@@ -7,9 +7,10 @@
     const v = Math.max(0, Number(n) || 0) / 1000
     return v >= 100 ? `${Math.round(v)}K` : `${v.toFixed(1)}K`
   }
-  /** Tokens rounded to whole K, for "62K of 200K". */
+  /** Tokens rounded to whole K, for "62K of 200K"; a million and up in M ("1M", "1.05M"). */
   function kWhole(n) {
-    return `${Math.round(Math.max(0, Number(n) || 0) / 1000)}K`
+    const v = Math.max(0, Number(n) || 0)
+    return v >= 1_000_000 ? `${+(v / 1_000_000).toFixed(2)}M` : `${Math.round(v / 1000)}K`
   }
 
   const PARTS = [
@@ -19,24 +20,59 @@
     ['chat', 'This chat'],
   ]
 
-  /** The context bar: its heading, "62K of 200K", and each part's share of the window (percent of width). */
+  /**
+   * The context bar: its heading, "62K of 200K", and each part's share of the window (percent of width). A window
+   * the hub doesn't know shows tokens only, never a guessed percent.
+   */
   function contextBar(context) {
     const c = context || {}
     const window_ = c.window || 0
     const parts = c.parts || {}
     const used = c.used ?? PARTS.reduce((t, [key]) => t + (parts[key] || 0), 0)
-    const percent = c.percent ?? (window_ ? Math.round((used / window_) * 100) : 0)
+    const percent = window_ ? (c.percent ?? Math.round((used / window_) * 100)) : null
     return {
-      title: `Context ${percent}% full`,
-      short: `${percent}%`,
-      percent,
-      amount: window_ ? `${kWhole(used)} of ${kWhole(window_)}` : kWhole(used),
+      title: percent === null ? `Context ${kWhole(used)}` : `Context ${percent}% full`,
+      short: percent === null ? kWhole(used) : `${percent}%`,
+      percent: percent ?? 0,
+      amount: window_ ? `${kWhole(used)} of ${kWhole(window_)}` : 'window unknown',
       parts: PARTS.map(([key, label]) => ({
         key, label, tokens: parts[key] || 0, text: `${label} ${k(parts[key] || 0)}`,
-        width: window_ ? Math.min(100, ((parts[key] || 0) / window_) * 100) : 0,
-      })).filter((p) => p.key !== 'chat' || p.tokens > 0),
+        width: window_ ? Math.min(100, (Math.max(0, parts[key] || 0) / window_) * 100) : 0,
+      })).filter((p) => p.key !== 'chat' || p.tokens !== 0),
       estimate: c.measured === false,
+      pending: !!c.pending,
     }
+  }
+
+  const HOW = {
+    engine: "engine's count", measured: 'measured', estimate: 'estimate', rest: "what's left", 'not-sent': 'not sent', unknown: 'not known',
+  }
+
+  /** Signed tokens for a row: "9.6K", "−1.2K", "—" when not known. */
+  function rowTokens(row) {
+    if (row.tokens === null || row.tokens === undefined) return '—'
+    return row.tokens < 0 ? `−${k(-row.tokens)}` : k(row.tokens)
+  }
+
+  /**
+   * Every piece sent, grouped as the bar is: `[{ key, label, total, rows: [{ id, label, tokens, how, basis }] }]`,
+   * each row's tokens as text and how it's known in words. Empty groups are left out.
+   */
+  function contextRows(context) {
+    const rows = context?.rows || []
+    return PARTS.map(([key, label]) => {
+      const mine = rows.filter((r) => r.group === key)
+      return {
+        key, label, total: rowTokens({ tokens: mine.reduce((t, r) => t + (r.tokens || 0), 0) }),
+        rows: mine.map((r) => ({ id: r.id, label: r.label, tokens: rowTokens(r), how: HOW[r.how] || r.how, kind: r.how, basis: r.basis || '' })),
+      }
+    }).filter((g) => g.rows.length)
+  }
+
+  /** The line under the rows: "Window 1M: Claude Code's own figure" or why it's unknown. */
+  function windowLine(context) {
+    const c = context || {}
+    return c.window ? `Window ${kWhole(c.window)}: ${c.windowBasis || ''}` : `Window not known: ${c.windowBasis || ''}`
   }
 
   /** "1 on · 9.6K": a section's count and what its on items cost. */
@@ -166,13 +202,18 @@
     return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
   }
 
+  /** What a draft's server preview is for: the pick's agent, engine, model and switches. */
+  const previewKey = (pick) => JSON.stringify([pick?.agent, pick?.engine, pick?.model, pick?.skills || {}, pick?.mcps || {}])
+
   /**
    * Before the first message there is no test on the server yet: what the panel shows for the picked agent,
-   * engine and model, with the toggles flipped so far (`pick.skills` / `pick.mcps`, `{ id: boolean }`).
-   * Same shapes as a Test's skills, mcps and context (estimates, as the server's rule: a skill on costs its
-   * name and description until it is used).
+   * engine and model, with the toggles flipped so far (`pick.skills` / `pick.mcps`, `{ id: boolean }`). The
+   * context comes from the hub (`preview`, POST /playground/preview, for this pick); until it's in, the rows
+   * show at once and the context says it's being measured, with no number guessed.
    */
-  function draftTest(options, pick) {
+  function draftTest(options, pick, preview) {
+    const base = { id: null, title: 'New chat', agent: pick.agent, engine: pick.engine, model: pick.model, effort: pick.effort, running: false, messages: [] }
+    if (preview && preview.key === previewKey(pick) && preview.data) return { ...base, skills: preview.data.skills, mcps: preview.data.mcps, context: preview.data.context }
     const agent = (options?.agents || []).find((a) => a.id === pick.agent) || { skills: [], mcps: [], instructionsTokens: 0 }
     const rows = (list, own, overrides) => {
       const items = (list || []).map((o) => {
@@ -184,22 +225,12 @@
       })
       return [...items.filter((i) => i.on), ...items.filter((i) => !i.on)]
     }
-    const skills = rows(options?.skills, agent.skills || [], pick.skills)
-    const mcps = rows(options?.mcps, agent.mcps || [], pick.mcps)
-    const sum = (list, key) => list.filter((i) => i.on).reduce((t, i) => t + (i[key] ?? i.tokens ?? 0), 0)
-    const parts = {
-      // engines the hub has no figure for: 8K, as the server guesses (domain/playground.ts OTHER_BASE_TOKENS)
-      always: (options?.baseTokens?.[pick.engine] ?? 8000) + (agent.instructionsTokens || 0),
-      mcps: sum(mcps, 'tokens'),
-      skills: sum(skills, 'listTokens'),
-      chat: 0,
-    }
-    const used = parts.always + parts.mcps + parts.skills + parts.chat
-    const window_ = modelOf(options, pick.engine, pick.model)?.window || 0
+    const window_ = modelOf(options, pick.engine, pick.model)?.window || null
     return {
-      id: null, title: 'New chat', agent: pick.agent, engine: pick.engine, model: pick.model, effort: pick.effort,
-      skills, mcps, running: false, messages: [],
-      context: { window: window_, used, percent: window_ ? Math.round((used / window_) * 100) : 0, parts, measured: false },
+      ...base,
+      skills: rows(options?.skills, agent.skills || [], pick.skills),
+      mcps: rows(options?.mcps, agent.mcps || [], pick.mcps),
+      context: { window: window_, used: 0, percent: window_ ? 0 : null, parts: { always: 0, mcps: 0, skills: 0, chat: 0 }, measured: false, pending: true, rows: [] },
     }
   }
 
@@ -268,7 +299,7 @@
     return (tests || []).filter((t) => t.id !== id)
   }
 
-  const api = { listWith, listWithout, nextAfterDelete, switchable, k, kWhole, draftTest, contextBar, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, money, testCost, applyEvent }
+  const api = { listWith, listWithout, nextAfterDelete, switchable, k, kWhole, draftTest, previewKey, contextBar, contextRows, windowLine, sectionCount, fromAgent, itemNote, visibleItems, setupLine, comboLabel, testLine, composerHint, modelFor, engineOf, modelOf, stepView, turnFoot, money, testCost, applyEvent }
   if (typeof window !== 'undefined') window.playground = api
   if (typeof module !== 'undefined') module.exports = api
 })()

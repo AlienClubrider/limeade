@@ -212,7 +212,7 @@ agent's docs). Optional fields:
 | `enabled` | `false` keeps it listed but out of the picker |
 | `cwd` | `"chat"` (default): the chat's folder. Or a fixed folder under your home (`"~/code"`) |
 | `env` | Extra environment: `"${NAME}"` references (see Keys) or harmless literals like `"1"` |
-| `models` | `[{ "id": "<its model id>", "label": "Short name", "hint": "…" }]`; none = its own default |
+| `models` | `[{ "id": "<its model id>", "label": "Short name", "hint": "…", "window": 1048576 }]`; none = its own default. `window` (optional): the model's context window in tokens, for the Playground's context bar when the agent doesn't report one |
 | `modes` | Limeade's modes (`ask`, `acceptEdits`, `auto`, `plan`) to the agent's own mode id, or to `{ "mode": "<its mode id>", "config": { "<option>": "<value>" } }` with its settings for that mode (below) |
 | `instructions` | How the Assistant's instructions reach it: `"prompt"` (default), `"session"` or `"none"` |
 | `sessionMeta`, `config`, `effortConfig` | Agent-specific session controls, config options and the effort chip |
