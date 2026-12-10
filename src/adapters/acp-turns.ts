@@ -60,6 +60,10 @@ export interface AcpAgent {
   steerProtocol?: boolean
   /** How the negotiation went on a turn's connection, for diagnostics. */
   steeringResult?(r: { state: 'negotiated' | 'unsupported' | 'failed'; detail?: string }): void
+  /** A message its agent held when it stopped unexpectedly: kept until a later connection says whose it is. */
+  steerHeld?(h: { messageId: string; agentInput: string; sessionId: string }): void
+  /** A later connection said whose a held message is (delivered: the agent's; returned: Limeade's). */
+  steerReconciled?(messageId: string, outcome: 'delivered' | 'returned'): void
 }
 
 export interface AcpTurnsOptions {
@@ -476,11 +480,23 @@ export class AcpTurns implements TurnEngine {
             // The engine's protocol: only a final word settles a message; delivered is the only "taken".
             if (msg.final !== true || !unanswered.has(msg.steered)) return
             unanswered.delete(msg.steered)
-            const took = msg.outcome === 'delivered'
+            // Held: the agent stopped unexpectedly while it had it. Not run again now (it may still be the
+            // agent's); the session's next connection checks it (steerReconciled).
+            const isHeld = msg.outcome === 'held'
+            if (isHeld) this.agent.steerHeld?.({ messageId: msg.steered, agentInput: String(msg.agentInput ?? msg.steered), sessionId: String(msg.sessionId ?? session ?? '') })
+            const took = msg.outcome === 'delivered' || isHeld
             const r = told.get(msg.steered)
             told.delete(msg.steered)
             if (r) r(took)
             else if (!took) req.onSteerReturned?.(msg.steered) // handed in by an earlier hub
+            return
+          }
+          if (typeof msg.reconciled === 'string' && protocol) {
+            // A message an earlier connection's agent held: the agent still has it, or it's Limeade's again.
+            if (msg.outcome === 'delivered' || msg.outcome === 'returned') {
+              this.agent.steerReconciled?.(msg.reconciled, msg.outcome)
+              if (msg.outcome === 'returned') req.onSteerReturned?.(msg.reconciled)
+            }
             return
           }
           if (typeof msg.steered === 'string') {

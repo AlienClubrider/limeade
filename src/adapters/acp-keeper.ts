@@ -25,6 +25,7 @@
 // keeper took is settled (delivered, rejected or returned) before the turn's end line; after it, nothing is.
 
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { appendFileSync, existsSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { createInterface } from 'node:readline'
@@ -33,7 +34,10 @@ import { KEEPER_FILES } from './turn-files.ts'
 import { configOptionsOf, currentValues, discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
 import { configProblem } from '../domain/agent-registry.ts'
 import { fillKeys, unsupportedFor } from '../domain/agent-mcp.ts'
-import { conditionsProblem, fillTemplate, isFinal, readState, valueAt, type SteerState, type SteeringProtocol } from '../domain/steering.ts'
+import {
+  agentOwns, canMove, conditionsProblem, fillTemplate, idsAt, initializeParams, isFinal, negotiate, readState, valueAt, waitingIds,
+  type SteerState, type SteerValues, type SteeringProtocol,
+} from '../domain/steering.ts'
 
 /** The turn the hub hands the keeper in first.json. */
 export interface AcpTurnSpec {
@@ -64,6 +68,8 @@ export interface AcpTurnSpec {
     modeConfig?: { configId: string; value: string }[]
     /** Its steering protocol: on for this turn only once negotiated on this connection. */
     steering?: SteeringProtocol
+    /** Messages an earlier connection's agent held when it stopped unexpectedly: checked on this one. */
+    held?: { id: string; agentInput: string }[]
   }
 }
 
@@ -151,6 +157,8 @@ let finished = false
 
 let protocol: SteeringProtocol | null = null
 let negotiated = false
+/** This connection's id, from initialize (protocol.connection): the value of $connection. */
+let connection: string | undefined
 /** session/prompt has answered (or the turn failed): no new message goes in. */
 let promptAnswered = false
 /** Every message settled and the end written: whatever comes after is stale. */
@@ -161,27 +169,69 @@ let inFlight = 0
 /** Updates naming an id no message has yet, while a steer's answer (which tells it) is still coming. */
 let held: unknown[] = []
 let steerChain: Promise<void> = Promise.resolve()
+/** The turn's end line, waiting for the agent to stop and let go of what it still held. */
+let pendingEnd: Record<string, unknown> | null = null
+let stopTimer: NodeJS.Timeout | undefined
 
-const settleOne = (id: string, state: SteerState, why?: string, sweep = false) => {
+const newRequestId = () => `limeade-${randomUUID()}`
+const within = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+  Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject({ message: `no answer in ${Math.round(ms / 1000)} s` }), ms).unref())])
+const why = (err: unknown) => String((err as { message?: string })?.message ?? err).slice(0, 200)
+
+const settleOne = (id: string, state: SteerState, reason?: string, sweep = false) => {
   const e = ledger.get(id)
-  if (!e || (e.state !== 'sending' && isFinal(e.state)) || (steersSettled && !sweep)) return
+  if (!e || (steersSettled && !sweep) || !canMove(e.state, state)) return
   e.state = state
-  note({ steered: id, outcome: state, final: isFinal(state), ...(why ? { why } : {}) })
+  note({ steered: id, outcome: state, final: isFinal(state), ...(reason ? { why: reason } : {}) })
 }
 
 function steerUpdate(params: unknown) {
   const up = protocol!.updates!
   if (steersSettled) return
-  const key = String(valueAt(params, up.inputId) ?? '')
-  const id = [...ledger.keys()].find((k) => k === key || ledger.get(k)!.agentId === key)
-  if (!id) {
-    if (inFlight > 0) held.push(params)
-    return
-  }
-  const e = ledger.get(id)!
-  if (up.turnId && e.turn !== undefined && String(valueAt(params, up.turnId) ?? '') !== e.turn) return // another turn's: stale
+  if (up.when && conditionsProblem(up.when, params)) return
+  const keys = up.inputIds ? idsAt(params, up.inputIds) : idsAt(params, up.inputId!)
+  if (!keys.length) return
   const r = readState(params, up.state, up.map)
-  if (r.known && isFinal(r.state)) settleOne(id, r.state)
+  if (!r.known) return
+  const said = up.turnId ? valueAt(params, up.turnId) : undefined
+  let unknown = false
+  for (const key of keys) {
+    const id = [...ledger.keys()].find((k) => k === key || ledger.get(k)!.agentId === key)
+    if (!id) {
+      unknown = true
+      continue
+    }
+    const e = ledger.get(id)!
+    // Another turn's word about a message this turn has: stale. Carried input goes to a later turn.
+    if (said !== undefined && said !== null && e.turn !== undefined && e.state !== 'carried' && String(said) !== e.turn) continue
+    settleOne(id, r.state)
+  }
+  if (unknown && inFlight > 0) held.push(params)
+}
+
+/**
+ * Asks the agent whether its turn runs (and its id) when the block says how, then sends the steer request.
+ * Rejects (with a reason) when it isn't running.
+ */
+async function sendSteer(p: SteeringProtocol, values: SteerValues, onTurn?: (turn: string) => void): Promise<unknown> {
+  if (p.turnState) {
+    let r: unknown
+    try {
+      r = await request(p.turnState.method, fillTemplate(p.turnState.params ?? {}, { ...values, request: newRequestId() }))
+    } catch (err) {
+      throw { message: `turn state: ${why(err)}` }
+    }
+    const unmet = conditionsProblem(p.turnState.require, r)
+    if (unmet) throw { message: unmet }
+    if (p.turnState.turnId) {
+      const t = valueAt(r, p.turnState.turnId)
+      if (t === undefined || t === null || t === '') throw { message: 'notRunning: no turn is running' }
+      values.turn = String(t)
+      onTurn?.(values.turn)
+    }
+    if (promptAnswered) throw { message: 'notRunning' }
+  }
+  return request(p.request.method, fillTemplate(p.request.params, { ...values, request: newRequestId() }))
 }
 
 /** One message into the running turn, through the engine's protocol; one at a time, in order. */
@@ -193,28 +243,20 @@ function steerVia(id: string, prompt: unknown[]) {
   steerChain = steerChain.then(async () => {
     if (promptAnswered) return settleOne(id, 'rejected', 'notRunning')
     const e = ledger.get(id)!
-    const values = { session: sessionId!, prompt, input: id } as { session: string; prompt: unknown[]; input: string; turn?: string }
-    if (p.turnState) {
-      try {
-        const r = await request(p.turnState.method, fillTemplate(p.turnState.params ?? {}, values))
-        const why = conditionsProblem(p.turnState.require, r)
-        if (why) return settleOne(id, 'rejected', why)
-        if (p.turnState.turnId) e.turn = values.turn = String(valueAt(r, p.turnState.turnId) ?? '')
-      } catch (err) {
-        return settleOne(id, 'rejected', `turn state: ${(err as { message?: string }).message ?? err}`)
-      }
-      if (promptAnswered) return settleOne(id, 'rejected', 'notRunning')
-    }
-    inFlight++
     let r: unknown
+    inFlight++
     try {
-      r = await request(p.request.method, fillTemplate(p.request.params, values))
+      r = await sendSteer(p, { session: sessionId!, prompt, input: id, ...(connection ? { connection } : {}) }, (t) => (e.turn = t))
     } catch (err) {
-      return settleOne(id, 'rejected', String((err as { message?: string }).message ?? err).slice(0, 200))
+      return settleOne(id, 'rejected', why(err))
     } finally {
       inFlight--
     }
-    if (p.response.inputId) e.agentId = String(valueAt(r, p.response.inputId) ?? '') || undefined
+    if (p.response.inputId) e.agentId = idsAt(r, p.response.inputId)[0]
+    if (p.response.turnId) {
+      const t = valueAt(r, p.response.turnId)
+      if (typeof t === 'string' || typeof t === 'number') e.turn = String(t)
+    }
     const s = readState(r, p.response.state, p.response.map)
     settleOne(id, s.state, s.known ? undefined : `unknown answer '${s.word.slice(0, 40)}'`)
     const again = held
@@ -223,36 +265,101 @@ function steerVia(id: string, prompt: unknown[]) {
   })
 }
 
-/** Waits (up to `ms`) for messages still on their way, then hands back every one not delivered. */
+/** Messages the agent still holds (not delivered, not handed back). */
+const agentHolds = () => [...ledger].filter(([, e]) => agentOwns(e.state))
+
+/**
+ * After the prompt answered: waits (up to `ms`) for messages still on their way, then asks the agent to
+ * hand back what it holds and won't deliver (the block's `return`).
+ */
 async function settleSteers(ms: number) {
   promptAnswered = true
-  const open = () => [...ledger.values()].some((e) => e.state === 'sending' || !isFinal(e.state))
+  const moving = () => [...ledger.values()].some((e) => e.state === 'sending' || e.state === 'accepted' || e.state === 'queued')
   const until = Date.now() + ms
-  while (open() && Date.now() < until) await new Promise((r) => setTimeout(r, 25))
-  settleNow()
+  while (moving() && Date.now() < until) await new Promise((r) => setTimeout(r, 25))
+  const p = protocol!
+  if (!p.return || exited || !sessionId) return
+  for (const [id, e] of agentHolds()) {
+    if (e.state !== 'deferred' && e.state !== 'accepted' && e.state !== 'queued') continue
+    const agentInput = e.agentId ?? id
+    try {
+      const r = await within(request(p.return.method, fillTemplate(p.return.params ?? {}, { session: sessionId, input: id, agentInput, request: newRequestId(), ...(connection ? { connection } : {}) })), 10_000)
+      if (idsAt(r, p.return.returned).includes(agentInput)) settleOne(id, 'returned', 'handed back')
+    } catch {}
+  }
 }
-function settleNow() {
+
+/**
+ * The connection is over: what the agent still held is Limeade's again when it stopped cleanly (it lets go
+ * of it), and `held` when it didn't (a crash may keep it for the reopened session, which is asked then) or
+ * when it was deferred and not handed back (the agent keeps that past a stop).
+ */
+function release(clean: boolean) {
   promptAnswered = true
   if (steersSettled) return
   steersSettled = true
-  for (const [id, e] of ledger) if (e.state === 'sending' || !isFinal(e.state)) settleOne(id, 'returned', 'the turn ended first', true)
-}
-
-/** Negotiates the engine's steering on this connection, after the session opened. Never fails the turn. */
-async function negotiate(p: SteeringProtocol, init: unknown) {
-  const unmet = conditionsProblem(p.require, init)
-  if (unmet) return note({ steering: { state: 'unsupported', detail: unmet } })
-  if (p.enable) {
-    try {
-      const r = await request(p.enable.method, fillTemplate(p.enable.params ?? {}, { session: sessionId! }))
-      const why = conditionsProblem(p.enable.require, r)
-      if (why) return note({ steering: { state: 'unsupported', detail: `${p.enable.method}: ${why}` } })
-    } catch (err) {
-      return note({ steering: { state: 'failed', detail: `${p.enable.method}: ${String((err as { message?: string }).message ?? err).slice(0, 200)}` } })
+  const canAsk = !!protocol?.turnState?.waiting && !!sessionId
+  for (const [id, e] of agentHolds()) {
+    if ((clean && e.state !== 'deferred') || !canAsk) settleOne(id, 'returned', clean ? 'the agent let it go when it stopped' : 'the turn ended first', true)
+    else {
+      e.state = 'returned'
+      note({ steered: id, outcome: 'held', final: true, agentInput: e.agentId ?? id, sessionId, why: 'the agent stopped unexpectedly while it held it' })
     }
   }
-  negotiated = true
-  note({ steering: { state: 'negotiated' } })
+}
+
+/** Ends the turn: settles every message, stopping the agent first when it still holds some. */
+async function endTurn(end: Record<string, unknown>) {
+  if (protocol && !finished) {
+    await settleSteers(exited ? 0 : 3_000)
+    if (pendingEnd || finished) return
+    if (!exited && agentHolds().length) {
+      pendingEnd = end
+      child.stdin.end()
+      stopTimer = setTimeout(() => {
+        release(false)
+        finishTurn(end)
+        killAll()
+      }, 5_000)
+      stopTimer.unref()
+      return
+    }
+    release(!exited)
+  }
+  finishTurn(end)
+}
+
+/**
+ * Messages an earlier connection's agent held when it stopped unexpectedly: the reopened session says
+ * whether it still keeps each (it reads them first this turn: delivered) or not (Limeade's: returned).
+ */
+async function reconcile(p: SteeringProtocol, before: { id: string; agentInput: string }[]) {
+  const stay = (reason: string) => before.forEach((h) => note({ reconciled: h.id, outcome: 'held', why: reason }))
+  if (!negotiated) return stay("steering wasn't negotiated on this connection")
+  // Handed back on this connection, where the agent can: Limeade's again.
+  if (p.return) {
+    const left: typeof before = []
+    for (const h of before) {
+      try {
+        const r = await within(request(p.return.method, fillTemplate(p.return.params ?? {}, { session: sessionId!, input: h.id, agentInput: h.agentInput, request: newRequestId(), ...(connection ? { connection } : {}) })), 10_000)
+        if (idsAt(r, p.return.returned).includes(h.agentInput)) {
+          note({ reconciled: h.id, outcome: 'returned' })
+          continue
+        }
+      } catch {}
+      left.push(h)
+    }
+    before = left
+    if (!before.length) return
+  }
+  if (!p.turnState?.waiting) return before.forEach((h) => note({ reconciled: h.id, outcome: 'returned' }))
+  try {
+    const r = await within(request(p.turnState.method, fillTemplate(p.turnState.params ?? {}, { session: sessionId!, request: newRequestId(), ...(connection ? { connection } : {}) })), 10_000)
+    const waiting = new Set(waitingIds(r, p.turnState.waiting))
+    for (const h of before) note({ reconciled: h.id, outcome: waiting.has(h.agentInput) ? 'delivered' : 'returned' })
+  } catch (err) {
+    stay(`${p.turnState.method}: ${why(err)}`)
+  }
 }
 
 const finishTurn = (o: Record<string, unknown>) => {
@@ -267,15 +374,13 @@ const finishTurn = (o: Record<string, unknown>) => {
 async function runTurn(spec: AcpTurnSpec) {
   let stage = 'initialize'
   protocol = spec.generic?.steering ?? null
-  const initMeta = protocol?.initializeMeta ? { _meta: protocol.initializeMeta } : {}
   try {
-    const init = await request('initialize', { protocolVersion: 1, ...initMeta, clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-        // Advisory notices come as their own updates, not as text in Claude's reply (the CLI path doesn't show them).
-        session: { notices: {} },
-      },
-    })
+    const init = await request('initialize', initializeParams(protocol, {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      // Advisory notices come as their own updates, not as text in Claude's reply (the CLI path doesn't show them).
+      session: { notices: {} },
+    }))
     const g = spec.generic
     const caps = init?.agentCapabilities ?? {}
     // MCP servers picked for the agent: only transports it says it takes, keys filled in here (never in a file).
@@ -348,16 +453,24 @@ async function runTurn(spec: AcpTurnSpec) {
         }
       }
     }
-    if (protocol) await negotiate(protocol, init)
-    if (cancelled) return finishTurn({ stopReason: 'cancelled' })
+    if (protocol) {
+      // Negotiated on this connection (never fails the turn), the same way the connection test does it.
+      const n = await negotiate(protocol, init, sessionId, (m, params) => request(m, params))
+      connection = n.connection
+      negotiated = n.state === 'negotiated'
+      note({ steering: { state: n.state, ...(n.detail ? { detail: n.detail } : {}) } })
+      if (g?.held?.length) await reconcile(protocol, g.held)
+    }
+    if (cancelled) return void (await endTurn({ stopReason: 'cancelled' }))
     stage = 'prompt'
     const r = await request('session/prompt', { sessionId, prompt: spec.prompt })
-    if (protocol) await settleSteers(3_000)
-    finishTurn({ stopReason: String(r?.stopReason ?? 'end_turn') })
+    await endTurn({ stopReason: String(r?.stopReason ?? 'end_turn') })
   } catch (err) {
     const e = err as { code?: number; message?: string; modes?: string[]; mode?: string }
-    if (protocol) await settleSteers(exited ? 0 : 3_000)
-    finishTurn({ error: e.message ?? String(err), stage, ...(typeof e.code === 'number' ? { code: e.code } : {}), ...(e.modes ? { modes: e.modes, mode: e.mode } : {}) })
+    // Its session is gone: so is anything an earlier connection's agent kept in it.
+    const lost = stage === 'resume' && (e.code === -32002 || /not found|no conversation/i.test(e.message ?? ''))
+    if (lost) for (const h of spec.generic?.held ?? []) note({ reconciled: h.id, outcome: 'returned', why: 'its session is gone' })
+    await endTurn({ error: e.message ?? String(err), stage, ...(typeof e.code === 'number' ? { code: e.code } : {}), ...(e.modes ? { modes: e.modes, mode: e.mode } : {}) })
   }
 }
 
@@ -387,8 +500,8 @@ const server = createServer((sock) => {
         cancelled = true
         return send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
       }
-      const values = { session: sessionId, prompt: [{ type: 'text', text: msg.text }], input: `reason-${++nextId}` }
-      steerChain = steerChain.then(() => request(protocol!.request.method, fillTemplate(protocol!.request.params, values)).then(() => {}, () => {}))
+      const values: SteerValues = { session: sessionId, prompt: [{ type: 'text', text: msg.text }], input: `reason-${++nextId}`, ...(connection ? { connection } : {}) }
+      steerChain = steerChain.then(() => sendSteer(protocol!, values).then(() => {}, () => {}))
       return
     }
     if (msg?.keeper === 'steer' && typeof msg.id === 'string') {
@@ -435,8 +548,13 @@ try {
 const done = (r: { code: number | null; signal: string | null; error?: string }) => {
   if (exited) return
   exited = true
-  // The agent is gone: nothing more can come for the messages it had.
-  if (protocol && !finished) settleNow()
+  // The agent is gone: nothing more can come for the messages it had. Stopped by the keeper after the
+  // turn: it let go of them (a clean exit). Otherwise they're held, to be asked about on the next connection.
+  if (protocol && !finished) {
+    clearTimeout(stopTimer)
+    release(!!pendingEnd && r.code === 0 && !r.error)
+    if (pendingEnd) finishTurn(pendingEnd)
+  }
   if (!finished) note({ error: r.error ?? (lastLine(stderr) || `the ACP adapter ended (exit ${r.code ?? r.signal ?? '?'})`), stage: 'exit' })
   writeFileSync(path(KEEPER_FILES.err), stderr, { mode: 0o600 })
   writeFileSync(path(KEEPER_FILES.exit), JSON.stringify(r), { mode: 0o600 })

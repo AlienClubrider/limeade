@@ -5,7 +5,7 @@
 import type { Mode } from './chat.ts'
 import { mcpSelectionProblems } from './agent-mcp.ts'
 import { sandboxSpecProblems, type AgentSandboxSpec } from './acp-sandbox.ts'
-import { blockHash, steeringFor, steeringProblems, type SteeringProtocol, type SteeringResult, type SteeringState } from './steering.ts'
+import { advertisedSteering, blockHash, steeringFor, steeringProblems, type HeldSteer, type SteeringProtocol, type SteeringResult, type SteeringState } from './steering.ts'
 
 export const DEFINITION_KEYS = [
   'id', 'name', 'enabled', 'transport', 'command', 'args', 'adapter', 'options', 'cwd', 'env', 'models', 'modes',
@@ -97,6 +97,8 @@ export interface Discovered {
   configOptions?: ConfigOption[]
   /** The last steering negotiation (a turn's or the connection test's). */
   steering?: SteeringResult
+  /** Messages its agent held when it stopped unexpectedly, until a later connection says whose they are. */
+  steeringHeld?: HeldSteer[]
 }
 
 /** A session config option the agent offers (ACP configOptions). `values` null: it doesn't list them. */
@@ -440,25 +442,53 @@ export function acpCapabilities(def: AgentDefinition, d: Discovered | null): Cap
   }
 }
 
-/** Steering as diagnostics show it: off, configured (not negotiated yet), negotiated, unsupported or failed. */
-export function steeringStatus(def: AgentDefinition, d: Discovered | null): { state: SteeringState; method?: string; detail?: string; at?: string } {
+export interface SteeringStatus {
+  state: SteeringState
+  method?: string
+  detail?: string
+  at?: string
+  /** How many messages its agent held when it stopped unexpectedly, not yet checked. */
+  held?: number
+}
+
+/**
+ * Steering as diagnostics show it: off (none set up; `detail` names an extension the agent advertises),
+ * invalid (a block that fails its checks), configured (not negotiated yet), negotiated, unsupported or failed.
+ */
+export function steeringStatus(def: AgentDefinition, d: Discovered | null): SteeringStatus {
   const p = def.transport === 'acp' ? steeringFor(def) : null
-  if (!p) return { state: 'off' }
+  const held = d?.steeringHeld?.length ? { held: d.steeringHeld.length } : {}
+  if (!p) {
+    const seen = def.transport === 'acp' ? advertisedSteering(d?.agentCapabilities) : null
+    return { state: 'off', ...(seen ? { detail: `it advertises '${seen}': describe it in a steering block` } : {}), ...held }
+  }
   const r = d?.steering
-  if (!r || r.hash !== blockHash(p)) return { state: 'configured', method: p.request.method }
-  return { state: r.state, method: p.request.method, ...(r.detail ? { detail: r.detail } : {}), at: r.at }
+  if (!r || r.hash !== blockHash(p)) return { state: 'configured', method: p.request.method, ...held }
+  return { state: r.state, method: p.request.method, ...(r.detail ? { detail: r.detail } : {}), at: r.at, ...held }
+}
+
+/** Steering for a definition with errors: invalid when its steering block is what fails (null otherwise). */
+export function invalidSteering(raw: unknown, problems: readonly Problem[]): SteeringStatus | null {
+  if (!isObj(raw) || raw.steering === undefined) return null
+  const p = problems.find((x) => x.level === 'error' && (x.path === 'steering' || x.path.startsWith('steering.')))
+  return p ? { state: 'invalid', detail: `${p.path}: ${p.message}` } : null
 }
 
 function steeringCapability(def: AgentDefinition, d: Discovered | null): Capability {
   const s = steeringStatus(def, d)
   const later = 'Messages sent mid-turn wait for the next turn'
-  switch (s.state) {
-    case 'off': return { supported: false, source: 'config', note: later }
-    case 'configured': return { supported: null, source: 'config', note: `Set up (${s.method}); not negotiated yet: run the connection test` }
-    case 'negotiated': return { supported: true, source: 'discovered', note: `Negotiated (${s.method})` }
-    case 'unsupported': return { supported: false, source: 'discovered', note: `Set up, but the agent doesn't offer it: ${s.detail ?? 'no reason given'}. ${later}` }
-    case 'failed': return { supported: false, source: 'discovered', note: `Set up, but negotiation failed: ${s.detail ?? 'no reason given'}. ${later}` }
-  }
+  const held = s.held ? ` · ${s.held} message${s.held > 1 ? 's' : ''} held by the agent when it stopped unexpectedly: checked on that chat's next turn` : ''
+  const c = ((): Capability => {
+    switch (s.state) {
+      case 'off': return { supported: false, source: 'config', note: s.detail ? `${later}; ${s.detail}` : later }
+      case 'invalid': return { supported: false, source: 'config', note: `Set up, but the block can't be used: ${s.detail ?? 'see its problems'}. ${later}` }
+      case 'configured': return { supported: null, source: 'config', note: `Set up (${s.method}); not negotiated yet: run the connection test` }
+      case 'negotiated': return { supported: true, source: 'discovered', note: `Negotiated (${s.method})` }
+      case 'unsupported': return { supported: false, source: 'discovered', note: `Set up, but the agent doesn't offer it: ${s.detail ?? 'no reason given'}. ${later}` }
+      case 'failed': return { supported: false, source: 'discovered', note: `Set up, but negotiation failed: ${s.detail ?? 'no reason given'}. ${later}` }
+    }
+  })()
+  return held ? { ...c, note: `${c.note}${held}` } : c
 }
 
 /** What a plugin says it can do; left out is unknown. */

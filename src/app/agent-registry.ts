@@ -4,14 +4,15 @@
 
 import {
   APP_MODES, acpCapabilities, builtInCapabilities, checkDefinition, configProblem, definedModels, modeConfig, modeFor, envRef, hasErrors, pluginCapabilities, registryModelId,
-  steeringStatus, type AgentDefinition, type Capabilities, type ConfigOption, type Discovered, type Problem,
+  invalidSteering, steeringStatus, type AgentDefinition, type Capabilities, type ConfigOption, type Discovered, type Problem,
 } from '../domain/agent-registry.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { HubError } from './conversations.ts'
 import type { AgentMcp, AgentMcpView } from './agent-mcp.ts'
 import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 import { agentSandboxProblem, type AgentSandboxSpec } from '../domain/acp-sandbox.ts'
-import { steeringFor, type SteeringProtocol, type SteeringState } from '../domain/steering.ts'
+import { steeringFor, type SteeringProtocol } from '../domain/steering.ts'
+import type { SteeringStatus } from '../domain/agent-registry.ts'
 
 export interface AgentEntry {
   id: string
@@ -32,7 +33,7 @@ export interface AgentEntry {
   /** Why its last connection test failed, until a test passes (kept while Limeade runs). */
   testFailed: string | null
   /** Messages mid-turn (issue #26): off, configured, negotiated, unsupported or failed, and why. Null for built-ins. */
-  steering: { state: SteeringState; method?: string; detail?: string; at?: string } | null
+  steering: SteeringStatus | null
 }
 
 export interface PluginEntry {
@@ -189,7 +190,11 @@ export class AgentRegistry {
       if (d && !hasErrors(l.problems)) problems.push(...againstAgent(def, d))
       if (this.d.mcp) problems.push(...(await this.d.mcp.warnings(def, d)))
       if (!this.d.which(def.command!)) ready = false
-    } else capabilities = acpCapabilities({ id, name: id, transport: 'acp' }, null)
+    } else {
+      capabilities = acpCapabilities({ id, name: id, transport: 'acp' }, null)
+      const bad = invalidSteering(raw, l.problems)
+      if (bad) capabilities = { ...capabilities, steering: { supported: false, source: 'config', note: `Set up, but the block can't be used: ${bad.detail}. Messages sent mid-turn wait for the next turn` } }
+    }
     return {
       id,
       name: typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : id,
@@ -206,7 +211,7 @@ export class AgentRegistry {
       models: d?.models ?? null,
       configOptions: d?.configOptions ?? null,
       testFailed: this.failedTests.get(id) ?? null,
-      steering: def ? steeringStatus(def, d) : null,
+      steering: def ? steeringStatus(def, d) : invalidSteering(raw, l.problems),
     }
   }
 
@@ -342,7 +347,11 @@ export class AgentRegistry {
     const bin = this.d.which(def.command!)
     if (!bin) return fail(`'${def.command}' isn't installed or isn't on Limeade's PATH: install it, or give its full path in command`)
     const r = await this.d.probe({ bin, args: def.args ?? [], env, prompt: o.prompt === true, ...(def.sessionMeta ? { sessionMeta: def.sessionMeta } : {}), steering: steeringFor(def) })
-    if (r.discovered) this.d.discovery.set(def.id, r.discovered)
+    if (r.discovered) {
+      // Messages its agent held stay listed until a turn's connection checks them: a test can't.
+      const held = this.d.discovery.get(def.id)?.steeringHeld
+      this.d.discovery.set(def.id, { ...r.discovered, ...(held?.length ? { steeringHeld: held } : {}) })
+    }
     return { ok: r.ok, steps: [{ step: 'config', ok: true, detail: 'the definition checks out', ms: 0 }, ...r.steps], entry: await this.get(id) }
   }
 

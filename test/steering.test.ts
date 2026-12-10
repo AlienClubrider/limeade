@@ -49,8 +49,8 @@ test('a steering block is checked with errors that say how to fix them', () => {
   assert.match(msgs({ ...block(), require: [{ path: 'a', equals: 1, min: 0 }] }), /exactly one of/)
   assert.match(msgs({ ...block(), response: { state: 'outcome', map: { ok: 'done' } } }), /'done' isn't a state/)
   // Receipt isn't delivery: accepted needs the updates that settle it, and updates only settle.
-  assert.match(msgs({ ...block(), updates: undefined }), /error steering.updates: the answer can be accepted or queued, which isn't final/)
-  assert.match(msgs({ ...block(), updates: { ...block().updates!, map: { seen: 'accepted' } } }), /updates settle a message/)
+  assert.match(msgs({ ...block(), updates: undefined }), /error steering.updates: the answer can be accepted, queued, carried or deferred, which isn't final/)
+  assert.match(msgs({ ...block(), updates: { ...block().updates!, map: { seen: 'accepted' } } }), /updates must be able to settle a message/)
   assert.match(msgs({ ...block(), request: { method: '_x', params: { sessionId: '$session', prompt: '$prompt' } } }), /updates can't be matched to a message/)
   // No credentials in a definition.
   assert.match(msgs({ ...block(), initializeMeta: { token: 'abc' } }), /don't put a key in the file/)
@@ -230,12 +230,16 @@ test('duplicate and stale updates are ignored: another turn\'s, and anything aft
   assert.equal(idle.sent.length, 0)
 })
 
-test('completion racing a steer: an answer within the settling window counts, a later one is not believed', async () => {
+test('completion racing a steer: any answer while the connection lives counts; none before it closes hands it back', async () => {
   // The turn is a few dots long; the steer's answer comes after it ended.
   const inTime = await steeredTurn({ ...steerEnv({ answer: { outcome: 'injected' }, delayMs: 1_500 }), FAKE_AGENT_SLOW_STEPS: '3' }, { steers: ['m-1'] })
   assert.deepEqual(inTime.took, [true])
-  const late = await steeredTurn({ ...steerEnv({ answer: { outcome: 'injected' }, delayMs: 5_000 }), FAKE_AGENT_SLOW_STEPS: '3' }, { steers: ['m-1'] })
-  assert.deepEqual(late.took, [false])
+  // Past the settling window the agent still had it (the connection stays open until it stops): its word stands.
+  const late = await steeredTurn({ ...steerEnv({ answer: { outcome: 'injected' }, delayMs: 4_000 }), FAKE_AGENT_SLOW_STEPS: '3' }, { steers: ['m-1'] })
+  assert.deepEqual(late.took, [true])
+  // No answer before the agent stopped (it let go): Limeade's again, once.
+  const never = await steeredTurn({ ...steerEnv({ answer: { outcome: 'injected' }, delayMs: 60_000 }), FAKE_AGENT_SLOW_STEPS: '3' }, { steers: ['m-1'] })
+  assert.deepEqual(never.took, [false])
 })
 
 test('cancelling the turn hands back a message the agent only queued', async () => {
