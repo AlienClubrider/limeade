@@ -59,8 +59,11 @@ test('models: ids, labels and groups', () => {
   const g = claudeGroup({ opus: 'claude-opus-5-5' })
   assert.equal(g.models[0]!.label, 'Opus 5.5')
   assert.deepEqual(g.models.map((m) => m.id), ['claude:opus', 'claude:claude-fable-5-2', 'claude:claude-fable-5', 'claude:sonnet', 'claude:haiku'])
-  assert.deepEqual(g.models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Fable 5', 'Sonnet', 'Haiku'])
+  assert.deepEqual(g.models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Fable 5', 'Sonnet 5.5', 'Haiku 5.5'])
   assert.ok(g.models.every((m) => m.efforts))
+  // Never a bare family, even before the CLI has said which version an alias is; what it says wins.
+  assert.deepEqual(claudeGroup({}).models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Fable 5', 'Sonnet 5.5', 'Haiku 5.5'])
+  assert.equal(claudeGroup({ sonnet: 'claude-sonnet-5-6' }).models[3]!.label, 'Sonnet 5.6')
   const groups = localGroups([
     { name: 'a', machine: 'GPU', hint: '', online: true, tools: true },
     { name: 'b', machine: 'Mac', hint: '', online: false, tools: false },
@@ -225,6 +228,8 @@ test('Codex models parse, and each agent runs its own models and local ones', as
   const { turnEngine, agentOfEngine, codexGroup, isAgent } = await import('../src/domain/models.ts')
   assert.deepEqual(parseModelId('codex:gpt-6.1-sol'), { engine: 'codex', name: 'gpt-6.1-sol' })
   assert.equal(parseModelId('codex:gpt-1'), null)
+  assert.deepEqual(codexGroup({ installed: true, signedIn: true }).models.slice(0, 3).map((m) => [m.id, m.label]),
+    [['codex:gpt-6.2-sol', 'GPT-6.2 Sol'], ['codex:gpt-6.2-astra', 'GPT-6.2 Astra'], ['codex:gpt-6.1-terra', 'GPT-6.1 Terra']])
   assert.equal(turnEngine('claude', { engine: 'claude' }), 'claude')
   assert.equal(turnEngine('claude', { engine: 'local' }), 'local')
   assert.equal(turnEngine('claude', { engine: 'codex' }), null)

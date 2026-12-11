@@ -151,7 +151,7 @@ test('a worker starts on its role\'s first combo, shows it, and its run is logge
   })
   try {
     const role = await t.roles.setCombos('writer', [{ engine: 'codex', model: 'local:llama3.1-8b', note: 'Summaries' }, { engine: 'claude', model: 'claude:opus' }])
-    assert.deepEqual(role.combos.map((x) => [x.engineLabel, x.modelLabel, x.available]), [['Codex', 'Llama 3.1 8B', true], ['Claude Code', 'Opus', true]])
+    assert.deepEqual(role.combos.map((x) => [x.engineLabel, x.modelLabel, x.available]), [['Codex', 'Llama 3.1 8B', true], ['Claude Code', 'Opus 5.5', true]])
     const w = await t.workers.start({ persona: '', role: 'writer', title: 'Summarise notes', folder: '/h/dev', brief: 'summarise' })
     assert.deepEqual([w.role, w.engine, w.engineLabel, w.modelId, w.modelLabel], ['writer', 'codex', 'Codex', 'local:llama3.1-8b', 'Llama 3.1 8B'])
     await idle(t.c, w.chatId)

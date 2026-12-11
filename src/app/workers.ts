@@ -378,11 +378,11 @@ export class HubWorkers implements WorkerSource {
   }
 }
 
-/** "Opus", "GPT-6.1 Sol", "Gemma 4 26B": the worker's model as people say it. */
+/** "Opus 5.5", "GPT-6.2 Sol", "Gemma 4 26B": the worker's model as people say it. */
 function modelName(chat: Chat): string {
   const p = parseModelId(chat.model)
   if (!p) return chat.model
-  if (p.engine === 'claude') return CLAUDE_MODELS.find((m) => m.alias === p.name)?.family ?? p.name
+  if (p.engine === 'claude') return CLAUDE_MODELS.find((m) => m.alias === p.name)?.label ?? p.name
   if (p.engine === 'codex') return CODEX_MODELS.find((m) => m.id === p.name)?.label ?? p.name
   return localLabel(p.name)
 }

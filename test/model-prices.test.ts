@@ -55,3 +55,8 @@ test('tokens from several calls add up', () => {
   const sum = addTokens(addTokens(null, { in: 10, out: 1, cached: 4 }), { in: 5, out: 2, cacheWrite: 3, thinking: 1 })
   assert.deepEqual(sum, { in: 15, out: 3, cached: 4, cacheWrite: 3, thinking: 1 })
 })
+
+test('every Codex model in the picker has a price', async () => {
+  const { CODEX_MODELS } = await import('../src/domain/models.ts')
+  for (const m of CODEX_MODELS) assert.ok(priceFor(m.id), m.id)
+})

@@ -26,9 +26,11 @@
     return IC.checks
   }
 
-  /** "Haiku" for "claude:haiku", a local model's own name otherwise. */
+  /** "Haiku 5.5" for "claude:haiku" (the picker's label), a local model's own name otherwise. */
   function judgeName(id) {
     if (!id) return 'no model'
+    const listed = typeof S !== 'undefined' && S.models?.flatMap((g) => g.models).find((m) => m.id === id)
+    if (listed) return listed.label
     const [engine, ...rest] = id.split(':')
     const name = rest.join(':')
     if (engine === 'claude') return window.insightsTraces?.modelName(name.startsWith('claude-') ? name : `claude-${name}-0`)?.replace(/ 0$/, '') || cap(name)

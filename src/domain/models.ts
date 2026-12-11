@@ -58,20 +58,25 @@ export interface ModelGroup {
   models: ModelOption[]
 }
 
-/** `alias` is what the CLI's --model takes. Fable goes by full id: the CLI's "fable" alias is Fable 5.1. */
-export const CLAUDE_MODELS: readonly { alias: string; family: string; hint: string }[] = [
-  { alias: 'opus', family: 'Opus', hint: 'Strong all-rounder, the default' },
-  { alias: 'claude-fable-5-2', family: 'Fable 5.2', hint: 'Most capable: hardest problems, long multi-step work' },
-  { alias: 'claude-fable-5', family: 'Fable 5', hint: 'Previous top model, deep reasoning' },
-  { alias: 'sonnet', family: 'Sonnet', hint: 'Fast everyday work and coding' },
-  { alias: 'haiku', family: 'Haiku', hint: 'Quickest and lightest, simple tasks' },
+/**
+ * `alias` is what the CLI's --model takes. Fable goes by full id: the CLI's "fable" alias is Fable 5.1. `label` is
+ * the version the alias pointed at when checked (2026-12-11); the version the CLI last reported wins over it.
+ */
+export const CLAUDE_MODELS: readonly { alias: string; label: string; hint: string }[] = [
+  { alias: 'opus', label: 'Opus 5.5', hint: 'Strong all-rounder, the default' },
+  { alias: 'claude-fable-5-2', label: 'Fable 5.2', hint: 'Most capable: hardest problems, long multi-step work' },
+  { alias: 'claude-fable-5', label: 'Fable 5', hint: 'Previous top model, deep reasoning' },
+  { alias: 'sonnet', label: 'Sonnet 5.5', hint: 'Fast everyday work and coding' },
+  { alias: 'haiku', label: 'Haiku 5.5', hint: 'Quickest and lightest, simple tasks' },
 ]
 
-/** Codex's models (as Codex 0.166 lists them), the default first. They need Codex signed in to OpenAI. */
+/** Codex's models (ids as Codex 0.177 lists them), the default first. They need Codex signed in to OpenAI. */
 export const CODEX_MODELS: readonly { id: string; label: string; hint: string }[] = [
-  { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', hint: 'Latest workhorse for coding and everyday work, the default' },
-  { id: 'gpt-6-astra', label: 'GPT-6 Astra', hint: 'Frontier intelligence for the most demanding work' },
-  { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', hint: 'Balanced, for straightforward work' },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', hint: 'Fast, go-to model for coding and everyday work, the default' },
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', hint: 'Most capable, for complex coding and professional work' },
+  { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', hint: 'Efficient, good at visual understanding and computer use' },
+  { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', hint: 'Previous workhorse for coding and everyday work' },
+  { id: 'gpt-6-astra', label: 'GPT-6 Astra', hint: 'Previous frontier model for demanding work' },
   { id: 'gpt-6-luna', label: 'GPT-6 Luna', hint: 'Fast and light, easier tasks' },
 ]
 
@@ -138,7 +143,7 @@ export function claudeGroup(seen: Readonly<Record<string, string>>, status?: Age
     online: !status || (status.installed && status.signedIn),
     models: CLAUDE_MODELS.map((c) => ({
       id: `claude:${c.alias}`,
-      label: (seen[c.alias] && claudeLabel(seen[c.alias]!)) || c.family,
+      label: (seen[c.alias] && claudeLabel(seen[c.alias]!)) || c.label,
       hint: c.hint,
       efforts: true,
     })),
