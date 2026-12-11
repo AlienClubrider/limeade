@@ -3,8 +3,8 @@
 // is the Claude Code session id, so a chat moves between the two without losing its conversation. The
 // turn itself runs in acp-turns.ts; this file is what's Claude's own.
 
-import type { Mode } from '../domain/chat.ts'
-import type { TurnRequest } from '../ports.ts'
+import { localMode, type Mode } from '../domain/chat.ts'
+import type { TraceSignal, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { AcpReplyReader as Reader, AcpTurns, approvalFor as approvalWith, packageEntry, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
 import { endpointEnv, endpointModel, endpointSettings, SUBAGENT_TOOLS, type LocalEndpoint } from './claude-cli.ts'
@@ -85,7 +85,7 @@ function claudeAgent(o: ClaudeAcpOptions): AcpAgent {
     handlePrefix: ACP_HANDLE_PREFIX,
     turn: async (req) => ({
       env: { CLAUDE_CODE_EXECUTABLE: o.claudeBin, ...(o.endpoint ? endpointEnv(req.model, o.endpoint) : {}) },
-      spec: { session: sessionParams(req, { cwd: o.cwd, addDirs: o.addDirs, endpoint: o.endpoint }), modeId: acpMode(req.mode) },
+      spec: { session: sessionParams(req, { cwd: o.cwd, addDirs: o.addDirs, endpoint: o.endpoint }), modeId: acpMode(o.endpoint ? localMode(req.mode) : req.mode) },
       inlinePhotos: !o.endpoint,
     }),
     tool: claudeTool,
@@ -93,11 +93,35 @@ function claudeAgent(o: ClaudeAcpOptions): AcpAgent {
   }
 }
 
+/**
+ * A local model's usage signals with the window it really runs with: Claude Code reports a Claude-sized
+ * one (up to 1M tokens) for a model it doesn't know, so Insights and the handoff check would be far off.
+ */
+export function withWindow(onTrace: (s: TraceSignal) => void, window: number): (s: TraceSignal) => void {
+  return (s) => onTrace(s.type === 'usage' ? { ...s, size: window } : s)
+}
+
 export class ClaudeAcp extends AcpTurns {
   private local: boolean
+  private endpoint: LocalEndpoint | undefined
   constructor(o: ClaudeAcpOptions) {
     super(o, claudeAgent(o))
     this.local = !!o.endpoint
+    this.endpoint = o.endpoint
+  }
+
+  override async run(req: TurnRequest): Promise<TurnResult> {
+    return super.run(await this.realWindow(req))
+  }
+
+  override async reattach(handle: string, req: TurnRequest): Promise<TurnResult | null> {
+    return super.reattach(handle, await this.realWindow(req))
+  }
+
+  private async realWindow(req: TurnRequest): Promise<TurnRequest> {
+    if (!req.onTrace || !this.endpoint?.window) return req
+    const window = await this.endpoint.window(req.model).catch(() => null)
+    return window && window > 0 ? { ...req, onTrace: withWindow(req.onTrace, window) } : req
   }
 
   /** A local model's name says nothing about Claude versions. */

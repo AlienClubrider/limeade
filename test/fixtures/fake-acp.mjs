@@ -1,5 +1,5 @@
 // A slow ACP adapter (Claude's or Codex's): streams "one two three four five six" in one message, asking to run a command
-// half way when the prompt says "ask". Answers session/resume of "gone" with "not found". Writes every
+// half way when the prompt says "ask" (and failing with its own reply when it says "echo-error"). Answers session/resume of "gone" with "not found". Writes every
 // request it gets to $FAKE_ACP_LOG (one JSON line each) so tests can check what the hub sent.
 import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
@@ -46,6 +46,8 @@ async function prompt(msg) {
   }
   if (answer) chunk(` (${answer})`)
   if (steered) chunk(` [${steered}]`)
+  // "echo-error": ends as Claude Code on a local model can, failing with its own reply as the error.
+  if (text.includes('echo-error')) return out({ id: msg.id, error: { code: -32603, message: 'Internal error: one two three four five six' } })
   out({ id: msg.id, result: { stopReason: 'end_turn' } })
 }
 

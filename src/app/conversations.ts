@@ -7,7 +7,7 @@ import {
   ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, handoverPrompt, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
-import { eventMarker, eventsToWake, noticeKindFor, noticeTitle, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
+import { childWakeMessage, eventMarker, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
 import { DEFAULT_ASSISTANT_MODEL, agentLabel, agentOfEngine, historyFor, isAgent, parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
 import { questionLine, readNeeds, reaskPrompt, type InboxItem } from '../domain/inbox.ts'
 import { MAX_FILE_BYTES, attachmentIds, type Attachment, type StoredAttachment } from '../domain/attachments.ts'
@@ -106,6 +106,7 @@ export const WORKER_NOTE = [
   'done with the outcome when the job is finished, failed if you give up. Every turn that ends with you stopping work ends with one of these.',
   'When the job made something to look at (a file, diagram, page or link), your done line says where it is: its link or full path.',
   'Nothing wakes you once your turn ends: wait for anything you start (a build, a deploy, CI) in the foreground before you end it, never leave it running in the background.',
+  'Workers you start yourself with `fleet start` report to you, not the Assistant: run `fleet wait <name>` to wait for one to report (run it again while it says no news yet), never a sleep loop; check its work with `fleet show <name>`, and `fleet stop <name>` once you are done with it.',
 ].join(' ')
 
 /** Said in the thread when a turn was cut off by the hub stopping or restarting (one that couldn't outlive it). */
@@ -784,6 +785,14 @@ export class Conversations extends EventEmitter {
     for (const e of events) await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'fleet', eventMarker(e)))
     void this.enqueue(ASSISTANT_ID, 'fleet', wakeMessage(events, ackCommand(this.d.fleetNotes)), events)
     return true
+  }
+
+  /** News from workers a worker started: marked in its chat and handed to it as a turn of its own. */
+  async wakeWorker(id: string, lines: readonly string[]): Promise<void> {
+    const events = lines.map(parseEventLine).filter((e): e is FleetEvent => e !== null)
+    if (!events.length) return
+    for (const e of events) await this.addMessage(id, this.newMessage('event', 'fleet', eventMarker(e)))
+    void this.enqueue(id, 'fleet', childWakeMessage(events), events)
   }
 
   // ---------- turns ----------

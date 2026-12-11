@@ -184,6 +184,40 @@ export class FleetDir implements FleetLog, FleetModeStore, FleetRecords {
     return readInt(join(this.dir, 'watch', `${slug}.lines`))
   }
 
+  /**
+   * children/<parent>/<child>.log: a child worker's news, in events.log's line format (numbered per child),
+   * and <child>.seen, how many lines its parent has had (`fleet wait` moves it too).
+   */
+  addChildEvent(parent: string, child: string, kind: string, text: string): Promise<void> {
+    if (!SAFE_ID.test(parent) || !SAFE_ID.test(child)) return Promise.reject(new Error('bad worker name'))
+    const run = this.appending.then(async () => {
+      const dir = join(this.dir, 'children', parent)
+      const file = join(dir, `${child}.log`)
+      const n = ((await readText(file)) ?? '').split('\n').filter(Boolean).length
+      const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+      await fs.appendFile(file, `${n + 1} ${at} ${child} ${kind}: ${text.replace(/\s+/g, ' ').trim()}\n`, { mode: 0o600 })
+    })
+    this.appending = run.catch(() => undefined)
+    return run
+  }
+
+  async takeChildEvents(parent: string): Promise<string[]> {
+    if (!SAFE_ID.test(parent)) return []
+    const dir = join(this.dir, 'children', parent)
+    const names = (await fs.readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith('.log')).sort()
+    const out: string[] = []
+    for (const f of names) {
+      const lines = ((await readText(join(dir, f))) ?? '').split('\n').filter(Boolean)
+      const seenFile = join(dir, f.replace(/\.log$/, '.seen'))
+      const seen = await readInt(seenFile)
+      if (lines.length <= seen) continue
+      out.push(...lines.slice(seen))
+      await writeAtomic(seenFile, `${lines.length}\n`)
+    }
+    return out
+  }
+
   async setSeen(slug: string, lines: number): Promise<void> {
     await writeAtomic(join(this.dir, 'watch', `${slug}.lines`), `${lines}\n`)
   }

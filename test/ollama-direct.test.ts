@@ -98,3 +98,25 @@ test("a local model's turn keeps to its endpoint, whatever provider the user's C
   assert.equal(seenPlain.settings, null)
   assert.ok(!seenPlain.args.includes('--settings'))
 })
+
+test("a local model's CLI turn runs auto as accept edits with fleet and limeade allowed; Claude's stays auto", async () => {
+  const { mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const { ClaudeCli } = await import('../src/adapters/claude-cli.ts')
+  const { localMode } = await import('../src/domain/chat.ts')
+  const bin = fileURLToPath(new URL('./fixtures/settings-claude.sh', import.meta.url))
+  const env = { FAKE_NODE: process.execPath }
+  const turn = { prompt: 'hi', history: [], model: 'qwen3-coder', effort: 'low', mode: 'auto', sessionId: null, signal: new AbortController().signal, onEvent: () => {} } as const
+  const ep = { url: 'http://127.0.0.1:4000', key: null }
+  const local = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: mkdtempSync(join(tmpdir(), 'turns-')), turnTimeoutMs: 10_000, env, endpoint: ep })
+  const seen = JSON.parse((await local.run(turn)).text)
+  assert.equal(seen.args[seen.args.indexOf('--permission-mode') + 1], 'acceptEdits')
+  assert.deepEqual(seen.settings.permissions.allow, ['Bash(fleet:*)', 'Bash(limeade:*)'])
+  const plain = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: mkdtempSync(join(tmpdir(), 'turns-')), turnTimeoutMs: 10_000, env })
+  const seenPlain = JSON.parse((await plain.run({ ...turn, model: 'opus' })).text)
+  assert.equal(seenPlain.args[seenPlain.args.indexOf('--permission-mode') + 1], 'auto')
+  // Only auto changes: a mode the user picked that already asks stays as it is.
+  assert.deepEqual((['ask', 'acceptEdits', 'auto', 'plan'] as const).map(localMode), ['ask', 'acceptEdits', 'acceptEdits', 'plan'])
+})

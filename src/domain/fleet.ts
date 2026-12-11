@@ -79,9 +79,13 @@ export function workerName(slug: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** Short marker shown in the thread for each event. */
+/** Short marker shown in the thread for each event, naming the worker's role and who started it when the line does. */
 export function eventMarker(e: FleetEvent): string {
-  return `${workerName(e.slug)} · ${eventState(e).replace('-', ' ')}`
+  const o = eventOrigin(e)
+  const state = eventState(e).replace('-', ' ')
+  // "Fmt tests · developer started by tiny-tracker-fmt: done"
+  if (o) return `${workerName(e.slug)} · ${o.role} started by ${o.parent === 'assistant' ? 'the Assistant' : o.parent}: ${state}`
+  return `${workerName(e.slug)} · ${state}`
 }
 
 export type NoticeKind = 'done' | 'needs' | 'approval' | 'reply'
@@ -107,4 +111,29 @@ export function workerSlug(title: string, taken: ReadonlySet<string>): string {
   let slug = base
   for (let i = 2; taken.has(slug); i++) slug = `${base}-${i}`
   return slug
+}
+
+/** Who an event is about, put at the end of its line: " [developer started by tiny-tracker-fmt]". */
+const ORIGIN = /\s\[([a-z0-9-]+) started by ([a-z0-9-]+)\]$/
+
+/**
+ * A worker's event text with its role and who started it ("assistant" for the Assistant, else the worker
+ * that ran `fleet start`). At the end, so the state stays first ("done: …") for eventState.
+ */
+export function withOrigin(text: string, role: string | null | undefined, parent: string | null | undefined): string {
+  return `${text} [${role || 'worker'} started by ${parent || 'assistant'}]`
+}
+
+/** The role and parent an event line names, if it names them. */
+export function eventOrigin(e: Pick<FleetEvent, 'text'>): { role: string; parent: string } | null {
+  const m = ORIGIN.exec(e.text)
+  return m ? { role: m[1]!, parent: m[2]! } : null
+}
+
+/** What wakes a worker when a worker it started has news (it wasn't in `fleet wait` for it). */
+export function childWakeMessage(events: readonly FleetEvent[]): string {
+  return [
+    '[fleet event] News from workers you started (check the work with `fleet show <name>`; `fleet stop <name>` once you are done with one):',
+    ...events.map((e) => e.line),
+  ].join('\n')
 }

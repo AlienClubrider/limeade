@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { afterCut, openMarkdownFrom, turnParts, cliPermissionMode, dropDirectives, dropTags, notificationText, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
-import { eventMarker, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, parseFleetMode, workerName } from '../src/domain/fleet.ts'
+import { childWakeMessage, eventMarker, eventOrigin, eventState, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, parseFleetMode, withOrigin, workerName } from '../src/domain/fleet.ts'
+import { errorIsReply } from '../src/domain/chat.ts'
 import { claudeGroup, claudeLabel, historyFor, LOCAL_HISTORY, localGroups, localLabel, parseModelId } from '../src/domain/models.ts'
 import { alwaysLabel, claudeArgs, endpointEnv } from '../src/adapters/claude-cli.ts'
 import { LocalTurns } from '../src/adapters/local-turns.ts'
@@ -262,10 +263,13 @@ test('a handover tells the new agent what was said, newest last, cut to fit', as
 
 test("LiteLLM says which Ollama machine and model a local model's name is", async () => {
   const fetch = (async () => new Response(JSON.stringify({ data: [
-    { model_name: 'mac-gemma4-26b', litellm_params: { model: 'ollama_chat/gemma4:26b', api_base: 'http://mac:11434' }, model_info: { machine: 'MacBook Pro', probe: 'http://mac:11434', ollama: 'gemma4:26b' } },
+    { model_name: 'mac-gemma4-26b', litellm_params: { model: 'ollama_chat/gemma4:26b', api_base: 'http://mac:11434', num_ctx: 32768 }, model_info: { machine: 'MacBook Pro', probe: 'http://mac:11434', ollama: 'gemma4:26b' } },
     { model_name: 'old', litellm_params: { model: 'ollama_chat/qwen2.5:7b', api_base: 'http://gpu:11434' }, model_info: {} },
   ] }))) as typeof globalThis.fetch
   const l = new LiteLlm({ url: 'http://litellm', fetch })
+  // The window it really runs with is its entry's num_ctx (none set: unknown here).
+  assert.equal(await l.numCtx('mac-gemma4-26b'), 32_768)
+  assert.equal(await l.numCtx('old'), null)
   assert.deepEqual(await l.ollamaModel('mac-gemma4-26b'), { url: 'http://mac:11434', tag: 'gemma4:26b', machine: 'MacBook Pro' })
   assert.deepEqual(await l.ollamaModel('old'), { url: 'http://gpu:11434', tag: 'qwen2.5:7b', machine: 'this server' })
   assert.equal(await l.ollamaModel('nope'), null)
@@ -341,4 +345,29 @@ test('open Markdown at the end of streamed text: where it starts, or the end whe
   assert.equal(at('Open https://exam'), 'https://exam')
   assert.equal(at('First **para\n\nSecond one.'), '')
   assert.equal(at('All done.'), '')
+})
+
+test("fleet events name the worker's role and who started it, and the state still reads first", () => {
+  const line = `7 2026-12-11T10:00:00Z fmt-tests reported: ${withOrigin('done: all 4 items, tests pass', 'developer', 'tiny-tracker-fmt')}`
+  assert.equal(line, '7 2026-12-11T10:00:00Z fmt-tests reported: done: all 4 items, tests pass [developer started by tiny-tracker-fmt]')
+  const e = parseEventLine(line)!
+  assert.equal(eventState(e), 'done')
+  assert.deepEqual(eventOrigin(e), { role: 'developer', parent: 'tiny-tracker-fmt' })
+  assert.equal(eventMarker(e), 'Fmt tests · developer started by tiny-tracker-fmt: done')
+  // No role and the Assistant as parent; lines from before name neither.
+  const a = parseEventLine(`8 2026-12-11T10:00:00Z quiet-one idle: ${withOrigin('finished a turn without a status line', null, null)}`)!
+  assert.equal(eventMarker(a), 'Quiet one · worker started by the Assistant: idle')
+  assert.equal(eventOrigin(parseEventLine('5 2026-11-14T01:00:00Z cc-shop reported: done: shipped [v2]')!), null)
+  assert.match(childWakeMessage([e]), /^\[fleet event\] News from workers you started[^\n]*\n7 .* fmt-tests reported: done: all 4 items/)
+})
+
+test("a failed turn whose error is only its own reply isn't a failure; Claude Code's own failure texts stay failures", () => {
+  const reply = '[needs you] **TL;DR:** Job can\'t start yet.\n\nI tried `fleet start`.'
+  assert.equal(errorIsReply(" Internal error:  **TL;DR:** Job can't start yet.\n\n[needs you] I tried `fleet start`.", reply), true)
+  assert.equal(errorIsReply("**TL;DR:** Job can't start yet. I tried `fleet start`.", reply), true)
+  assert.equal(errorIsReply('Internal error: model went away', reply), false)
+  assert.equal(errorIsReply(undefined, reply), false)
+  assert.equal(errorIsReply('Internal error: ', ''), false)
+  assert.equal(errorIsReply('API Error: 500 overloaded', 'API Error: 500 overloaded'), false)
+  assert.equal(errorIsReply('Not logged in · Please run /login', 'Not logged in · Please run /login'), false)
 })

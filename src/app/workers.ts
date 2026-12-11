@@ -5,7 +5,7 @@
 
 import { CLAUDE_MODELS, CODEX_MODELS, agentLabel, localLabel, parseModelId } from '../domain/models.ts'
 import { agentOf, jobFor, latestOf, sortWorkers, type StatusLine, type WorkerDetail, type WorkerState, type WorkerSummary } from '../domain/workers.ts'
-import { STUCK_MS, progressStep, reportsToAssistant, workerSlug, type Progress } from '../domain/fleet.ts'
+import { STUCK_MS, progressStep, reportsToAssistant, withOrigin, workerSlug, type Progress } from '../domain/fleet.ts'
 import { NUDGE, nudgeDue, owedFor, owedItems, owedLine, reminderDue, type OwedItem, type OwedWorker } from '../domain/owed.ts'
 import type { Chat } from '../domain/chat.ts'
 import type { AdoptWorker, FleetRecords, StartWorker, WorkerSource } from '../ports.ts'
@@ -59,11 +59,16 @@ export class HubWorkers implements WorkerSource {
       const slug = chat.worker.slug
       if (busy) {
         if (!this.atTurnStart.has(slug)) this.atTurnStart.set(slug, d.records.statusLines(slug).then((l) => l.length, () => 0))
-      } else void this.turnEnded(chatId, slug).catch(() => undefined)
+      } else {
+        void this.turnEnded(chatId, slug).catch(() => undefined)
+        // News from workers it started that came in while it was busy (and not in `fleet wait`).
+        void this.wakeParent(chatId).catch(() => undefined)
+      }
     })
     c.on('approval', (a: PendingApproval) => {
       const w = this.chat(a.chatId)?.worker
-      if (w && !w.stopped) void d.records.addEvent(w.slug, 'prompt', `waiting on an approval: ${a.text || a.tool}`.slice(0, 240))
+      // Only the user or the Assistant can answer an approval, so it never goes to a parent worker.
+      if (w && !w.stopped) void d.records.addEvent(w.slug, 'prompt', withOrigin(`waiting on an approval: ${a.text || a.tool}`.slice(0, 240), w.persona, w.parent))
     })
   }
 
@@ -83,6 +88,33 @@ export class HubWorkers implements WorkerSource {
     return this.workers().find((c) => c.worker!.slug === slug) ?? null
   }
 
+  /** The open worker that started this one, if any (else its news goes to the Assistant). */
+  private openParent(chat: ChatState): ChatState | null {
+    const p = chat.worker!.parent ? this.bySlug(chat.worker!.parent) : null
+    return p && !p.worker!.stopped ? p : null
+  }
+
+  /**
+   * A worker's news, naming its role and who started it: to the worker that started it while that one is
+   * open (woken now if it's idle), else to the Assistant as a fleet event.
+   */
+  private async tell(chat: ChatState, kind: string, text: string): Promise<void> {
+    const w = chat.worker!
+    const line = withOrigin(text, w.persona, w.parent)
+    const parent = this.openParent(chat)
+    if (!parent) return this.d.records.addEvent(w.slug, kind, line)
+    await this.d.records.addChildEvent(parent.worker!.slug, w.slug, kind, line)
+    await this.wakeParent(parent.id)
+  }
+
+  /** An idle worker with news from workers it started gets it as a new turn. */
+  private async wakeParent(chatId: string): Promise<void> {
+    const chat = this.chat(chatId)
+    if (!chat?.worker || chat.worker.stopped || chat.busy) return
+    const lines = await this.d.records.takeChildEvents(chat.worker.slug)
+    if (lines.length) await this.d.conversations.wakeWorker(chatId, lines)
+  }
+
   /** A turn ended: with no report in it, the Assistant hears it went quiet (or failed). */
   private async turnEnded(chatId: string, slug: string) {
     const counted = this.atTurnStart.get(slug)
@@ -98,11 +130,11 @@ export class HubWorkers implements WorkerSource {
     const last = chat.messages.at(-1)
     if (last?.role === 'error') {
       this.d.roles?.reported(slug, 'failed')
-      await this.d.records.addEvent(slug, 'stopped', `the turn failed: ${last.text}`.slice(0, 240))
+      await this.tell(chat, 'stopped', `the turn failed: ${last.text}`.slice(0, 240))
     }
     // A worker the user drives himself going quiet is no news.
     else if (!(await this.d.records.quiet()).has(slug)) {
-      await this.d.records.addEvent(slug, 'idle', lines.length > before ? 'finished a turn with its last report still saying working' : 'finished a turn without a status line')
+      await this.tell(chat, 'idle', lines.length > before ? 'finished a turn with its last report still saying working' : 'finished a turn without a status line')
     }
   }
 
@@ -131,10 +163,10 @@ export class HubWorkers implements WorkerSource {
     }
   }
 
-  /** Open workers the Assistant drives (not the ones the user drives himself). */
+  /** Open workers the Assistant drives (not the ones the user drives himself, nor ones another worker drives). */
   private async driven(): Promise<ChatState[]> {
     const quiet = await this.d.records.quiet()
-    return this.workers().filter((c) => !c.worker!.stopped && !quiet.has(c.worker!.slug))
+    return this.workers().filter((c) => !c.worker!.stopped && !quiet.has(c.worker!.slug) && !this.openParent(c))
   }
 
   /** What the Assistant owes its workers, oldest first (`fleet owed`, and the header on its messages). */
@@ -176,14 +208,14 @@ export class HubWorkers implements WorkerSource {
         const mark = `${live?.messageId ?? ''}|${live?.steps.length ?? 0}|${live?.steps.at(-1)?.label ?? ''}|${live?.text.length ?? 0}`
         const { next, stuck } = progressStep(this.progress.get(slug), mark, now, this.d.stuckMs ?? STUCK_MS)
         this.progress.set(slug, next)
-        if (stuck) await this.d.records.addEvent(slug, 'stuck', `busy for ${Math.round((now - next.since) / 60_000)}m with nothing new in its turn`)
+        if (stuck) await this.tell(chat, 'stuck', `busy for ${Math.round((now - next.since) / 60_000)}m with nothing new in its turn`)
       } else this.progress.delete(slug)
       const lines = await this.d.records.statusLines(slug)
       const seen = await this.d.records.seen(slug)
       if (lines.length === seen) continue
       for (const [i, l] of lines.slice(Math.min(seen, lines.length)).entries()) {
         if (!chat.worker!.stopped) this.d.traces?.workerReported({ chatId: chat.id, slug, index: Math.min(seen, lines.length) + i, busy: chat.busy, createdAt: Date.parse(chat.createdAt) || undefined }, l)
-        if (reportsToAssistant(l.state, l.text) && !chat.worker!.stopped) await this.d.records.addEvent(slug, 'reported', `${l.state}: ${l.text}`)
+        if (reportsToAssistant(l.state, l.text) && !chat.worker!.stopped) await this.tell(chat, 'reported', `${l.state}: ${l.text}`)
         this.d.roles?.reported(slug, l.state)
       }
       await this.d.records.setSeen(slug, lines.length)
@@ -203,6 +235,10 @@ export class HubWorkers implements WorkerSource {
       if (typeof v !== 'string') throw new HubError(400, `${what} must be text`)
       return v.trim()
     }
+    // Started from inside a worker (its FLEET_SLUG): that worker hears this one's news. Unknown or stopped: the Assistant does.
+    const asParent = text(o.parent, 'parent')
+    const parent = asParent ? this.bySlug(asParent) : null
+    const parentSlug = parent && !parent.worker!.stopped ? parent.worker!.slug : null
     const escalates = text(o.escalates, 'escalates')
     const old = escalates ? this.bySlug(escalates) : null
     if (escalates && !old) throw new HubError(404, `There's no worker '${escalates}' to escalate`)
@@ -220,7 +256,7 @@ export class HubWorkers implements WorkerSource {
     const mark = this.d.traces?.spawnMark()
     const chat = await this.d.conversations.createWorker({
       title,
-      worker: { slug, ...(persona ? { persona } : {}) },
+      worker: { slug, ...(persona ? { persona } : {}), ...(parentSlug ? { parent: parentSlug } : {}) },
       folder: o.folder,
       brief: o.brief,
       ...(engineAsk !== undefined ? { agent: engineAsk } : {}),
@@ -334,6 +370,7 @@ export class HubWorkers implements WorkerSource {
       engineLabel: agentLabel(chat.agent ?? 'claude', (id) => this.d.engineName?.(id) ?? null),
       modelId: chat.model,
       modelLabel: modelName(chat),
+      parent: chat.worker!.parent ?? null,
       lines,
     }
   }

@@ -132,14 +132,25 @@ export class LiteLlm implements TurnEngine, LocalModels, OneShot {
    * can talk to Ollama itself. Null when LiteLLM doesn't have it.
    */
   async ollamaModel(name: string): Promise<{ url: string; tag: string; machine: string } | null> {
-    const r = await this.f(`${this.o.url}/v1/model/info`, { headers: this.headers(), signal: AbortSignal.timeout(4000) }).catch(() => null)
-    const body: any = r?.ok ? await r.json().catch(() => null) : null
-    const row = Array.isArray(body?.data) ? body.data.find((x: any) => x?.model_name === name) : null
+    const row = await this.row(name)
     const info = row?.model_info ?? {}
     const url = typeof info.probe === 'string' ? info.probe : row?.litellm_params?.api_base
     const tag = typeof info.ollama === 'string' ? info.ollama : String(row?.litellm_params?.model ?? '').replace(/^ollama(_chat)?\//, '')
     if (typeof url !== 'string' || !url || !tag) return null
     return { url, tag, machine: String(info.machine ?? 'this server') }
+  }
+
+  /** The context a model's entry runs it with (its num_ctx, which the hub writes), or null when it sets none. */
+  async numCtx(name: string): Promise<number | null> {
+    const n = Number((await this.row(name))?.litellm_params?.num_ctx)
+    return n > 0 ? n : null
+  }
+
+  /** A model's entry in LiteLLM's /v1/model/info, or null. */
+  private async row(name: string): Promise<any> {
+    const r = await this.f(`${this.o.url}/v1/model/info`, { headers: this.headers(), signal: AbortSignal.timeout(4000) }).catch(() => null)
+    const body: any = r?.ok ? await r.json().catch(() => null) : null
+    return Array.isArray(body?.data) ? body.data.find((x: any) => x?.model_name === name) ?? null : null
   }
 
   /** LiteLLM has a new model list: ask again next time. */

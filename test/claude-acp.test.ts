@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AcpReplyReader, ClaudeAcp, acpMode, acpPrompt, approvalFor, optionFor, sessionParams } from '../src/adapters/claude-acp.ts'
 import { ChosenEngine, claudeOnAcp } from '../src/adapters/engine-choice.ts'
-import type { EngineEvent, Steer, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
+import type { EngineEvent, Steer, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
 const HUB = fileURLToPath(new URL('./fixtures/hub-acp.ts', import.meta.url))
@@ -303,4 +303,29 @@ test('a steer the ACP adapter refuses (its turn had ended) is reported not taken
   assert.equal(r.text, 'one two three four five six')
   // And after the turn, nothing goes in.
   assert.equal(await steer({ id: randomUUID(), prompt: 'later' }), false)
+})
+
+test("a local model's turn runs auto as accept edits, reports its real window, and an error that is only its reply isn't a failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const log = join(dir, 'fake.log')
+  const local = new ClaudeAcp({
+    adapter: { bin: process.execPath, args: [FAKE] }, claudeBin: '/bin/true', cwd: '/tmp', turnsDir: dir, turnTimeoutMs: 60_000, killGraceMs: 500, env: { FAKE_ACP_LOG: log },
+    endpoint: { url: 'http://127.0.0.1:4000', key: null, window: async () => 32_768 },
+  })
+  const signals: TraceSignal[] = []
+  const r = await local.run(req([], { prompt: 'echo-error', mode: 'auto', model: 'qwen3-coder', onTrace: (s) => signals.push(s) }))
+  assert.equal(r.error, undefined)
+  assert.equal(r.text, 'one two three four five six')
+  const got = sent(log)
+  assert.equal(got.find((m) => m.method === 'session/set_mode').params.modeId, 'acceptEdits')
+  assert.deepEqual(got.find((m) => m.method === 'session/new').params._meta.claudeCode.options.settings.permissions.allow, ['Bash(fleet:*)', 'Bash(limeade:*)'])
+  assert.deepEqual(signals.filter((s) => s.type === 'usage').map((s) => (s as { size: number }).size), [32_768])
+
+  // Claude itself: auto stays auto, its window is what Claude Code says, and the same error is a failure.
+  const log2 = join(dir, 'fake2.log')
+  const signals2: TraceSignal[] = []
+  const r2 = await acpIn(dir, log2).run(req([], { prompt: 'echo-error', mode: 'auto', onTrace: (s) => signals2.push(s) }))
+  assert.equal(sent(log2).find((m) => m.method === 'session/set_mode').params.modeId, 'auto')
+  assert.deepEqual(signals2.filter((s) => s.type === 'usage').map((s) => (s as { size: number }).size), [2])
+  assert.equal(r2.error, undefined, 'its own reply as the error is no failure on Claude either')
 })

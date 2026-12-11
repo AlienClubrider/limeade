@@ -14,6 +14,9 @@ import { homedir } from 'node:os'
 import { parseEventLine } from '../domain/fleet.ts'
 import { ScriptSessions } from '../adapters/script-sessions.ts'
 
+/** Under Claude Code's 2-minute default for a shell command, so a plain `fleet wait` is never cut off. */
+const WAIT_SECS = 100
+
 const USAGE = `fleet: workers and their records
   Workers:    fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"
   Assistant:  fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>]
@@ -21,6 +24,8 @@ const USAGE = `fleet: workers and their records
               fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
               fleet digest | events [--all] | ack [seq] | owed
               fleet task add "<title>" [state] [session] [note] | task set <id> state=… note=… | task list
+  A worker that starts workers gets their news itself (not the Assistant):
+              fleet wait <name> [--timeout <secs>]   (blocks until <name> reports; default ${WAIT_SECS} s, then run it again)
   Moving:     fleet import-scripts [--dry-run] [--only <name>] [--wait <secs>]   (fleet scripts' sessions -> workers)
               fleet export-scripts [--dry-run] [--force]   (workers -> agent-sessions.tsv, to go back)`
 
@@ -51,9 +56,9 @@ function age(iso: string): string {
 /** Like hub(), but a refusal comes back as { error } instead of ending the command. */
 async function hubTry(method: string, path: string, body?: unknown): Promise<any> {
   const base = env.LIMEADE_HUB || 'http://127.0.0.1:8797'
-  const key = readFileSync(join(env.LIMEADE_CONFIG || join(homedir(), '.config/limeade'), 'key'), 'utf8').trim()
   try {
-    const r = await fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(60_000) })
+    const key = readFileSync(join(env.LIMEADE_CONFIG || join(homedir(), '.config/limeade'), 'key'), 'utf8').trim()
+    const r = await fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, ...(method === 'GET' ? {} : { body: JSON.stringify(body ?? {}) }), signal: AbortSignal.timeout(60_000) })
     const out: any = await r.json().catch(() => ({}))
     return r.ok ? out : { error: out?.error ?? `Limeade said ${r.status}` }
   } catch (err) {
@@ -169,6 +174,8 @@ async function main(argv: string[]) {
         role: persona, title, folder: resolve(folder), brief: readFileSync(briefFile, 'utf8'),
         ...(opts.model ? { model: opts.model } : {}), ...(opts.engine ? { engine: opts.engine } : {}),
         ...(opts.pickedBy ? { pickedBy: opts.pickedBy } : {}), ...(opts.escalates ? { escalates: opts.escalates } : {}),
+        // Run by a worker: it becomes the new worker's parent and hears its news.
+        ...(env.FLEET_SLUG ? { parent: env.FLEET_SLUG } : {}),
       })
       return console.log(`started ${w.id} (${w.role ? `${w.role} · ` : ''}${w.engineLabel ? `${w.engineLabel} · ` : ''}${w.model}) in ${w.dir}`)
     }
@@ -181,9 +188,11 @@ async function main(argv: string[]) {
     case 'list': {
       const { workers } = await hub('GET', '/workers')
       if (!workers.length) return console.log('no workers')
-      for (const w of workers) console.log(`${w.id}  ${w.state}  ${w.title}: ${w.now}${w.at ? ` (${age(w.at)} ago)` : ''}`)
+      for (const w of workers) console.log(`${w.id}  ${w.state}  ${w.title}${w.parent ? ` [started by ${w.parent}]` : ''}: ${w.now}${w.at ? ` (${age(w.at)} ago)` : ''}`)
       return
     }
+    case 'wait':
+      return waitFor(a)
     case 'show': {
       if (!a[0]) fail('usage: fleet show <name>')
       const w = await hub('GET', `/workers/${encodeURIComponent(a[0])}`)
@@ -239,6 +248,35 @@ async function main(argv: string[]) {
     default:
       return console.log(USAGE)
   }
+}
+
+/**
+ * `fleet wait <name>`: a worker waits for a worker it started to report (its news comes to the parent,
+ * in children/<parent>/<name>.log). Prints the news and marks it had, so it doesn't also wake the parent.
+ */
+async function waitFor(a: string[]) {
+  const name = a.find((x, i) => !x.startsWith('--') && a[i - 1] !== '--timeout')
+  const t = a.includes('--timeout') ? Number(a[a.indexOf('--timeout') + 1]) : WAIT_SECS
+  if (!name || !Number.isFinite(t) || t < 0) fail('usage: fleet wait <name> [--timeout <secs>]')
+  const me = env.FLEET_SLUG
+  if (!me || !/^[a-z0-9-]{1,64}$/.test(me)) fail("fleet wait is for a worker waiting on a worker it started (no FLEET_SLUG); the Assistant gets its workers' news as messages")
+  if (!/^[a-z0-9-]{1,64}$/.test(name)) fail(`no worker ${name}`)
+  const log = join(F, 'children', me, `${name}.log`)
+  const seenFile = join(F, 'children', me, `${name}.seen`)
+  const pollMs = Number(env.FLEET_WAIT_POLL_MS) || 3000
+  for (const end = Date.now() + t * 1000; ; await sleep(pollMs)) {
+    const lines = rows(log)
+    const seen = Number.parseInt(read(seenFile).trim(), 10) || 0
+    if (lines.length > seen) {
+      writeFileSync(`${seenFile}.tmp`, `${lines.length}\n`, { mode: 0o600 })
+      renameSync(`${seenFile}.tmp`, seenFile)
+      return lines.slice(seen).forEach((l) => console.log(l))
+    }
+    if (Date.now() >= end) break
+  }
+  const w = await hubTry('GET', `/workers/${encodeURIComponent(name)}`)
+  if (w.error) return console.log(`no news from ${name} (${w.error})`)
+  console.log(`no news from ${name} yet (${w.state}: ${w.now}); run \`fleet wait ${name}\` again`)
 }
 
 const claudeDir = () => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')

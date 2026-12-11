@@ -95,7 +95,7 @@ test("a worker's turns get the long worker limit; a paused report wakes the Assi
     await idle(t.c, w.chatId)
     await settle()
     assert.equal(t.calls[0]!.timeoutMs, 8 * 3600_000)
-    assert.match(t.events().at(-1)!, / watch-prs idle: finished a turn without a status line$/)
+    assert.match(t.events().at(-1)!, / watch-prs idle: finished a turn without a status line \[worker started by assistant\]$/)
     writeFileSync(join(t.dir, 'quiet'), 'watch-prs\n')
     await t.workers.send('watch-prs', 'next')
     await idle(t.c, w.chatId)
@@ -103,7 +103,7 @@ test("a worker's turns get the long worker limit; a paused report wakes the Assi
     assert.equal(t.events().length, 1)
     t.status('watch-prs', '2026-12-03T10:00:00Z paused: waiting on CI until 11:00')
     await t.workers.watch()
-    assert.match(t.events().at(-1)!, / watch-prs reported: paused: waiting on CI until 11:00$/)
+    assert.match(t.events().at(-1)!, / watch-prs reported: paused: waiting on CI until 11:00 \[worker started by assistant\]$/)
     // The Assistant's own turn has no worker limit.
     await t.c.send('assistant', 'hi')
     await idle(t.c, 'assistant')
@@ -123,7 +123,7 @@ test("a turn that ends with the worker's last report still saying working is sai
     const w = await t.workers.start({ persona: '-', title: 'Builder', folder: '/h/dev', brief: 'build' })
     await idle(t.c, w.chatId)
     await settle()
-    assert.match(t.events().at(-1)!, / builder idle: finished a turn with its last report still saying working$/)
+    assert.match(t.events().at(-1)!, / builder idle: finished a turn with its last report still saying working \[worker started by assistant\]$/)
   } finally {
     t.done()
   }
@@ -190,7 +190,7 @@ test("a moved-in session's reports after the scripts' watcher last looked are ne
     t.status('cc-late', '2026-12-03T11:00:00Z done: shipped')
     await t.workers.adopt!({ slug: 'cc-late', title: 'Late', folder: '/h/dev', session: '0b8f6a0e-1111-4222-8333-944455556666' })
     await t.workers.watch()
-    assert.match(t.events().at(-1)!, / cc-late reported: done: shipped$/)
+    assert.match(t.events().at(-1)!, / cc-late reported: done: shipped \[worker started by assistant\]$/)
   } finally {
     t.done()
   }

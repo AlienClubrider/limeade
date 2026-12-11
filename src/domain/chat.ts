@@ -94,6 +94,8 @@ export interface WorkerInfo {
   nudgedAt?: string
   /** When the Assistant was last reminded it owes this worker something (ISO). */
   remindedAt?: string
+  /** The worker that started this one (`fleet start` from inside a worker); its news goes there. */
+  parent?: string
 }
 
 /** What it takes to finish a turn the hub started before it restarted. */
@@ -236,8 +238,35 @@ export function isMode(v: unknown): v is Mode {
 }
 
 /** Claude Code's name for each mode chip choice. "ask" is the CLI's "manual" (ask before each action). */
+/**
+ * The mode a local model's turn runs in. Claude Code's auto mode leans on a safety check that doesn't run
+ * for a local model, so there it refuses every shell command: such a turn runs in accept edits instead,
+ * with LOCAL_ALLOW (the Assistant's and workers' own commands) allowed and anything else asked first.
+ */
+export function localMode(mode: Mode): Mode {
+  return mode === 'auto' ? 'acceptEdits' : mode
+}
+
+/** Shell commands a local model's turn may run without asking: the bundled `fleet` and `limeade`. */
+export const LOCAL_ALLOW: readonly string[] = ['Bash(fleet:*)', 'Bash(limeade:*)']
+
 export function cliPermissionMode(mode: Mode): string {
   return mode === 'ask' ? 'manual' : mode
+}
+
+/** Claude Code's own failure texts, which it also writes as the reply: those stay failures. */
+const CLAUDE_FAILURE = /^(api error|prompt is too long|not logged in|invalid api key|credit balance|claude ai usage limit|request timed out|.*run \/login)/i
+
+/**
+ * Is a failed turn's error just its own reply? Claude Code on a local model can end a turn that answered
+ * with an error whose text is that answer ("Internal error: <the reply>"); showing it as a failure puts the
+ * reply in the thread twice. Its own failure texts ("API Error: …") are never taken for a reply.
+ */
+export function errorIsReply(error: string | undefined, reply: string): boolean {
+  const bare = (s: string) => s.replace(/\[(?:quiet|needs you)\]/gi, '').replace(/\s+/g, '')
+  const said = bare(reply)
+  if (!error || !said || CLAUDE_FAILURE.test(reply.trim())) return false
+  return bare(error.replace(/^\s*internal error:?/i, '')) === said
 }
 
 /** A chat is titled by its first message, cut to fit a list row. */

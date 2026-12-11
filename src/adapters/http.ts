@@ -345,7 +345,7 @@ export function createHub(o: HttpOptions): Server {
           const b = await readJson(req, SMALL)
           const w = await o.workers.start({
             persona: String(b.persona ?? ''), role: b.role, title: b.title, folder: b.folder, brief: b.brief,
-            agent: b.agent, engine: b.engine, model: b.model, pickedBy: b.pickedBy, escalates: b.escalates,
+            agent: b.agent, engine: b.engine, model: b.model, pickedBy: b.pickedBy, escalates: b.escalates, parent: b.parent,
           })
           broadcast('workers', {})
           return json(res, 201, w)

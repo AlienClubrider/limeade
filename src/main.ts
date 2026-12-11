@@ -157,9 +157,22 @@ const machineModels = new MachineModels({
   readText: (path) => readFile(path, 'utf8').catch(() => null),
 })
 // Claude Code on a local model: LiteLLM's Anthropic-style API, or Ollama's own (which wants Ollama's tag).
+// The window a local model really runs with (its LiteLLM entry's num_ctx, else what Ollama says), kept 10 min.
+const windows = new Map<string, { at: number; tokens: number | null }>()
+const localWindow = async (name: string): Promise<number | null> => {
+  const had = windows.get(name)
+  if (had && Date.now() - had.at < 10 * 60_000) return had.tokens
+  let tokens = (await litellm?.numCtx(name)) ?? null
+  if (!tokens) {
+    const m = await localModels.ollamaModel(name)
+    tokens = m ? await ollamaApi.contextWindow(m.url, m.tag) : null
+  }
+  windows.set(name, { at: Date.now(), tokens })
+  return tokens
+}
 const localEndpoint: LocalEndpoint = lm.kind === 'litellm'
-  ? { url: lm.url, key: litellmKey }
-  : { get url() { return ollamaAt() }, key: null, model: (name) => direct!.tagFor(name) }
+  ? { url: lm.url, key: litellmKey, window: localWindow }
+  : { get url() { return ollamaAt() }, key: null, model: (name) => direct!.tagFor(name), window: localWindow }
 
 // Workers: the hub's own (a chat each, the bundled `fleet` command), or a server's fleet scripts.
 const fl = cfg.fleet

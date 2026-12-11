@@ -354,7 +354,8 @@ test('a field given as null is cleared, so a reopened job that finishes again ge
 
 test('the scores API: checks, a job scorecard with the trace, thumbs, the judge and its estimate (§12)', async () => {
   const KEY = 'k'.repeat(40)
-  const { store, done } = tempStore()
+  // The store's clock and the fixture's on the same day (a fixed store clock fell out of the 7-day window).
+  const { store, done } = tempStore({ now: Date.now() })
   loadInsightsFixture(store, Date.now())
   const settings = memSettings()
   const insights = new Insights({ store, settings, log: () => {} })

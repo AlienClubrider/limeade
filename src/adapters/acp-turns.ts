@@ -10,7 +10,7 @@ import { createConnection, type Socket } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
-import { stepFor, type Step } from '../domain/chat.ts'
+import { errorIsReply, stepFor, type Step } from '../domain/chat.ts'
 import type { AgentInputId } from '../domain/steering.ts'
 import type { ApprovalDecision, ApprovalRequest, CallTokens, EngineEvent, SteerMessage, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
@@ -610,6 +610,8 @@ export class AcpTurns implements TurnEngine {
         if (req.signal.aborted || (e && !e.error && e.stopReason === 'cancelled')) return resolve({ text: reader.text, sessionId: session })
         // The reply is the agent's last message, like the CLI's result; everything shows while it streams.
         if (e && !e.error && e.stopReason === 'end_turn') return resolve({ text: reader.last || reader.text, sessionId: session })
+        // An "error" that is only its own reply (a local model through Claude Code): the turn answered.
+        if (e?.error && errorIsReply(e.error, reader.last || reader.text)) return resolve({ text: reader.last || reader.text, sessionId: session })
         if (vanished && !e) return resolve(null)
         const sessionLost = e?.stage === 'resume' && (e.code === -32002 || /not found|no conversation/i.test(e.error ?? ''))
         const why = (e && this.agent.failure?.(e)) || e?.error || (e?.stopReason ? stopWords(e.stopReason, this.agent.name) : '') || exit?.error ||

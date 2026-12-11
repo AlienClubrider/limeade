@@ -226,6 +226,10 @@ export interface FleetRecords {
   setSeen(slug: string, lines: number): Promise<void>
   /** Workers the user drives himself: no "went idle" events for them. */
   quiet(): Promise<Set<string>>
+  /** News of a worker another worker started: kept for that parent (`fleet wait`), not the Assistant. */
+  addChildEvent(parent: string, child: string, kind: string, text: string): Promise<void>
+  /** A parent's children's news it hasn't had yet (from any child), now marked as had. */
+  takeChildEvents(parent: string): Promise<string[]>
 }
 
 export interface LocalModels {
@@ -277,6 +281,8 @@ export interface StartWorker {
   pickedBy?: unknown
   /** A worker this one re-runs on a bigger combo: its run becomes escalated and it stops. */
   escalates?: unknown
+  /** The worker that ran `fleet start` (its FLEET_SLUG): it gets this worker's news instead of the Assistant. */
+  parent?: unknown
 }
 
 export interface WorkerSource {

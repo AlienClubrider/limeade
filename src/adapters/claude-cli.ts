@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
-import { cliPermissionMode, stepFor, type Step } from '../domain/chat.ts'
+import { LOCAL_ALLOW, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, ContextRequest, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { KEEPER_FILES, allowSteers, recordSteer, steerIds, turnLimit, writeLimit } from './turn-files.ts'
 
@@ -45,6 +45,8 @@ export interface LocalEndpoint {
   key: string | null
   /** The endpoint's name for a picker name, when they differ. */
   model?: (name: string) => string
+  /** The context window the model really runs with, in tokens (Claude Code assumes a Claude-sized one). */
+  window?: (name: string) => Promise<number | null>
 }
 
 /**
@@ -89,8 +91,9 @@ export function endpointEnv(name: string, endpoint: LocalEndpoint): Record<strin
  * over the environment alone. Settings given with the turn rank above those files, and the empty
  * apiKeyHelper keeps a configured key script from signing local requests.
  */
-export function endpointSettings(name: string, endpoint: LocalEndpoint): { apiKeyHelper: string; env: Record<string, string> } {
-  return { apiKeyHelper: '', env: endpointEnv(name, endpoint) }
+export function endpointSettings(name: string, endpoint: LocalEndpoint): { apiKeyHelper: string; env: Record<string, string>; permissions: { allow: string[] } } {
+  // Its turns run in accept edits (localMode): its own fleet and limeade commands still run unasked.
+  return { apiKeyHelper: '', env: endpointEnv(name, endpoint), permissions: { allow: [...LOCAL_ALLOW] } }
 }
 
 /** The turn's --settings: a local endpoint's, a sandboxed run's, or both (the sandbox's env added to the endpoint's). */
@@ -242,7 +245,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined)], {
       cwd: req.cwd ?? this.o.cwd,
       // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
       env: req.sandbox
@@ -506,6 +509,8 @@ export class ClaudeCli implements TurnEngine, OneShot {
         }
         if (req.signal.aborted) return resolve({ text: streamed, sessionId: session })
         if (vanished && !r) return resolve(null)
+        // An "error" that is only its own reply (a local model): the turn answered.
+        if (r?.isError && errorIsReply(r.text, streamed)) return resolve({ text: streamed, sessionId: session })
         const stderr = readText(file(KEEPER_FILES.err))
         const sessionLost = /no conversation found|session .* not found/i.test(stderr)
         const why = exit?.error || (exit?.signal === 'SIGTERM' ? 'timed out' : lastLine(stderr) || (r?.text ?? '') || `exit ${exit?.code ?? '?'}`)
@@ -562,7 +567,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
       const settings = turnSettings(req, this.o.endpoint)
       if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
       if (req.sandbox?.mcpServers) writeFileSync(join(dir, MCP_FILE), JSON.stringify({ mcpServers: req.sandbox.mcpServers }), { mode: 0o600 })
-      args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint) }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined), '--no-session-persistence']
+      args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined), '--no-session-persistence']
     } catch {
       rmSync(dir, { recursive: true, force: true })
       return Promise.resolve(null)
