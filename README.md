@@ -41,23 +41,8 @@ Optional: add MCP servers on the **MCP** page, and local models on the **Local m
 
 ## Learn more
 
-Each topic has one short page:
-
-- [The Assistant and chats](docs/assistant-and-chats.md)
-- [Workers](docs/workers.md)
-- [Roles, runtimes and models](docs/roles-runtimes-models.md)
-- [Limeade's own tools for agents (the control-plane MCP)](docs/control-plane-mcp.md)
-- [Monitors](docs/monitors.md)
-- [Adding a runtime through ACP](docs/adding-runtimes.md)
-- [Adapter plugins for agents without ACP](docs/adapter-plugins.md)
-- [MCP servers for runtimes](docs/mcp-servers.md)
-- [Local models](docs/local-models.md)
-- [Playground](docs/playground.md)
-- [Insights](docs/insights.md)
-- [Claude sign-in](docs/claude-sign-in.md)
-- [Use it from your phone](docs/phone.md)
-- [Commands, settings and files](docs/settings.md)
-- [Developing Limeade](docs/develop.md)
+The [guide](docs/guide.md) covers the rest on one page: workers, monitors, roles, runtimes and models,
+your phone, settings, and what's under the hood. Each command has its own help (`limeade roles help`).
 
 ## License
 

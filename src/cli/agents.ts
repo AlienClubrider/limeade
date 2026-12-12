@@ -22,7 +22,11 @@ const USAGE = `limeade agents: runtimes (coding agents such as Gemini CLI) added
   limeade agents mcp <id> set [<server>...]          exactly these (no names: none)
   limeade agents mcp <id> add|remove <server>...
   limeade agents mcp <id> check                      connect to each of its servers and say how it went
---file - reads the definition from stdin. Built-in agents (Claude Code, Codex) are set up in Settings › Runtimes.`
+--file - reads the definition from stdin. Built-in agents (Claude Code, Codex) are set up in Settings › Runtimes.
+A definition: { "id", "name", "transport": "acp", "command", "args" } (or "transport": "adapter", "adapter", "options").
+Optional: enabled, cwd ("chat" or a folder under home), env (keys only as "\${NAME}"), models [{ id, label, hint, window }],
+modes (Limeade's ask/acceptEdits/auto/plan to the agent's own), mcpServers (names from the MCP page),
+instructions ("prompt", "session" or "none"), capabilities ({ "images": false }, { "steering": true }), steering, sessionMeta, config, effortConfig, sandbox.`
 
 const BOOLEAN = new Set(['test', 'replace', 'prompt'])
 

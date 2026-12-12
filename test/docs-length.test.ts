@@ -1,5 +1,5 @@
-// User docs stay readable: README.md and every docs/*.md (top level; design records in subfolders are
-// exempt) are at most 4,000 characters. Too long: cut detail and point to `limeade <cmd> help`.
+// User docs stay short: README.md and one guide, docs/guide.md (design records in subfolders are exempt),
+// each at most 4,000 characters. Too long: cut detail and point to `limeade <cmd> help`, never add a page.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -15,6 +15,11 @@ test('docs: README.md and docs/*.md are each at most 4,000 characters', () => {
     .filter((d) => d.n > LIMIT)
     .map((d) => `${d.f}: ${d.n} characters (limit ${LIMIT})`)
   assert.deepEqual(long, [])
+})
+
+test('docs: docs/ holds at most one .md file at the top level', () => {
+  const pages = docs.filter((f) => f !== 'README.md')
+  assert.ok(pages.length <= 1, `docs/ has ${pages.length} .md files (${pages.join(', ')}); keep one guide`)
 })
 
 test('docs: every docs/*.md page is linked from README.md', () => {

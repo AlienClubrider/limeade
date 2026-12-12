@@ -84,7 +84,7 @@ If the agent's protocol needs more than this (code, signatures, its own transpor
 
 ## Agents without ACP
 
-An agent that only has its own API, CLI or SDK needs an **adapter plugin**: a folder `agent-adapters/<name>/index.mjs` in Limeade's config folder (next to `limeade.env`) whose code turns Limeade's turns into the agent's calls. The definition then says `"transport": "adapter", "adapter": "<name>"` (and `options` for the plugin, never keys) instead of `command` and `args`. Limeade ships an example, `defaults/agent-adapters/echo-cli/`, in its app folder, and `docs/adapter-plugins.md` there explains the plugin interface.
+An agent that only has its own API, CLI or SDK needs an **adapter plugin**: a folder `agent-adapters/<name>/index.mjs` in Limeade's config folder (next to `limeade.env`) whose code turns Limeade's turns into the agent's calls. The definition then says `"transport": "adapter", "adapter": "<name>"` (and `options` for the plugin, never keys) instead of `command` and `args`. Limeade ships an example, `defaults/agent-adapters/echo-cli/`, in its app folder, and the comment at the top of its `index.mjs` explains the plugin interface.
 
 A plugin runs inside Limeade with all its access. Only install one the user asked for and whose source they trust; say so when you do. If you write one for them, tell them it's code you wrote and that they should read it.
 

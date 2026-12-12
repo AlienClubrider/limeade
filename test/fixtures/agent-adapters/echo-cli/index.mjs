@@ -5,6 +5,14 @@
 //
 // Put this folder in <Limeade config>/agent-adapters/echo-cli/ and add <config>/agents/echo.json:
 //   { "id": "echo", "name": "Echo", "transport": "adapter", "adapter": "echo-cli" }
+//
+// The plugin interface: the default export has apiVersion, name, capabilities (unlisted ones show as unknown),
+// create(def, ctx) and test(def, ctx) (the connection test; spends nothing; returns { ok, detail }). ctx.env is
+// the definition's env with keys filled in, ctx.dir a private folder. create returns { run(req) }: req.prompt,
+// req.history, req.model, req.mode, req.cwd, req.signal (stop when it aborts) and req.onEvent, which takes
+// { type: 'text', text }, { type: 'step', step: { tool, text } } and { type: 'approval', request, answer(decision) }.
+// run resolves to { text, sessionId }. A plugin must not grant more than req.mode allows, and applies
+// def.modes[req.mode] itself. Settings go in the definition's options, never keys; plugins get no MCP servers.
 import { spawn } from 'node:child_process'
 
 export default {

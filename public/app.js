@@ -3412,7 +3412,7 @@ function openAgentEditor(entry, adapters = [], preset = null) {
       jsonArea = h('textarea', { class: 'reg-json mono', spellcheck: 'false', autocapitalize: 'off', oninput: check })
       jsonArea.value = JSON.stringify(def, null, 2)
       put(body, segMode(), h('div', { class: 'card', style: 'margin-top:14px' }, jsonArea), general,
-        h('div', { class: 'hint' }, 'The whole definition, as saved in its file. docs/adding-runtimes.md lists every field.'))
+        h('div', { class: 'hint' }, 'The whole definition, as saved in its file. `limeade agents help` lists every field.'))
       showProblems()
     }
     function segMode() {
