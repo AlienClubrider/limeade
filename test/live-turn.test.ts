@@ -197,3 +197,16 @@ test('live turn: the browser-complete directive never shows, even split across p
   assert.deepEqual(liveTurn.split(code, []), { notes: [], now: code })
   for (const kept of ['std::vector', '::note{x="y"}', `It writes ${d}`, 'Ratio 3:']) assert.deepEqual(liveTurn.split(kept, []), { notes: [], now: kept })
 })
+
+test('a long thread shows its latest messages, and widens to take in one asked for', () => {
+  // 400 messages, 40 shown: from 360. A short thread shows all of it.
+  assert.equal(liveTurn.windowStart(400, 40), 360)
+  assert.equal(liveTurn.windowStart(12, 40), 0)
+  // The running turn's slot (above his waiting messages) is never left out.
+  assert.equal(liveTurn.windowStart(400, 40, 350), 350)
+  assert.equal(liveTurn.windowStart(400, 40, 400), 360)
+  // A message 100 from the end (a bell item, a monitor run): show 100; one already in view changes nothing.
+  assert.equal(liveTurn.shownFor(400, 300, 40), 100)
+  assert.equal(liveTurn.shownFor(400, 390, 40), 40)
+  assert.equal(liveTurn.shownFor(400, -1, 40), 40)
+})

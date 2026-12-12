@@ -174,7 +174,20 @@
     return (messages || []).filter((m) => m.role === 'assistant' && (m.text?.trim() || m.notes?.length) && new Date(m.at).getTime() > since).length
   }
 
-  const api = { settle, addPiece, split, slot, elapsed, liveUpdates, liveView, foldActivity, unread }
+  /**
+   * A long thread shows only its latest `shown` messages (with "Show earlier" above them), so painting it
+   * stays quick however long it gets. The first one shown; never after `keep` (the running turn's slot).
+   */
+  function windowStart(total, shown, keep = total) {
+    return Math.max(0, Math.min(total - shown, keep))
+  }
+
+  /** How many to show so the message at `index` is among them (at least `shown`; -1: not there). */
+  function shownFor(total, index, shown) {
+    return index < 0 ? shown : Math.max(shown, total - index)
+  }
+
+  const api = { settle, addPiece, split, slot, elapsed, liveUpdates, liveView, foldActivity, unread, windowStart, shownFor }
   if (typeof window !== 'undefined') window.liveTurn = api
   if (typeof module !== 'undefined') module.exports = api
 })()

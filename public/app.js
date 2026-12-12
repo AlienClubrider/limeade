@@ -542,8 +542,11 @@ function speak(m, btn) {
  * One conversation on screen (the Assistant, or a chat on the Chat page): its thread box, what's streaming
  * and the approvals waiting in it. `after` runs after each paint.
  */
+/** A thread shows its latest this many messages; "Show earlier" adds this many more each tap. */
+const THREAD_PAGE = 40
+
 function convo(id, box, { empty, after } = {}) {
-  const V = { id, box, chat: null, streaming: {}, liveSteps: {}, approvals: [], error: null, toBottom: false, once: false, empty, after }
+  const V = { id, box, chat: null, streaming: {}, liveSteps: {}, approvals: [], error: null, toBottom: false, once: false, shown: THREAD_PAGE, empty, after }
   // Follow the end of the thread unless the user scrolled up to read (only their own scrolling counts).
   V.end = threadEnd.follow(box)
   return V
@@ -601,8 +604,13 @@ function paintConvo(V) {
   const liveAt = liveTurn.slot(msgs, waiting)
   const running = queuedShown(V)
   V.live = h('div', { class: 'live-turn', 'data-queued': String(running) })
+  // Only the latest messages: painting hundreds (and their markdown) on every change is what made
+  // switching to a long thread freeze. Earlier ones come in a page at a time.
+  const from = liveTurn.windowStart(msgs.length, V.shown, liveAt)
+  if (from) box.append(h('button', { class: 'status-line show-earlier', onclick: () => showEarlier(V) }, 'Show earlier messages'))
   let last = 0
   for (const [i, m] of msgs.entries()) {
+    if (i < from) continue
     if (i === liveAt) box.append(V.live)
     const t = new Date(m.at).getTime()
     if (!last || t - last >= 10 * 60000) box.append(h('div', { class: 'divider' }, timeLabel(m.at)))
@@ -620,6 +628,26 @@ function paintConvo(V) {
   V.toBottom = false
   V.once = true
   V.after?.()
+}
+
+/** The next page of earlier messages above, keeping what he was reading where it was. */
+function showEarlier(V) {
+  const fromEnd = V.box.scrollHeight - V.box.scrollTop
+  V.shown += THREAD_PAGE
+  paintConvo(V)
+  V.box.scrollTop = V.box.scrollHeight - fromEnd
+}
+
+/** How many messages to show so message `id` is among them (a bell item, a monitor run further back). */
+function shownWith(V, id) {
+  if (!V.chat) return V.shown
+  const msgs = liveTurn.foldActivity(V.chat.messages)
+  return liveTurn.shownFor(msgs.length, msgs.findIndex((m) => m.id === id), V.shown)
+}
+/** Paints message `id` if it's further back than what the thread shows. */
+function revealMessage(V, id) {
+  const shown = shownWith(V, id)
+  if (shown !== V.shown) { V.shown = shown; paintConvo(V) }
 }
 
 /** His messages waiting behind a turn that has started showing: they say "Queued". */
@@ -694,11 +722,26 @@ function fileMeta(a) {
   return `${ext} · ${kb < 1024 ? `${Math.max(1, Math.round(kb))} KB` : `${(kb / 1024).toFixed(1)} MB`}`
 }
 
+/**
+ * Finished text never changes, but its thread is repainted on every event: its markdown is turned into
+ * HTML once and kept (the latest few hundred).
+ */
+const mdCache = new Map()
+function mdHtml(text) {
+  let html = mdCache.get(text)
+  if (html === undefined) {
+    html = window.md.render(text)
+    if (mdCache.size >= 400) mdCache.delete(mdCache.keys().next().value)
+  } else mdCache.delete(text)
+  mdCache.set(text, html)
+  return html
+}
+
 function reply(m) {
   return h('div', { class: 'reply' },
     updatesFold(m.id, m.notes || []),
     m.steps?.length ? statusLine(m.steps, false) : null,
-    m.text ? h('div', { class: 'md reply-card', html: window.md.render(m.text) }) : null,
+    m.text ? h('div', { class: 'md reply-card', html: mdHtml(m.text) }) : null,
     // Nothing to copy or read aloud without text: no buttons and no blank space under the activity line.
     m.text ? h('div', { class: 'reply-actions' },
       h('button', { 'aria-label': 'Copy', onclick: () => navigator.clipboard?.writeText(m.text).then(() => toast('Copied')) }, svg(ICON.copy)),
@@ -723,7 +766,7 @@ function updatesFold(id, notes) {
       class: 'status-line', 'aria-expanded': String(open),
       onclick: () => { open ? openUpdates.delete(id) : openUpdates.add(id); box.replaceWith(updatesFold(id, notes)) },
     }, count, svg(open ? ICON.chevD : ICON.chevR)),
-    open ? notes.map((n) => h('div', { class: 'md turn-note update', html: window.md.render(n.text) })) : null)
+    open ? notes.map((n) => h('div', { class: 'md turn-note update', html: mdHtml(n.text) })) : null)
   return box
 }
 
@@ -1989,6 +2032,7 @@ function openMonitor(summary, fromList = false, runId = null) {
         V.approvals = ap.approvals.filter((a) => a.chatId === chatId)
         V.error = null
       } catch (e) { V.error = e.message }
+      if (first && runId) V.shown = shownWith(V, `run-${runId}`)
       paintConvo(V)
       // From the bell: the run it was about at the top, not the end of the thread.
       const at = first && runId ? box.querySelector(`[data-id="run-${CSS.escape(runId)}"]`) : null
@@ -3446,7 +3490,12 @@ function setTab(tab) {
   if (tab === 'chat') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New chat', onclick: newChat }, svg(ICON.plus)))
   if (tab === 'playground') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New test', onclick: () => window.newPlaygroundTest?.() }, svg(ICON.plus)))
   if (tab === 'assistant') actions.append(h('button', { class: 'bell', 'aria-label': 'Needs you', onclick: openBell }, svg(ICON.bell), h('b', { class: 'badge', id: 'bell-count', hidden: true })))
-  if (tab === 'assistant') { markSeen(); S.assistant.end.toEnd() }
+  if (tab === 'assistant') {
+    markSeen()
+    // Back to the Assistant: its latest page again, not every earlier one he opened last time.
+    if (S.assistant.shown > THREAD_PAGE) { S.assistant.shown = THREAD_PAGE; paintThread() }
+    S.assistant.end.toEnd()
+  }
   if (tab === 'workers') loadWorkers()
   if (tab === 'monitors') loadMonitors()
   if (tab === 'playground') openPlayground()
@@ -3515,6 +3564,7 @@ async function openItem(item) {
   if (item.kind === 'check') { bellSheet?.close(); dismissItem(item); return window.insightsTraces?.openTrace(item.traceId, null, null, 'checks') }
   setTab('assistant')
   closeNotifications(item)
+  if (item.messageId) revealMessage(S.assistant, item.messageId)
   const box = $('#thread')
   const selector = item.kind === 'approval' ? `[data-approval="${item.approvalId}"]` : `[data-id="${item.messageId}"]`
   const el = box.querySelector(selector)
