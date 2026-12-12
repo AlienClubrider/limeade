@@ -357,7 +357,7 @@
               h('span', { class: 'grow' }, h('div', {}, 'Scores by itself'), h('div', { class: 'small' }, who)), svg(ICON.chevR)),
             h('div', { class: 'cardrow' },
               h('span', { class: 'grow' }, h('div', {}, `Rubric v${s.rubric.version}`), h('div', { class: 'small' }, s.rubric.criteria.map((c) => c.name).join(' · '))))),
-          h('div', { class: 'hint' }, [perJob ? `${estimateWords(perJob)} a job.` : null, 'The judge reads the brief, the last report and the masked steps; it runs on your own engine, never on its own unless you pick roles above.'].filter(Boolean).join(' ')),
+          h('div', { class: 'hint' }, [perJob ? `${estimateWords(perJob)} a job.` : null, 'The judge reads the brief, the last report and the masked steps; it runs on your own runtime, never on its own unless you pick roles above.'].filter(Boolean).join(' ')),
           info.problem ? h('div', { class: 'hint ck-warn' }, `Last try: ${info.problem.message}.${info.queued ? ` ${plural(info.queued, 'score')} waiting.` : ''}`) : null,
           h('div', { class: 'ck-acts' }, h('button', { class: 'btn ghost wide', onclick: () => window.insightsAsk?.('Change the Insights judge rubric: ') }, 'Ask the Assistant to change the rubric')))
       }
@@ -375,7 +375,7 @@
       el.close()
       try { await api('PUT', '/insights/judge', { model }); done?.() } catch (e) { toast(e.message) }
     }
-    const el = sheet('Judge model', 'Runs on your own engine. A small model is plenty for scoring.',
+    const el = sheet('Judge model', 'Runs on your own runtime. A small model is plenty for scoring.',
       h('div', { class: 'ins-boards' },
         h('button', { class: cur ? '' : 'on', onclick: () => set(null) }, h('span', {}, 'The cheapest here'), h('span', { class: 'soft' }, info.default ? ` · ${judgeName(info.default)}` : ' · none set up')),
         info.models.map((m) => h('button', { class: cur === m.id ? 'on' : '', onclick: () => set(m.id) }, h('span', {}, m.label), h('span', { class: 'soft' }, m.local ? ' · this computer' : ' · your plan')))))

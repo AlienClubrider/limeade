@@ -9,7 +9,7 @@ import type { FieldType, Span, Trace, TraceLink } from '../domain/traces.ts'
 
 const USAGE = `limeade insights: traces of what the Assistant and its workers did, and boards of charts over them
   limeade insights status [--json]
-  limeade insights traces [--kind job|turn] [--role r] [--engine e] [--model m] [--project p] [--skill s]
+  limeade insights traces [--kind job|turn] [--role r] [--runtime r] [--model m] [--project p] [--skill s]
                           [--status ok|error|unset] [--q "title words"] [--since 7d] [--until <iso>] [--before <cursor>] [--limit n] [--json]
   limeade insights trace <id> [--text] [--json]          its spans as a tree (--text adds the masked commands)
   limeade insights fields [--json]                       the views, their fields, groupings and measures
@@ -33,8 +33,8 @@ Checks, the judge and scores (rules over finished worker jobs; a model's score; 
   limeade insights scores <traceId> [--text] [--json]    a job's scorecard: checks, judge score, thumbs
   limeade insights judge [--json]                        judge settings, the models that can judge, the queue
   limeade insights judge set '<settings JSON>'           {"model": "claude:haiku"|null, "roles": [...], "rubric": {"criteria": [...]}}
-  limeade insights judge run <traceId> [--model <engine:model>]
-  limeade insights judge estimate <traceId>… [--model <engine:model>]
+  limeade insights judge run <traceId> [--model <runtime:model>]
+  limeade insights judge estimate <traceId>… [--model <runtime:model>]
 A check: {"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}
 A query: {"from":"jobs","measures":["count","p50:durationMs"],"by":"role","since":"7d"}`
 
@@ -55,7 +55,7 @@ export function parseArgs(args: string[]): { words: string[]; flags: Record<stri
       words.push(a)
       continue
     }
-    const k = a.slice(2)
+    const k = a === '--runtime' ? 'engine' : a.slice(2) // --engine is the older name
     if (BOOL_FLAGS.includes(k)) flags[k] = '1'
     else if (VALUE_FLAGS.includes(k)) {
       if (i + 1 >= args.length) throw new UsageError(`${a} needs a value`)
@@ -477,13 +477,13 @@ export async function main(argv: string[]): Promise<number> {
         return 0
       }
       if (verb === 'run') {
-        if (!ids[0]) throw new UsageError('limeade insights judge run <traceId> [--model <engine:model>]')
+        if (!ids[0]) throw new UsageError('limeade insights judge run <traceId> [--model <runtime:model>]')
         const r = await hub('POST', `/insights/traces/${enc(ids[0])}/judge`, flags.model ? { model: flags.model } : {})
         out(r, (x) => `queued: ${x.judge.traceId} on ${x.judge.model || 'no model'}${x.judge.error ? ` (${x.judge.error.message})` : ''}; see it with: limeade insights scores ${x.judge.traceId}`)
         return 0
       }
       if (verb === 'estimate') {
-        if (!ids.length) throw new UsageError('limeade insights judge estimate <traceId>… [--model <engine:model>]')
+        if (!ids.length) throw new UsageError('limeade insights judge estimate <traceId>… [--model <runtime:model>]')
         out(await hub('POST', '/insights/judge/estimate', { traceIds: ids, ...(flags.model ? { model: flags.model } : {}) }), estimateText)
         return 0
       }

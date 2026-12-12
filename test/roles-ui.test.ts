@@ -50,7 +50,7 @@ test('roles: the menu reorders, makes a default and removes without touching the
 })
 
 test('roles: adding checks for a pick, a duplicate and the limit, and cleans the note', () => {
-  assert.equal(rv.add([], { engine: 'claude' }).error, 'Pick an engine and a model')
+  assert.equal(rv.add([], { engine: 'claude' }).error, 'Pick a runtime and a model')
   assert.equal(rv.add([opus], { engine: 'claude', model: 'claude:opus' }).error, 'That one is on the list already')
   // the same model on another engine is another combo
   assert.equal(rv.add([opus], { engine: 'codex', model: 'claude:opus' }).error, undefined)
@@ -90,7 +90,7 @@ test('roles: a combo\'s dot is green when it runs, grey when only off for now, r
 })
 
 test('roles: the menu\'s hint and the Agents list line', () => {
-  assert.match(rv.menuHint([]), /Assistant's engine and model/)
+  assert.match(rv.menuHint([]), /Assistant's runtime and model/)
   assert.match(rv.menuHint([opus]), /run on this/)
   assert.match(rv.menuHint([opus, gpt]), /first is the default/)
   assert.equal(rv.roleSummary({ combos: [opus, llama, gpt] }), 'Claude Code · Opus 5.5 +2')
@@ -104,14 +104,14 @@ test('roles: the page loads roles.js, the hub serves it, and the screens use it'
   const index = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8')
   assert.ok(index.indexOf('/roles.js') > 0 && index.indexOf('/roles.js') < index.indexOf('/app.js'))
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
-  for (const needle of ["api('GET', '/roles')", "api('PUT', `/roles/${encodeURIComponent(roleId)}/combos`", "api('GET', '/engines')", "name === 'roles'", 'roleMenu(page, item.id, ', 'workerCombo(w)', "roleName('assistant')", 'roleName(chat.worker?.persona)']) {
+  for (const needle of ["api('GET', '/roles')", "api('PUT', `/roles/${encodeURIComponent(roleId)}/combos`", "api('GET', '/runtimes')", "name === 'roles'", 'roleMenu(page, item.id, ', 'workerCombo(w)', "roleName('assistant')", 'roleName(chat.worker?.persona)']) {
     assert.ok(app.includes(needle), needle)
   }
 })
 
-test("a role page's subtitle counts the engines on its list, not where its file lives", () => {
-  assert.equal(rv.engineCount({ combos: [opus, llama, gpt] }), '2 engines')
-  assert.equal(rv.engineCount({ combos: [opus] }), '1 engine')
+test("a role page's subtitle counts the runtimes on its list, not where its file lives", () => {
+  assert.equal(rv.engineCount({ combos: [opus, llama, gpt] }), '2 runtimes')
+  assert.equal(rv.engineCount({ combos: [opus] }), '1 runtime')
   assert.equal(rv.engineCount({ combos: [] }), null)
   assert.equal(rv.engineCount(null), null)
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')

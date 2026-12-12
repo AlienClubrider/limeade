@@ -1,14 +1,14 @@
 ---
 name: limeade-agents
-description: Add, test, turn on or off, give MCP servers to and remove the coding agents Limeade can run besides Claude Code and Codex (Gemini CLI, OpenCode or any agent that speaks ACP, the Agent Client Protocol, or one connected through an adapter plugin). Use when the user asks to add, connect, set up, register, check, test, fix, disable, enable or remove a coding agent in Limeade, or asks which agents Limeade has and what they can do, or wants an added agent to use MCP servers (tools such as GitHub) from the MCP page.
+description: Add, test, turn on or off, give MCP servers to and remove the runtimes (coding agents) Limeade can run besides Claude Code and Codex (Gemini CLI, OpenCode or any agent that speaks ACP, the Agent Client Protocol, or one connected through an adapter plugin). Use when the user asks to add, connect, set up, register, check, test, fix, disable, enable or remove a runtime or coding agent in Limeade, or asks which runtimes or agents Limeade has and what they can do, or wants an added agent to use MCP servers (tools such as GitHub) from the MCP page.
 ---
 <!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
 
-# Limeade's coding agents
+# Limeade's runtimes
 
-Limeade calls the programs that run agents **Engines** (a worker is a Role + an Engine + a Model; for which role runs on which engine and model, see the limeade-roles skill). Limeade runs Claude Code and Codex itself (built in, set up in Settings › Engines). Any other coding agent is added by a small JSON **definition**. Once added and working, the user picks it in the chat's model picker like any other.
+Limeade is an agent control plane. It calls the programs that run agents **Runtimes** and drives them through ACP (a worker is a Role + a Runtime + a Model; for which role runs on which runtime and model, see the limeade-roles skill). Limeade runs Claude Code and Codex itself (built in, set up in Settings › Runtimes). Any other coding agent is added by a small JSON **definition**. Once added and working, the user picks it in the chat's model picker like any other.
 
-You manage definitions with Limeade's command. It goes through the same checks as Settings › Engines, so never write the files by hand.
+You manage definitions with Limeade's command. It goes through the same checks as Settings › Runtimes, so never write the files by hand.
 
 ## The command
 
@@ -125,4 +125,4 @@ Insights › Experiments can re-run a finished worker job on an added ACP agent,
 - Change: `agents show <id> --json` gives the current definition (`definition`); edit it and `agents add --file … --replace --test`.
 - Turn off (keeps it, out of the picker): `agents disable <id>`; back on: `agents enable <id>`.
 - Remove: **ask the user first** unless they just asked for exactly that. `agents remove <id>` moves the file to Limeade's bin, so it can be got back.
-- Built-in Claude Code and Codex can't be changed here: send the user to Settings › Engines.
+- Built-in Claude Code and Codex can't be changed here: send the user to Settings › Runtimes.

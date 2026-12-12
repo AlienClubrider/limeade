@@ -1,4 +1,4 @@
-// `limeade roles | engines | runs`: a role's engine+model combos, what each engine can run, and the run
+// `limeade roles | runtimes | runs`: a role's runtime+model combos, what each runtime can run, and the run
 // log of which combo did which job, through the hub's API (the same one Settings uses).
 // $LIMEADE_HUB (default http://127.0.0.1:8797); key in $LIMEADE_CONFIG/key.
 // Exit codes: 0 ok, 1 Limeade said no, 2 bad usage.
@@ -7,17 +7,17 @@ import { hub } from './monitor.ts'
 import type { ComboView, RoleView } from '../app/roles.ts'
 import type { ComboStats, EngineView, Run } from '../domain/roles.ts'
 
-const USAGE = `limeade roles, engines and runs: a worker = Role + Engine + Model
-  limeade engines [--json]                         each engine and the models it can run
+const USAGE = `limeade roles, runtimes and runs: a worker = Role + Runtime + Model
+  limeade runtimes [--json]                        each runtime and the models it can run (older name: engines)
   limeade roles [--json]                           each role and its combos (the first is the default)
   limeade roles show <role> [--json]
-  limeade roles set <role> <engine>/<model> [--note "good for…"] [<engine>/<model> [--note …]]…
-  limeade roles add <role> <engine>/<model> [--note "…"] [--first]
-  limeade roles remove <role> <engine>/<model>|<number>
-  limeade roles clear <role>                       no menu: workers run on the Assistant's engine and model
-  limeade runs [--role r] [--engine e] [--model m] [--outcome o] [--limit n] [--json]
+  limeade roles set <role> <runtime>/<model> [--note "good for…"] [<runtime>/<model> [--note …]]…
+  limeade roles add <role> <runtime>/<model> [--note "…"] [--first]
+  limeade roles remove <role> <runtime>/<model>|<number>
+  limeade roles clear <role>                       no menu: workers run on the Assistant's runtime and model
+  limeade runs [--role r] [--runtime r] [--model m] [--outcome o] [--limit n] [--json]
   limeade runs set <worker> done|failed|escalated  your verdict on a run
-Start a worker on a combo: fleet start <role> "<Title>" <folder> <brief> [--engine e] [--model m]
+Start a worker on a combo: fleet start <role> "<Title>" <folder> <brief> [--runtime r] [--model m]
 Example combo: codex/local:llama3.1-8b (Codex running a local model), claude/claude:opus.`
 
 export class UsageError extends Error {}
@@ -31,7 +31,7 @@ export interface ComboArg {
 /** "codex/local:llama3.1-8b" -> {engine, model}. */
 export function parseCombo(word: string): ComboArg {
   const i = word.indexOf('/')
-  if (i <= 0 || i === word.length - 1) throw new UsageError(`a combo is <engine>/<model>, like claude/claude:opus (got "${word}")`)
+  if (i <= 0 || i === word.length - 1) throw new UsageError(`a combo is <runtime>/<model>, like claude/claude:opus (got "${word}")`)
   return { engine: word.slice(0, i), model: word.slice(i + 1) }
 }
 
@@ -61,7 +61,7 @@ export function comboLine(c: ComboView, i: number): string {
 
 export function roleText(r: RoleView): string {
   const head = `${r.id}${r.name && r.name !== r.id ? ` (${r.name})` : ''}`
-  if (!r.combos.length) return `${head}: no combos (runs on the Assistant's engine and model)`
+  if (!r.combos.length) return `${head}: no combos (runs on the Assistant's runtime and model)`
   return `${head}:\n${r.combos.map(comboLine).join('\n')}`
 }
 
@@ -92,8 +92,8 @@ const rolePath = (id: string) => `/roles/${encodeURIComponent(id)}`
 export async function main(argv: string[]): Promise<number> {
   const [cmd = 'help', ...rest] = argv
   const json = rest.includes('--json')
-  if (cmd === 'engines') {
-    const { engines } = await hub('GET', '/engines')
+  if (cmd === 'runtimes' || cmd === 'engines') {
+    const { engines } = await hub('GET', '/runtimes')
     say(json ? JSON.stringify(engines, null, 2) : enginesText(engines))
     return 0
   }
@@ -107,7 +107,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     const q = new URLSearchParams()
     for (let i = 0; i < rest.length; i++) {
-      const k = rest[i]!.replace(/^--/, '')
+      const k = rest[i]!.replace(/^--/, '').replace(/^runtime$/, 'engine') // --engine is the older name
       if (['role', 'engine', 'model', 'outcome', 'limit'].includes(k) && rest[i]!.startsWith('--')) q.set(k, rest[++i] ?? '')
       else if (rest[i] !== '--json') throw new UsageError(USAGE)
     }
@@ -122,7 +122,7 @@ export async function main(argv: string[]): Promise<number> {
   const [verb = 'list', id, ...more] = rest.filter((a) => a !== '--json')
   if (verb === 'list') {
     const { roles } = await hub('GET', '/roles')
-    say(json ? JSON.stringify(roles, null, 2) : roles.map(roleText).join('\n') || 'no roles (add one on the Agents page)')
+    say(json ? JSON.stringify(roles, null, 2) : roles.map(roleText).join('\n') || 'no roles (add one on the Roles page)')
     return 0
   }
   if (!id) throw new UsageError(USAGE)
@@ -131,17 +131,17 @@ export async function main(argv: string[]): Promise<number> {
   else if (verb === 'clear') role = await hub('PUT', `${rolePath(id)}/combos`, { combos: [] })
   else if (verb === 'set') {
     const { combos } = parseComboArgs(more)
-    if (!combos.length) throw new UsageError(`limeade roles set ${id} <engine>/<model> [--note "…"]…`)
+    if (!combos.length) throw new UsageError(`limeade roles set ${id} <runtime>/<model> [--note "…"]…`)
     role = await hub('PUT', `${rolePath(id)}/combos`, { combos: combos.map(plain) })
   } else if (verb === 'add') {
     const { combos, flags } = parseComboArgs(more)
-    if (combos.length !== 1) throw new UsageError(`limeade roles add ${id} <engine>/<model> [--note "…"] [--first]`)
+    if (combos.length !== 1) throw new UsageError(`limeade roles add ${id} <runtime>/<model> [--note "…"] [--first]`)
     const now = ((await hub('GET', rolePath(id))) as RoleView).combos.map(plain)
     const next = flags.first ? [plain(combos[0]!), ...now] : [...now, plain(combos[0]!)]
     role = await hub('PUT', `${rolePath(id)}/combos`, { combos: next })
   } else if (verb === 'remove' || verb === 'rm') {
     const which = more[0]
-    if (!which) throw new UsageError(`limeade roles remove ${id} <engine>/<model>|<number>`)
+    if (!which) throw new UsageError(`limeade roles remove ${id} <runtime>/<model>|<number>`)
     const now = ((await hub('GET', rolePath(id))) as RoleView).combos.map(plain)
     const n = /^\d+$/.test(which) ? Number(which) - 1 : (() => {
       const c = parseCombo(which)

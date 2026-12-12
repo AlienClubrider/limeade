@@ -84,10 +84,10 @@ export const modelLabel = (c: Catalog, id: string): string => c.models.find((m) 
  */
 export function unknownCombo(combo: Combo, c: Catalog): string | null {
   const engine = c.engines.find((e) => e.id === combo.engine)
-  if (!engine) return `There's no engine '${combo.engine}' (engines: ${c.engines.map((e) => e.id).join(', ') || 'none'})`
+  if (!engine) return `There's no runtime '${combo.engine}' (runtimes: ${c.engines.map((e) => e.id).join(', ') || 'none'})`
   const model = c.models.find((m) => m.id === combo.model)
   const parsed = parseModelId(combo.model)
-  if (!model || !parsed) return `There's no model '${combo.model}' (see limeade engines for each engine's models)`
+  if (!model || !parsed) return `There's no model '${combo.model}' (see limeade runtimes for each runtime's models)`
   if (!turnEngine(combo.engine, parsed)) return `${engine.label} can't run ${model.label}`
   return null
 }
@@ -159,7 +159,7 @@ export function chooseCombo(menu: readonly Combo[], ask: { engine?: string; mode
     if (!engine) throw new Error(`That model isn't on this role's list. Its combos: ${menu.map((x) => comboText(x, c)).join('; ')}`)
   } else if (!model) {
     model = menu.find((x) => x.engine === engine)?.model ?? (menu.length ? null : engine === assistant.engine ? assistant.model : engineModels(c, engine)[0]?.id ?? null)
-    if (!model) throw new Error(menu.length ? `That engine isn't on this role's list. Its combos: ${menu.map((x) => comboText(x, c)).join('; ')}` : `Name a model for ${engineLabel(c, engine)}`)
+    if (!model) throw new Error(menu.length ? `That runtime isn't on this role's list. Its combos: ${menu.map((x) => comboText(x, c)).join('; ')}` : `Name a model for ${engineLabel(c, engine)}`)
   }
   const combo = { engine: engine!, model: model! }
   if (menu.length && !menu.some((x) => sameCombo(x, combo))) {

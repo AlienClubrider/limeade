@@ -235,7 +235,7 @@
     { id: 'jobs', label: 'Jobs', measures: ['count'] },
   ]
   const GROUPS = [
-    { id: 'role', label: 'Role' }, { id: 'model', label: 'Model' }, { id: 'engine', label: 'Engine' },
+    { id: 'role', label: 'Role' }, { id: 'model', label: 'Model' }, { id: 'engine', label: 'Runtime' },
     { id: 'skill', label: 'Skill' }, { id: 'project', label: 'Project' }, { id: 'day', label: 'Day' },
   ]
   const WINDOWS = [{ id: '24h', label: '24 hours' }, { id: '7d', label: '7 days' }, { id: '30d', label: '30 days' }, { id: '90d', label: '90 days' }]

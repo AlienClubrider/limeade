@@ -45,7 +45,7 @@
   }
 
   const HOW = {
-    engine: "engine's count", measured: 'measured', estimate: 'estimate', rest: "what's left", 'not-sent': 'not sent', unknown: 'not known',
+    engine: "runtime's count", measured: 'measured', estimate: 'estimate', rest: "what's left", 'not-sent': 'not sent', unknown: 'not known',
   }
 
   /** Signed tokens for a row: "9.6K", "−1.2K", "—" when not known. */

@@ -532,14 +532,16 @@ test('engines, a role\'s combos and the run log over HTTP; a hub without roles s
   const h = await start({ roles })
   const none = await start()
   try {
-    const { engines } = await (await h.call('/engines')).json()
+    const { engines } = await (await h.call('/runtimes')).json()
     assert.deepEqual(engines.map((e: any) => [e.id, e.models.length]), [['claude', 5]])
+    // /engines is the older name: same reply, same "engines" key.
+    assert.deepEqual((await (await h.call('/engines')).json()).engines, engines)
     const put = (combos: unknown) => h.call('/roles/writer/combos', { method: 'PUT', body: JSON.stringify({ combos }) })
     const ok = await (await put([{ engine: 'claude', model: 'claude:sonnet', note: 'quick' }])).json()
     assert.deepEqual(ok.combos.map((c: any) => [c.model, c.note, c.available]), [['claude:sonnet', 'quick', true]])
     const bad = await put([{ engine: 'codex', model: 'claude:opus' }])
     assert.equal(bad.status, 400)
-    assert.match((await bad.json()).error, /no engine 'codex'/)
+    assert.match((await bad.json()).error, /no runtime 'codex'/)
     assert.equal((await h.call('/roles/nobody')).status, 404)
     assert.equal((await (await h.call('/roles')).json()).roles[0].combos.length, 1)
     const log = await (await h.call('/runs?role=writer')).json()

@@ -57,7 +57,7 @@
 
   /** The menu with a combo added at the end, or why it can't be. */
   function add(list, combo) {
-    if (!combo.engine || !combo.model) return { error: 'Pick an engine and a model' }
+    if (!combo.engine || !combo.model) return { error: 'Pick a runtime and a model' }
     if (list.some((c) => same(c, combo))) return { error: 'That one is on the list already' }
     if (list.length >= MAX_COMBOS) return { error: `A role can have up to ${MAX_COMBOS}` }
     const note = cleanNote(combo.note)
@@ -109,7 +109,7 @@
 
   /** The line under a role's menu. */
   function menuHint(list) {
-    if (!list.length) return 'No list yet: its workers run on the Assistant\'s engine and model. Add one to choose.'
+    if (!list.length) return 'No list yet: its workers run on the Assistant\'s runtime and model. Add one to choose.'
     return list.length === 1
       ? 'Its workers run on this. Add more for your Assistant to choose from per job.'
       : 'The first is the default. Your Assistant picks one per job and moves up to a bigger one when a result isn\'t good enough.'
@@ -126,7 +126,7 @@
   /** A role page's subtitle part: how many engines its list uses ("2 engines"), or null with no list. */
   function engineCount(role) {
     const n = new Set(((role && role.combos) || []).map((c) => c.engine)).size
-    return n ? `${n} engine${n === 1 ? '' : 's'}` : null
+    return n ? `${n} runtime${n === 1 ? '' : 's'}` : null
   }
 
   const api = { MAX_COMBOS, MAX_NOTE, roleName, comboLine, workerLine, move, makeDefault, remove, add, cleanNote, toPayload, engineChoices, modelChoices, comboDot, menuHint, roleSummary, engineCount }

@@ -295,7 +295,7 @@ export class Experiments extends EventEmitter {
     if (p.engine === 'agent') return this.d.agents ? { agent: p.agent!, name: p.name } : { error: "Added agents can't run experiments on this hub" }
     const who = p.engine === 'local' ? (agent === 'codex' ? 'codex' : 'claude') : p.engine
     const key = turnEngine(who, p)
-    if (!isRunEngine(key)) return { error: "Experiments run on Claude Code, Codex and added ACP agents: the engines Limeade can fence in with an OS sandbox" }
+    if (!isRunEngine(key)) return { error: "Experiments run on Claude Code, Codex and added ACP agents: the runtimes Limeade can fence in with an OS sandbox" }
     const engine = this.d.engines[key]
     const what = { claude: 'Claude Code', local: 'Local models on Claude Code', codex: 'Codex', codexLocal: 'Local models on Codex' }[key]
     return engine ? { engine, key, name: p.name } : { error: `${what} ${key.startsWith('local') ? "aren't" : "isn't"} set up on this hub` }

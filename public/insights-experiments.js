@@ -175,7 +175,7 @@
         // An added agent that can't be fenced in: listed, not pickable (why: under the setups).
         const refusedWhy = (id) => opt.models.find((m) => m.id === id)?.refused || null
         const engineFor = (id, was) => { const es = otherEngines(id); return es.includes(was) ? was : es.includes(opt.engine) ? opt.engine : es[0] }
-        const engineSeg = (r) => enginesOf(r.model).length < 2 ? null : h('div', { class: 'ex-row' }, h('span', { class: 'hint2' }, 'Engine'),
+        const engineSeg = (r) => enginesOf(r.model).length < 2 ? null : h('div', { class: 'ex-row' }, h('span', { class: 'hint2' }, 'Runtime'),
           h('div', { class: 'seg2 ex-seg' }, enginesOf(r.model).map((e) => h('button', { class: r.engine === e ? 'on' : '', disabled: !otherEngines(r.model).includes(e), onclick: () => { r.engine = e; paint2() } }, ENGINE[e] || e))))
         const add = (kind) => {
           if (rows.length >= 3) return
@@ -234,7 +234,7 @@
         put(body,
           h('div', { class: 'section' }, 'Step 2 of 2 · Setups'),
           opt.sandbox ? sandboxCard(opt.sandbox) : null,
-          !opt.sandbox && opt.originalRefused ? h('div', { class: 'tr-error ex-gap' }, h('div', { class: 'head' }, "This job's engine can't be re-run here"), h('div', {}, opt.originalRefused),
+          !opt.sandbox && opt.originalRefused ? h('div', { class: 'tr-error ex-gap' }, h('div', { class: 'head' }, "This job's runtime can't be re-run here"), h('div', {}, opt.originalRefused),
             h('div', { class: 'small' }, 'You can still compare it with another model that can.')) : null,
           setupBox, addBox,
           // Added agents that can't be fenced in: why, once (they're greyed out in the model list).

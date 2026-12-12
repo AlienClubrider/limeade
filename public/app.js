@@ -317,7 +317,7 @@ const MODES = [
 ]
 /** Local models that can call tools may also just chat: no agent start-up, so it fits a small model. */
 const PLAIN_CHAT = ['chat', 'Just chat', 'Answers in the chat only: no files, commands or tools. Fits small models.', 'Chat']
-const KIND = { skill: ['Skill', 'Skills'], agent: ['Agent', 'Agents'], mcp: ['MCP server', 'MCP'] }
+const KIND = { skill: ['Skill', 'Skills'], agent: ['Role', 'Roles'], mcp: ['MCP server', 'MCP'] }
 
 function modelLabel(id) {
   for (const g of S.models) for (const m of g.models) if (m.id === id) return m.label
@@ -1151,7 +1151,7 @@ async function modelSheet(model, effort, onPick, forAssistant, agent) {
     if (switchable()) {
       const codex = S.agents.codex || { installed: false, signedIn: false }
       // One row per engine, like the model rows below, so a third or fourth engine fits.
-      list.append(h('div', { class: 'section' }, 'Engine'), ...['claude', ...(S.agents.codex ? ['codex'] : []), ...customAgents()].map((a) =>
+      list.append(h('div', { class: 'section' }, 'Runtime'), ...['claude', ...(S.agents.codex ? ['codex'] : []), ...customAgents()].map((a) =>
         h('button', {
           class: 'pick' + (a === ag ? ' on' : ''), disabled: a !== ag && !S.agents[a]?.installed,
           onclick: () => {
@@ -2265,7 +2265,7 @@ function paintToolbox() {
   for (const p of unread) box.append(h('div', { class: 'note' }, p))
   const n = mirrorCounts(S.toolKind)
   if ((n.copy || n.choose) && !unread.length) {
-    const words = [n.copy ? `${n.copy} only in one agent` : '', n.choose ? `${n.choose} differ` : ''].filter(Boolean).join(' · ')
+    const words = [n.copy ? `${n.copy} only in one runtime` : '', n.choose ? `${n.choose} differ` : ''].filter(Boolean).join(' · ')
     box.append(h('button', { class: 'row-item mirror-banner', onclick: openMirror },
       h('div', { class: 'body' },
         h('div', { class: 'line1' }, h('span', { class: 't' }, 'Claude Code and Codex differ'), h('span', { class: 'ago' }, svg(ICON.chevR))),
@@ -2483,15 +2483,15 @@ function roleMenu(page, roleId, onRole = () => {}) {
     if (!role) return el.replaceChildren()
     const list = role.combos || []
     put(el,
-      h('div', { class: 'section flush' }, 'Engines and models'),
+      h('div', { class: 'section flush' }, 'Runtimes and models'),
       h('div', { class: 'card role-menu-card' },
         list.map((c, i) => row(c, i, list)),
         list.length < RV.MAX_COMBOS ? h('button', { class: 'cardrow', onclick: () => addComboSheet(role, engines, save) },
-          h('span', { class: 'grow linkbtn' }, 'Add an engine and model'), svg(ICON.plus)) : null),
+          h('span', { class: 'grow linkbtn' }, 'Add a runtime and model'), svg(ICON.plus)) : null),
       h('div', { class: 'hint flush' }, RV.menuHint(list)))
   }
   async function load() {
-    const [r, e] = await Promise.all([api('GET', `/roles/${encodeURIComponent(roleId)}`).catch(() => null), api('GET', '/engines').catch(() => null)])
+    const [r, e] = await Promise.all([api('GET', `/roles/${encodeURIComponent(roleId)}`).catch(() => null), api('GET', '/runtimes').catch(() => null)])
     role = r
     engines = e?.engines || engines
     paint()
@@ -2516,13 +2516,13 @@ function addComboSheet(role, engines, save) {
   }
   const paint = () => {
     list.replaceChildren()
-    if (!choices.length) return list.append(h('div', { class: 'hint picker-foot' }, 'No engines yet: add one in Settings.'))
-    list.append(h('div', { class: 'section' }, 'Engine'), h('div', { class: 'efforts agents' }, choices.map((c) =>
+    if (!choices.length) return list.append(h('div', { class: 'hint picker-foot' }, 'No runtimes yet: add one in Settings.'))
+    list.append(h('div', { class: 'section' }, 'Runtime'), h('div', { class: 'efforts agents' }, choices.map((c) =>
       h('button', { class: c.id === engine ? 'on' : '', onclick: () => { if (c.id !== engine) { engine = c.id; model = null; paint() } } },
         c.label, c.note ? h('span', { class: 'agent-note' }, c.note) : null))))
     const taken = new Set((role.combos || []).filter((c) => c.engine === engine).map((c) => c.model))
     const groups = RV.modelChoices(engines, engine)
-    if (!groups.length) list.append(h('div', { class: 'hint picker-foot' }, 'This engine has no models to pick yet.'))
+    if (!groups.length) list.append(h('div', { class: 'hint picker-foot' }, 'This runtime has no models to pick yet.'))
     for (const g of groups) {
       if (g.title) list.append(h('div', { class: 'section' }, g.title))
       for (const m of g.models) {
@@ -2532,7 +2532,7 @@ function addComboSheet(role, engines, save) {
       }
     }
   }
-  const el = sheet(`Add to ${RV.roleName(role.id, [role])}`, 'Its workers may run on this engine and model. One that\'s offline now can still be added.',
+  const el = sheet(`Add to ${RV.roleName(role.id, [role])}`, 'Its workers may run on this runtime and model. One that\'s offline now can still be added.',
     list,
     h('div', { class: 'field plain', style: 'margin:12px 16px' }, note),
     h('div', { style: 'padding:0 16px' }, h('button', { class: 'btn primary wide', onclick: add }, 'Add')))
@@ -2710,8 +2710,8 @@ function openSettings() {
           }),
           registryRows(registry),
           h('button', { class: 'cardrow', onclick: () => openAddAgent(agentList, registry) },
-            h('span', { class: 'grow linkbtn' }, 'Add an engine'), svg(ICON.plus))),
-        h('div', { class: 'hint' }, 'Engines run your roles (the Agents page) on a model. Green is on and in use, grey is off or not signed in yet, red needs fixing. Tap one for its sign-in, models and MCP servers. Your Assistant can add, test and remove engines for you too: just ask it.'),
+            h('span', { class: 'grow linkbtn' }, 'Add a runtime'), svg(ICON.plus))),
+        h('div', { class: 'hint' }, 'Runtimes run your roles (the Roles page) on a model. Green is on and in use, grey is off or not signed in yet, red needs fixing. Tap one for its sign-in, models and MCP servers. Your Assistant can add, test and remove runtimes for you too: just ask it.'),
         registryPlugins(registry),
       ]
     }
@@ -2781,8 +2781,8 @@ function openSettings() {
     function paint() {
       const dark = document.documentElement.dataset.theme !== 'light'
       put(body,
-        // "Engines", not "Agents": the drawer's Agents page is the roles (the Assistant's own agents) they run.
-        h('div', { class: 'section' }, 'Engines'),
+        // "Runtimes": the programs that run the roles on the drawer's Roles page.
+        h('div', { class: 'section' }, 'Runtimes'),
         agentsCard(),
         h('div', { class: 'section' }, 'Notifications'),
         notificationsCard(),
@@ -3081,12 +3081,12 @@ function openAddAgent(agentList, registry) {
   const go = (fn) => () => { el.close(); setTimeout(fn, 0) }
   const option = (name, hint, onclick) => h('button', { class: 'pick', onclick },
     h('span', {}, h('div', { class: 'name' }, name), h('div', { class: 'hint2' }, hint)))
-  const el = sheet('Add an engine', 'Limeade runs each one the same way: chats, approvals, models and MCP servers.',
+  const el = sheet('Add a runtime', 'Limeade runs each one the same way: chats, approvals, models and MCP servers.',
     // One that's installed is already a row in Settings, signed in or not.
     (agentList || []).filter((v) => !v.status.installed && !v.install?.running).map((v) =>
       option(v.name, 'Install and sign in, in one tap each', go(() => openAgentSetup(v.agent)))),
     AGENT_PRESETS.filter((p) => !added.has(p.id)).map((p) => option(p.name, p.hint, go(() => openAgentEditor(null, registry?.adapters || [], p.definition)))),
-    option('Another engine', 'Any agent program that speaks ACP, or one through a plugin', go(() => openAgentEditor(null, registry?.adapters || []))),
+    option('Another runtime', 'Any agent program that speaks ACP, or one through a plugin', go(() => openAgentEditor(null, registry?.adapters || []))),
     h('div', { class: 'hint picker-foot' }, 'Or ask your Assistant: "add Gemini to Limeade".'))
 }
 
@@ -3254,12 +3254,12 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
     function paint() {
       if (!e) { put(body, error ? h('div', { class: 'hint', style: 'color:var(--danger)' }, error) : h('div', { class: 'working' }, h('span', { class: 'spin' }))); return }
       titleEl.textContent = e.name
-      sub.textContent = e.transport === 'adapter' ? 'Added engine · plugin' : 'Added engine · ACP'
+      sub.textContent = e.transport === 'adapter' ? 'Added runtime · plugin' : 'Added runtime · ACP'
       pencil.hidden = !e.definition
       put(body,
         e.problems.length ? [h('div', { class: 'section' }, AR.errorsIn(e.problems).length ? 'Needs fixing' : 'Warnings'),
           h('div', { class: 'card reg-problems-card' }, e.problems.map((p) => problemRow(p, true)))] : null,
-        h('div', { class: 'section' }, 'Engine'),
+        h('div', { class: 'section' }, 'Runtime'),
         h('div', { class: 'card' },
           h('button', { class: 'cardrow', onclick: () => setEnabled(!e.enabled) },
             h('span', { class: 'grow' }, h('div', {}, 'On'), h('div', { class: 'small' }, e.enabled ? (e.usable ? 'In the model picker' : "In the picker, but it can't start yet") : 'Listed here only: not in the picker, never started')),
@@ -3281,7 +3281,7 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
         const r = await api('GET', '/registry/agents')
         adapters = r.adapters
         e = r.agents.find((a) => a.id === id) || null
-        if (!e) error = 'This engine was removed.'
+        if (!e) error = 'This runtime was removed.'
       } catch (x) { error = x.message }
       paint()
       if (e && !mcpBusy) { await loadMcp(); paint() }
@@ -3305,7 +3305,7 @@ function openAgentEditor(entry, adapters = [], preset = null) {
     let saving = false
     const saveBtn = h('button', { class: 'linkbtn', style: 'padding:0 10px', onclick: () => save() }, 'Save')
     const body = h('div', { class: 'pagebody flush', style: 'padding-top:0;padding-bottom:28px' })
-    page.append(pageBar(isNew ? 'Add an engine' : `Edit ${entry.name}`, isNew ? 'Speaks ACP, or through a plugin' : entry.file, saveBtn), body)
+    page.append(pageBar(isNew ? 'Add a runtime' : `Edit ${entry.name}`, isNew ? 'Speaks ACP, or through a plugin' : entry.file, saveBtn), body)
 
     const slots = {} // field -> where its problems show
     const general = h('div', { class: 'reg-general' }) // problems that aren't about a form field (or, in JSON, all of them)
@@ -3378,7 +3378,7 @@ function openAgentEditor(entry, adapters = [], preset = null) {
         offered.length ? ` Its settings: ${offered.join('; ')}.` : entry && !entry.discoveredAt ? ' Test the connection to see its modes and settings.' : ''].join('')
       put(body,
         segMode(),
-        h('div', { class: 'section' }, 'Engine'),
+        h('div', { class: 'section' }, 'Runtime'),
         h('div', { class: 'card' },
           field('name', 'Name', text('name', { placeholder: 'Gemini CLI', maxlength: 40 }), 'What the model picker shows.'),
           isNew ? field('id', 'Id', idInput, 'Lowercase letters, digits and dashes. It names the file and can\'t change later.')

@@ -1,10 +1,12 @@
 # Limeade
 
-Your assistant, its workers and your chats, in the browser on your own computer. Limeade drives
-[Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex](https://github.com/openai/codex)
-(through the Agent Client Protocol) and local models in [Ollama](https://ollama.com). It runs as a small
-background service on your Mac or Linux computer, on `http://localhost:8797`, and installs as an app from the
-browser.
+Limeade is an agent control plane on your own computer: your assistant, its workers and your chats, in the
+browser. It drives coding-agent **runtimes** through ACP (the Agent Client Protocol):
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex),
+Gemini CLI, OpenCode or any other agent that speaks ACP, plus local models in [Ollama](https://ollama.com).
+A worker is a **role** (a `.md` file: who it is and how it works) + a **runtime** + a **model**. Limeade runs
+as a small background service on your Mac or Linux computer, on `http://localhost:8797`, and installs as an
+app from the browser.
 
 - **Assistant**: one long-running conversation that takes your requests, does small things itself and
   hands bigger jobs to workers, then tells you what happened. It learns how you like things done (with your
@@ -18,8 +20,8 @@ browser.
 - **Notifications**: Web Push to this computer's browser (and your phone, if you set that up). Approvals
   can be answered from the notification.
 - **Local models**: chat with Ollama models, add and remove them from the library.
-- **MCP servers, skills and agents**: configured once, shared by Claude Code and Codex. Keys MCP servers
-  need are kept in the macOS Keychain (on Linux, a private file) and never written into either agent's config.
+- **MCP servers, skills and roles**: configured once, shared by Claude Code and Codex. Keys MCP servers
+  need are kept in the macOS Keychain (on Linux, a private file) and never written into either runtime's config.
 
 ## Install
 
@@ -49,16 +51,16 @@ with its telemetry off (a Codex you already set up keeps your config).
 
 Open **Settings** (the gear):
 
-1. **Engines**: Claude Code and Codex show here once they're installed, green when they're ready.
-   **Add an agent** installs a missing one in one tap (or adds another, such as Gemini CLI), and its page signs
-   in with a link (your subscription) or an API key. Limeade never copies their sign-ins; each agent keeps its own.
+1. **Runtimes**: Claude Code and Codex show here once they're installed, green when they're ready.
+   **Add a runtime** installs a missing one in one tap (or adds another, such as Gemini CLI), and its page signs
+   in with a link (your subscription) or an API key. Limeade never copies their sign-ins; each runtime keeps its own.
 2. **Notifications**: turn them on for this browser.
 
 Optional: Limeade looks for Ollama at `http://localhost:11434`; change the address on the **Local models** page
 if it runs elsewhere. That page also lists what's installed and adds models from the Ollama library. MCP
 servers and their keys go on the **MCP** page (keys go to the Keychain).
 
-A new install also gets a default **Assistant** persona in both agents (`~/.claude/agents/assistant.md` and
+A new install also gets a default **Assistant** role in both runtimes (`~/.claude/agents/assistant.md` and
 `~/.codex/agents/assistant.toml`), unless you already have one. Pick its model with the chip under the message
 box: a Claude or Codex model, or a local model that can use tools.
 
@@ -77,7 +79,7 @@ The Assistant starts workers with the bundled `fleet` command, which every agent
 `PATH`:
 
 ```
-fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]
+fleet start <role|-> "<Title>" <folder> <brief-file> [--runtime <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]
 fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
 fleet digest | events | ack | owed | task add|set|list
 fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"   (workers)
@@ -108,42 +110,45 @@ Limeade without `FLEET=scripts` but with `FLEET_HOME` on the same fleet folder, 
 its Claude Code conversation; busy ones are skipped until you run it again. `fleet export-scripts` is the way
 back: it lists the open workers in `agent-sessions.tsv` for the scripts' restore to bring up.
 
-### Roles, Engines and Models
+### Roles, Runtimes and Models
 
-A worker is a **Role** + an **Engine** + a **Model**, fixed for the whole job:
+A worker is a **Role** + a **Runtime** + a **Model**, fixed for the whole job:
 
-- **Role**: a markdown agent (the Agents page): who the worker is, its instructions and tools.
-- **Engine**: the program that runs it: Claude Code (`claude`), Codex (`codex`), or an engine added in
-  Settings › Engines (Gemini CLI, OpenCode, any ACP agent), by its id.
-- **Model**: the model inside the engine, by the id the model picker uses: `claude:opus`, `codex:gpt-6.1-sol`,
+- **Role**: a `.md` file (the Roles page): who the worker is, its instructions and tools.
+- **Runtime**: the program that runs it, driven through ACP: Claude Code (`claude`), Codex (`codex`), or a
+  runtime added in Settings › Runtimes (Gemini CLI, OpenCode, any ACP agent), by its id.
+- **Model**: the model inside the runtime, by the id the model picker uses: `claude:opus`, `codex:gpt-6.1-sol`,
   `local:<name>` (a local model from Local models; Claude Code and Codex both run these, pointed at Ollama) or
-  `agent:<engine>:<model>`.
+  `agent:<runtime>:<model>`.
 
-Each role can list the engine+model **combos** it may use, in order, with a short "good for" note; the first
-is the default. A worker started with no engine or model gets its role's first combo; one asked for by name
-must be on the role's list. A combo that can't run now (engine not installed, model removed, machine offline)
+Each role can list the runtime+model **combos** it may use, in order, with a short "good for" note; the first
+is the default. A worker started with no runtime or model gets its role's first combo; one asked for by name
+must be on the role's list. A combo that can't run now (runtime not installed, model removed, machine offline)
 is an error that says why, never a quiet switch to another. A role with no list runs on the Assistant's
-engine and model, as before. Limeade keeps the lists in its own state folder (`roles.json`, by role id)
+runtime and model, as before. Limeade keeps the lists in its own state folder (`roles.json`, by role id)
 rather than in the role's files, so one list covers a role whether it lives in Claude Code, Codex or both.
 Limeade only uses models that are already there; it never downloads one for a combo.
 
 ```
-limeade engines                                  each engine and the models it can run
+limeade runtimes                                 each runtime and the models it can run
 limeade roles [show <role>]                      roles and their combos
 limeade roles set <role> codex/local:llama3.1-8b --note "summaries" claude/claude:opus --note "hard work"
 limeade roles add|remove|clear <role> …
-limeade runs [--role r] [--engine e] [--model m] [--outcome o]
+limeade runs [--role r] [--runtime r] [--model m] [--outcome o]
 limeade runs set <worker> done|failed|escalated
 ```
 
+The older names still work: `limeade engines`, `--engine` (on `fleet start`, `limeade runs` and
+`limeade insights traces`) and `GET /engines`.
+
 Every worker run is logged on this computer (`runs.json`, the newest 2000; nothing leaves the machine): role,
-engine, model, start and end, outcome (running, done, failed, escalated, stopped) and who picked the combo.
+runtime, model, start and end, outcome (running, done, failed, escalated, stopped) and who picked the combo.
 A worker's `fleet status done|failed` sets the outcome, and the Assistant can overrule it (`limeade runs set`)
 when the result fails its check. To re-run a job on a bigger combo, start a new worker with
 `--escalates <worker>`: the first worker stops and its run is marked escalated. `limeade runs` shows which
-combos succeed for which roles. The same is on the API: `GET /engines`, `GET /roles`,
-`PUT /roles/<role>/combos`, `GET /runs`, `PATCH /runs/<worker>`, and `POST /workers` takes `role`, `engine`,
-`model`, `pickedBy` and `escalates`.
+combos succeed for which roles. The same is on the API: `GET /runtimes`, `GET /roles`,
+`PUT /roles/<role>/combos`, `GET /runs`, `PATCH /runs/<worker>`, and `POST /workers` takes `role`, `runtime`
+(or `engine`), `model`, `pickedBy` and `escalates`. Stored records and replies keep the `engine` key.
 
 The Assistant is told to hand off every job you'd follow to a worker, and to say a job has started only once
 `fleet start` succeeded. Its agent's own subagents (helpers inside one of its turns, which the Workers page can't
@@ -242,7 +247,7 @@ version checks), an optional opt-in request and turn-state query, the steer requ
 ```
 
 Steering is on for a turn only after this negotiation succeeds on that turn's connection; otherwise, and
-for any message not delivered, the message runs as the next turn, never twice. The engine's page and
+for any message not delivered, the message runs as the next turn, never twice. The runtime's page and
 `limeade agents show` say whether it's set up, negotiated, unsupported (and why) or failed. Anything a
 block can't describe belongs in an adapter plugin.
 

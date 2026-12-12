@@ -47,7 +47,7 @@ test('each engine runs its own models, and Claude Code and Codex run local ones 
 test('a menu is checked: unknown engines and models, models an engine cannot run, and repeats are errors', () => {
   const c = cat()
   assert.deepEqual(parseCombos([{ engine: 'codex', model: 'local:llama3.1-8b', note: '  small   edits ' }], c), [{ engine: 'codex', model: 'local:llama3.1-8b', note: 'small edits' }])
-  assert.throws(() => parseCombos([{ engine: 'aider', model: 'claude:opus' }], c), /no engine 'aider'/)
+  assert.throws(() => parseCombos([{ engine: 'aider', model: 'claude:opus' }], c), /no runtime 'aider'/)
   assert.throws(() => parseCombos([{ engine: 'claude', model: 'local:gone' }], c), /no model 'local:gone'/)
   assert.throws(() => parseCombos([{ engine: 'codex', model: 'claude:opus' }], c), /Codex can't run Opus/)
   assert.throws(() => parseCombos([{ engine: 'gemini', model: 'local:llama3.1-8b' }], c), /Gemini CLI can't run Llama/)
@@ -88,7 +88,7 @@ test('the CLI reads combos as <engine>/<model>, each with its own note', () => {
     combos: [{ engine: 'codex', model: 'local:llama3.1-8b', note: 'small edits' }, { engine: 'claude', model: 'claude:opus' }],
     flags: { first: '1' },
   })
-  assert.throws(() => parseComboArgs(['opus']), /<engine>\/<model>/)
+  assert.throws(() => parseComboArgs(['opus']), /<runtime>\/<model>/)
   assert.throws(() => parseComboArgs(['--note', 'x']), /after the combo/)
 })
 

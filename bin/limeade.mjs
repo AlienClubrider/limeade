@@ -4,7 +4,7 @@
 //   limeade status | start | stop | restart | logs | open | phone <name> | uninstall [--all]
 //   limeade monitor …                        the Assistant's recurring jobs (src/cli/monitor.ts)
 //   limeade agents …                         coding agents added by configuration (src/cli/agents.ts)
-//   limeade roles | engines | runs …         a role's engine+model combos and the run log (src/cli/roles.ts)
+//   limeade roles | runtimes | runs …        a role's runtime+model combos and the run log (src/cli/roles.ts)
 //   limeade claude-sign-in [check | failed …] is Claude's sign-in working? (src/cli/claude-sign-in.ts)
 //   limeade insights …                       traces and boards behind Debug mode (src/cli/insights.ts)
 //   limeade check …                          check the web app in a headless browser, read-only (src/cli/check.ts)
@@ -340,6 +340,7 @@ switch (cmd) {
   case 'monitors':
   case 'agents':
   case 'roles':
+  case 'runtimes':
   case 'engines':
   case 'runs':
   case 'insights':
@@ -347,11 +348,11 @@ switch (cmd) {
   case 'claude-sign-in': {
     // Node runs the TypeScript from the installed copy (or a checkout), not from npx's node_modules.
     const env = { ...process.env, LIMEADE_HUB: process.env.LIMEADE_HUB || `http://127.0.0.1:${port()}` }
-    const roles = cmd === 'roles' || cmd === 'engines' || cmd === 'runs'
+    const roles = cmd === 'roles' || cmd === 'runtimes' || cmd === 'engines' || cmd === 'runs'
     const file = cmd === 'claude-sign-in' ? 'claude-sign-in.ts' : cmd === 'insights' ? 'insights.ts' : cmd === 'check' ? 'check.ts' : cmd === 'agents' ? 'agents.ts' : roles ? 'roles.ts' : 'monitor.ts'
     const r = spawnSync(process.execPath, [join(HERE, 'src', 'cli', file), ...(roles ? [cmd] : []), ...rest], { stdio: 'inherit', env })
     process.exit(r.status ?? 1)
   }
   default:
-    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | monitor … | agents … | roles … | engines | runs … | insights … | check … | claude-sign-in …')
+    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | monitor … | agents … | roles … | runtimes | runs … | insights … | check … | claude-sign-in …')
 }

@@ -10,8 +10,8 @@ tested in test/; the others draw. Styles are all in public/styles.css (sections 
 - sheets and dialogs (`sheet`), local models (`openLocalModels`)
 - pages: `openPage(build, { route })`, `pageBar`, `closePage`, `closeAllPages`, `setPageRoute`, `syncRoute`
 - Chat (`openChat`), Workers (`loadWorkers`, `openWorker`), Monitors (`openMonitor`, `openRun`)
-- Toolbox: MCP / Skills / Agents (`openTool`), a role's engines and models
-- Settings (`openSettings`, the Debug card), Settings › Agents (install, sign in, the agent registry)
+- Toolbox: MCP / Skills / Roles (`openTool`), a role's runtimes and models
+- Settings (`openSettings`, the Debug card), Settings › Runtimes (install, sign in, the agent registry)
 - tabs and top bar (`setTab`), the bell (`openBell`, `openItem`), the left drawer
 - coming back after a reload: `REOPEN` (one entry per page kind) and `restoreRoute`
 

@@ -519,7 +519,7 @@
     const msgs = P.test?.messages || []
     if (!msgs.length && !P.test?.running) {
       put(box, h('div', { class: 'pg-blank' }, h('h2', {}, 'Blank canvas'),
-        h('p', {}, byWidth('Pick an agent on the left, its engine and model below, and talk to it.', 'Pick an agent and its engine and model, and talk to it.'))))
+        h('p', {}, byWidth('Pick an agent on the left, its runtime and model below, and talk to it.', 'Pick an agent and its runtime and model, and talk to it.'))))
     } else {
       put(box, msgs.map(message), P.test?.running ? liveTurn() : null)
     }
@@ -640,11 +640,11 @@
   function togglePicker() {
     if (P.el.picker) return closePicker()
     if (narrow()) {
-      const el = sheet('Engine · Model', 'What runs the agent. Changing the engine starts a new chat.', pickerBody(() => el.close()))
+      const el = sheet('Runtime · Model', 'What runs the agent. Changing the runtime starts a new chat.', pickerBody(() => el.close()))
       el.classList.add('pg-picker-sheet')
       return
     }
-    P.el.picker = h('div', { class: 'pg-picker', role: 'dialog', 'aria-label': 'Engine and model' }, pickerBody(closePicker))
+    P.el.picker = h('div', { class: 'pg-picker', role: 'dialog', 'aria-label': 'Runtime and model' }, pickerBody(closePicker))
     P.el.composerWrap.append(P.el.picker)
   }
   function closePicker() { P.el.picker?.remove(); P.el.picker = null }
@@ -658,11 +658,11 @@
       const radio = (on, name, hint, onclick, disabled) => h('button', { class: `pick${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), disabled, onclick },
         h('span', { class: 'radio' }), h('span', {}, h('div', { class: 'name' }, name), hint ? h('div', { class: 'hint2' }, hint) : null))
       put(box,
-        h('div', { class: 'pg-picker-label' }, 'Engine'),
-        h('div', { role: 'radiogroup', 'aria-label': 'Engine' }, engines.map((e) => radio(e.id === v.engine, e.label, e.ready ? e.maker : e.problem || e.maker, () => setEngine(e.id).then(paintBody), !e.ready && e.id !== v.engine))),
+        h('div', { class: 'pg-picker-label' }, 'Runtime'),
+        h('div', { role: 'radiogroup', 'aria-label': 'Runtime' }, engines.map((e) => radio(e.id === v.engine, e.label, e.ready ? e.maker : e.problem || e.maker, () => setEngine(e.id).then(paintBody), !e.ready && e.id !== v.engine))),
         h('div', { class: 'pg-picker-label' }, 'Model'),
         h('div', { role: 'radiogroup', 'aria-label': 'Model' }, models.length ? models.map((m) => radio(m.id === v.model, m.label, null, () => setCombo({ model: m.id }).then(paintBody)))
-          : h('div', { class: 'pg-note' }, 'No models for this engine')),
+          : h('div', { class: 'pg-note' }, 'No models for this runtime')),
         h('div', { class: 'efforts', role: 'radiogroup', 'aria-label': 'Effort' }, (P.options.efforts || []).map((x) =>
           h('button', { class: x === v.effort ? 'on' : '', role: 'radio', 'aria-checked': String(x === v.effort), onclick: () => setCombo({ effort: x }).then(paintBody) }, cap(x)))))
     }

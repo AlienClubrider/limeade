@@ -245,7 +245,7 @@ export function installFolders(bin: string, real: string, pathVar: string, home:
 /** What the screens say when an added agent can't run experiments, or null when it can. */
 export function agentSandboxProblem(name: string, def: { transport?: string; sandbox?: unknown; enabled?: boolean } | null, installed: boolean): string | null {
   if (!def) return 'That agent is no longer added to Limeade'
-  if (def.enabled === false) return `${name} is turned off in Settings › Engines`
+  if (def.enabled === false) return `${name} is turned off in Settings › Runtimes`
   if (def.transport !== 'acp') return `${name} runs through an adapter plugin inside Limeade, which can't be fenced in by the OS sandbox`
   if (!installed) return `${name} isn't installed on this computer`
   if (!def.sandbox) return `${name} can't run experiments yet: its definition needs a "sandbox" saying which model hosts it reaches. Ask the Assistant to add one.`

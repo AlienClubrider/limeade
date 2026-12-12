@@ -196,8 +196,9 @@ export function createHub(o: HttpOptions): Server {
         return json(res, 200, { version: o.version, fleetMode: await o.fleetMode.get(), busy: c.busyChats() })
       }
       if (m === 'GET' && route === '/models') return json(res, 200, await modelList(o))
-      // Roles (markdown agents), the engines that run them and the models in each: a role's combos menu.
-      if (m === 'GET' && route === '/engines') return json(res, 200, { engines: await need(o.roles).engines() })
+      // Roles (markdown agents), the runtimes that run them and the models in each: a role's combos menu.
+      // /engines is the older name of /runtimes; the reply keeps its "engines" key so old clients still read it.
+      if (m === 'GET' && (route === '/runtimes' || route === '/engines')) return json(res, 200, { engines: await need(o.roles).engines() })
       if (parts[0] === 'roles') {
         const r = need(o.roles)
         if (parts.length === 1 && m === 'GET') return json(res, 200, { roles: await r.list() })
@@ -215,7 +216,7 @@ export function createHub(o: HttpOptions): Server {
         if (parts.length === 1 && m === 'GET') {
           const q = url.searchParams
           const f = (k: string) => q.get(k) || undefined
-          return json(res, 200, r.runs({ role: f('role'), engine: f('engine'), model: f('model'), outcome: f('outcome'), limit: Number(q.get('limit')) || undefined }))
+          return json(res, 200, r.runs({ role: f('role'), engine: f('runtime') ?? f('engine'), model: f('model'), outcome: f('outcome'), limit: Number(q.get('limit')) || undefined }))
         }
         if (parts.length === 2 && m === 'PATCH') return json(res, 200, r.verdict(pathPart(parts[1]!), (await readJson(req, SMALL)).outcome))
         if (parts.length === 2 && m === 'GET') {
@@ -345,7 +346,7 @@ export function createHub(o: HttpOptions): Server {
           const b = await readJson(req, SMALL)
           const w = await o.workers.start({
             persona: String(b.persona ?? ''), role: b.role, title: b.title, folder: b.folder, brief: b.brief,
-            agent: b.agent, engine: b.engine, model: b.model, pickedBy: b.pickedBy, escalates: b.escalates, parent: b.parent,
+            agent: b.agent, engine: b.runtime ?? b.engine, model: b.model, pickedBy: b.pickedBy, escalates: b.escalates, parent: b.parent,
           })
           broadcast('workers', {})
           return json(res, 201, w)
@@ -584,7 +585,7 @@ export function createHub(o: HttpOptions): Server {
           return t
         }
         return json(res, 200, ins.store().traces({
-          kind: f('kind'), role: f('role'), engine: f('engine'), model: f('model'), project: f('project'), skill: f('skill'),
+          kind: f('kind'), role: f('role'), engine: f('runtime') ?? f('engine'), model: f('model'), project: f('project'), skill: f('skill'),
           status: f('status'), q: f('q'), before: f('before'), since: time('since'), until: time('until'), limit: Number(q.get('limit')) || undefined,
         }))
       }

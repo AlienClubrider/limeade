@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.3.0",
   "type": "module",
-  "description": "Your assistant, its workers and your chats with Claude Code, Codex and local models, in the browser on your own computer",
+  "description": "An agent control plane on your own computer: your assistant, its workers and your chats with Claude Code, Codex, other ACP runtimes and local models, in the browser",
   "bin": {
     "limeade": "bin/limeade.mjs"
   },

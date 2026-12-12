@@ -10,7 +10,7 @@ import { hub } from './monitor.ts'
 import type { AgentMcpView } from '../app/agent-mcp.ts'
 import type { McpServerStatus } from '../domain/agent-mcp.ts'
 
-const USAGE = `limeade agents: coding agents added by configuration
+const USAGE = `limeade agents: runtimes (coding agents such as Gemini CLI) added by configuration
   limeade agents list [--json]
   limeade agents show <id> [--json]                  what it can do; unsupported features are marked
   limeade agents check (--file <def.json> | --json '<definition>')
@@ -22,7 +22,7 @@ const USAGE = `limeade agents: coding agents added by configuration
   limeade agents mcp <id> set [<server>...]          exactly these (no names: none)
   limeade agents mcp <id> add|remove <server>...
   limeade agents mcp <id> check                      connect to each of its servers and say how it went
---file - reads the definition from stdin. Built-in agents (Claude Code, Codex) are set up in Settings › Agents.`
+--file - reads the definition from stdin. Built-in agents (Claude Code, Codex) are set up in Settings › Runtimes.`
 
 const BOOLEAN = new Set(['test', 'replace', 'prompt'])
 

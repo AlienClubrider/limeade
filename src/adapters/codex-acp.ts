@@ -208,7 +208,7 @@ export function codexFailure(e: { error?: string; stage?: string }, env: NodeJS.
   if (!/authenticat|not logged in|sign in|unauthori[sz]ed|\b401\b/i.test(e.error ?? '')) return undefined
   const cause = codexCause(e.error ?? '')
   if (env.CODEX_API_KEY || env.OPENAI_API_KEY) {
-    return `Codex's provider refused its API key (${cause}). Check the key in Settings › Agents or limeade.env (it wins over the service's environment), then restart Limeade`
+    return `Codex's provider refused its API key (${cause}). Check the key in Settings › Runtimes or limeade.env (it wins over the service's environment), then restart Limeade`
   }
   return `Codex isn't signed in on this box (${cause}): sign in under Settings › Agents, or pick a local model`
 }

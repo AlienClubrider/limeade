@@ -8,7 +8,7 @@ description: Answer questions about how Limeade's Assistant and workers spend th
 
 Limeade records a **trace** for every Assistant turn and every worker job: timed steps (model calls, tools, skills loaded, waits, handoffs) with tokens and context. Insights shows them on **boards** (panels of charts) and a trace viewer. It lives behind Settings › Debug mode in the app; you reach the same data with the command below.
 
-Traces hold no prompt or reply text, only timings, counts and names. Roles, engines, models and skills are whatever names this user's agents report: read them from the data, don't assume any.
+Traces hold no prompt or reply text, only timings, counts and names. Roles, runtimes, models and skills are whatever names this user's agents report: read them from the data, don't assume any.
 
 ## The command
 
@@ -24,7 +24,7 @@ If it says Limeade isn't answering, Limeade isn't running: tell the user. Exit c
 {{limeade}} insights status                   # recording on? how much is kept, since when
 {{limeade}} insights fields                   # every view, its fields, what it can be grouped by, the measures
 {{limeade}} insights query '<query JSON>'     # or @file, or - for stdin; --json for raw numbers
-{{limeade}} insights traces [--kind job|turn] [--role r] [--engine e] [--model m] [--skill s] [--status error] [--q "title words"] [--since 7d] [--limit n]
+{{limeade}} insights traces [--kind job|turn] [--role r] [--runtime r] [--model m] [--skill s] [--status error] [--q "title words"] [--since 7d] [--limit n]
 {{limeade}} insights trace <id>               # one trace as a tree of steps with times and tokens
 {{limeade}} insights boards                   # the boards (overview first)
 {{limeade}} insights board show <id>
@@ -62,7 +62,7 @@ A query reads one **view** and either lists rows or measures groups. Never write
 
 Shape: `{"from": view, "measures": [...], "by": field, "where": {...}, "since": "7d", "limit": 50}`.
 - `measures`: `count`, or `sum|avg|min|max|p50|p90:<number field>`. Leave measures out to list plain rows (pick `fields`).
-- `by`: a grouping such as `role`, `engine`, `model`, `project`, `skill`, `category`, `outcome`, `day`, `hour` (check `fields`).
+- `by`: a grouping such as `role`, `engine` (the runtime), `model`, `project`, `skill`, `category`, `outcome`, `day`, `hour` (check `fields`).
 - `where`: `{"role": "writer"}`, a list for any of several (`{"engine": ["claude","codex"]}`), or a range (`{"durationMs": {"gte": 600000}}`).
 - `since`: `24h`, `7d`, `30d` or an ISO time (default 7 days). Times are ms since epoch and durations are ms; the command prints them readable.
 
@@ -99,7 +99,7 @@ Use p50 for "typical" and p90 for "slow ones", give the count so the user knows 
 ```
 In a trace, look for long `wait` steps (on the user, CI or another worker), slow first output, many model calls with a growing context, and failing tools (`exit`, `ERROR`).
 
-Comparing engines or models: group by `model` (or `engine`) with a `where` on one `role`, so like is compared with like.
+Comparing runtimes or models: group by `model` (or `engine`, the runtime) with a `where` on one `role`, so like is compared with like.
 
 ## Boards
 
@@ -133,7 +133,7 @@ Always pass `--by` (`assistant`, or your role if you're a worker) and `--asked` 
 
 ## Checks and the judge
 
-Every worker job is checked when it ends against **checks**: rules over its trace (did its done report say what's left open, did a test run after the last code edit, a screenshot after a UI edit, limits on time and calls, skills it should load). Results sit with the trace. The **judge** is a model (on the user's own engine, the cheapest by default) that scores a job 1–5 against a rubric; it runs only for roles the user picked or when asked, and it costs tokens, so give the estimate before running it on many jobs. **Thumbs** are the user's own; never set them.
+Every worker job is checked when it ends against **checks**: rules over its trace (did its done report say what's left open, did a test run after the last code edit, a screenshot after a UI edit, limits on time and calls, skills it should load). Results sit with the trace. The **judge** is a model (on the user's own runtime, the cheapest by default) that scores a job 1–5 against a rubric; it runs only for roles the user picked or when asked, and it costs tokens, so give the estimate before running it on many jobs. **Thumbs** are the user's own; never set them.
 
 "Which jobs failed their checks this week?"
 ```

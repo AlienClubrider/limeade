@@ -143,7 +143,7 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
       if (e.stage === 'mcp') return e.error?.startsWith(def.name) ? e.error : `${def.name} can't start with its MCP servers: ${e.error}`
       const lost = e.stage === 'resume' && (e.code === -32002 || /not found|no conversation/i.test(e.error ?? ''))
       if ((e.stage === 'new' || e.stage === 'resume') && def.mcpServers?.length && !lost) {
-        return `${def.name} couldn't open a session with its MCP servers (${def.mcpServers.join(', ')}): ${e.error}. Check them in its MCP servers (Settings › Engines)`
+        return `${def.name} couldn't open a session with its MCP servers (${def.mcpServers.join(', ')}): ${e.error}. Check them in its MCP servers (Settings › Runtimes)`
       }
       if (e.stage === 'model') return `${def.name} couldn't switch model (${e.error})`
       if (e.stage === 'exit' && /ENOENT/.test(e.error ?? '')) return `${def.name}'s command (${def.command}) isn't installed`
@@ -172,7 +172,7 @@ export class RegistryAcp extends AcpTurns {
       r = { ...req, sessionId: null, prompt: withHistory(req.history, req.prompt, def.name) }
     }
     const persona = req.agent ? ((await this.r.persona?.(req.agent)) ?? null) : null
-    if (req.agent && !persona) return { text: '', sessionId: req.sessionId, error: `There's no ${req.agent} agent on this box for ${def.name}: add it on the Agents page` }
+    if (req.agent && !persona) return { text: '', sessionId: req.sessionId, error: `There's no ${req.agent} role on this box for ${def.name}: add it on the Roles page` }
     const instructions = [persona?.trim(), req.appendSystemPrompt?.trim()].filter(Boolean).join('\n\n')
     if (instructions && def.instructions === 'none') {
       return { text: '', sessionId: req.sessionId, error: `${def.name} takes no instructions (its definition says "instructions": "none"), so it can't run as the Assistant or a worker` }

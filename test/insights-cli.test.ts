@@ -28,6 +28,9 @@ const KEY = 'k'.repeat(40)
 test('arguments: words in order, value flags, --json and --text; unknown options are refused', () => {
   assert.deepEqual(parseArgs(['job:w1', '--text', '--json']), { words: ['job:w1'], flags: { text: '1', json: '1' } })
   assert.deepEqual(parseArgs(['--role', 'developer', '--since', '30d']).flags, { role: 'developer', since: '30d' })
+  // --runtime is the new name; --engine still works.
+  assert.deepEqual(parseArgs(['--runtime', 'codex']).flags, { engine: 'codex' })
+  assert.deepEqual(parseArgs(['--engine', 'codex']).flags, { engine: 'codex' })
   assert.throws(() => parseArgs(['--since']), /--since needs a value/)
   assert.throws(() => parseArgs(['--nope']), UsageError)
   assert.deepEqual(jsonArg('{"a":1}', 'x'), { a: 1 })

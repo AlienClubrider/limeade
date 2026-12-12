@@ -455,7 +455,7 @@ function evaluate(rule: CheckRule, j: CheckedJob): Outcome {
         seen.push(limitWords(f, v))
         if (v > max) over.push(`${limitWords(f, v)} (limit ${limitWords(f, max).replace(/ active$/, '')})`)
       }
-      if (!seen.length) return { result: 'na', reason: 'This engine reports none of these figures', spanId: null }
+      if (!seen.length) return { result: 'na', reason: 'This runtime reports none of these figures', spanId: null }
       return over.length ? { result: 'fail', reason: clipped(over.join(' · '), 120)!, spanId: null } : { result: 'pass', reason: clipped(seen.join(' · '), 120)!, spanId: null }
     }
     case 'parallel': {

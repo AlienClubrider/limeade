@@ -536,7 +536,7 @@ export class Playground extends EventEmitter {
     const c = await this.catalog()
     if (typeof agent !== 'string' || !c.agents.some((a) => a.id === agent)) throw new PlaygroundError(400, 'Pick an agent')
     const e = c.engines.find((x) => x.id === engine)
-    if (!e) throw new PlaygroundError(400, `Unknown engine ${engine}`)
+    if (!e) throw new PlaygroundError(400, `Unknown runtime ${engine}`)
     if (!e.models.some((m) => m.id === model)) throw new PlaygroundError(400, `${e.label} can't run ${model}`)
     return c
   }
@@ -601,7 +601,7 @@ export class Playground extends EventEmitter {
       })
       return { created: true, test: made }
     }
-    if (this.running.has(id) && fresh) throw new PlaygroundError(409, 'Wait for the reply, or stop it, before changing the agent or engine')
+    if (this.running.has(id) && fresh) throw new PlaygroundError(409, 'Wait for the reply, or stop it, before changing the agent or runtime')
     if (agent !== t.agent) {
       t.skills = {}
       t.mcps = {}

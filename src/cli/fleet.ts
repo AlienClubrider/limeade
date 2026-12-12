@@ -19,8 +19,8 @@ const WAIT_SECS = 100
 
 const USAGE = `fleet: workers and their records
   Workers:    fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"
-  Assistant:  fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>]
-                [--picked-by <who>] [--escalates <worker>]   (no engine/model: the role's first combo)
+  Assistant:  fleet start <role|-> "<Title>" <folder> <brief-file> [--runtime <id>] [--model <id>]
+                [--picked-by <who>] [--escalates <worker>]   (no runtime/model: the role's first combo)
               fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
               fleet digest | events [--all] | ack [seq] | owed
               fleet task add "<title>" [state] [session] [note] | task set <id> state=… note=… | task list
@@ -162,13 +162,13 @@ async function main(argv: string[]) {
       const opts: Record<string, string> = {}
       const pos: string[] = []
       for (let i = 0; i < a.length; i++) {
-        // --on and --agent are older names for --engine.
-        const flag = { '--model': 'model', '--engine': 'engine', '--on': 'engine', '--agent': 'engine', '--picked-by': 'pickedBy', '--escalates': 'escalates' }[a[i]!]
+        // --engine, --on and --agent are older names for --runtime.
+        const flag = { '--model': 'model', '--runtime': 'engine', '--engine': 'engine', '--on': 'engine', '--agent': 'engine', '--picked-by': 'pickedBy', '--escalates': 'escalates' }[a[i]!]
         if (flag) opts[flag] = a[++i] ?? ''
         else pos.push(a[i]!)
       }
       const [persona, title, folder, briefFile] = pos
-      if (!persona || !title || !folder || !briefFile) fail('usage: fleet start <role|-> "<Title>" <folder> <brief-file> [--engine <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]')
+      if (!persona || !title || !folder || !briefFile) fail('usage: fleet start <role|-> "<Title>" <folder> <brief-file> [--runtime <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]')
       if (!existsSync(briefFile)) fail(`no brief file: ${briefFile}`, 1)
       const w = await hub('POST', '/workers', {
         role: persona, title, folder: resolve(folder), brief: readFileSync(briefFile, 'utf8'),

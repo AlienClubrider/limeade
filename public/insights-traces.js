@@ -416,7 +416,7 @@
       t.llmCalls ? fact(`${t.llmCalls} model call${t.llmCalls === 1 ? '' : 's'}`) : t.toolCalls ? fact(`${t.toolCalls} tool calls`) : null,
       t.tokensOut ? fact(`${TV.tokens(t.tokensOut)} out`) : null,
       ctx ? fact(t.kind === 'turn' ? `context ${ctx}` : ctx) : null,
-      !t.llmCalls && t.toolCalls ? fact('no model detail from this engine') : null,
+      !t.llmCalls && t.toolCalls ? fact('no model detail from this runtime') : null,
     ]
   }
 
@@ -426,7 +426,7 @@
     const fmt = (ms) => new Date(ms).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     return [
       h('div', { class: 'card facts tr-details' },
-        row('Role', roleLabel(t.role)), row('Engine', engineName(t.engine)), row('Model', modelName(t.model)), row('Project', t.project),
+        row('Role', roleLabel(t.role)), row('Runtime', engineName(t.engine)), row('Model', modelName(t.model)), row('Project', t.project),
         row('Started', `${fmt(t.start)}${t.startedBy ? ` · by ${(STARTED[t.startedBy] || t.startedBy).toLowerCase()}` : ''}`),
         row('Took', t.end == null ? 'running' : `${TV.long(t.end - t.start)}${t.waitYouMs ? ` · ${TV.long(t.waitYouMs)} waiting on you` : ''}`),
         row('Outcome', t.outcome ? cap(t.outcome) : null),
@@ -544,7 +544,7 @@
     if (!debugOn()) return section(s.kind === 'TOOL' ? 'Command' : 'Prompt and response', h('div', { class: 'tr-text' }, h('span', { class: 'quiet' }, HIDDEN)))
     if (s.kind === 'LLM') {
       return [parentTurn?.ref ? section('Prompt (last message)', textBox(parentTurn.ref)) : null,
-        section('Response', textBox(s.ref, { empty: 'This engine doesn\'t point to its reply text.' }))]
+        section('Response', textBox(s.ref, { empty: 'This runtime doesn\'t point to its reply text.' }))]
     }
     if (s.kind === 'TOOL') {
       if (s.detail) return section(s.op === 'skill' ? 'Skill' : 'Command', h('div', { class: 'tr-text mono' }, stepLine.maskSecrets(s.detail)))
