@@ -40,7 +40,7 @@ function openInsights(tab = 'boards') {
       if (INS.page === page) { INS.stopTab?.(); INS.stopTab = null; INS.page = null; INS.editing = false }
     }).observe($('#pages'), { childList: true })
     showInsightsTab(tab)
-  })
+  }, { route: ['insights', tab] })
 }
 
 /**
@@ -59,6 +59,7 @@ function showInsightsTab(tab) {
   INS.stopTab?.()
   INS.stopTab = null
   INS.tab = tab
+  setPageRoute(INS.page, ['insights', tab])
   for (const b of INS.page.querySelectorAll('[data-ins-tab]')) {
     b.classList.toggle('on', b.dataset.insTab === tab)
     b.setAttribute('aria-selected', String(b.dataset.insTab === tab))

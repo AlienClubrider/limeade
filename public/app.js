@@ -1193,14 +1193,14 @@ function onLocalEvent(name, d) {
 
 /** Opens a page whose paint runs again on every local-model change while it's open.
  *  Wide windows: a whole page in the main area, like Settings, with Local models lit in the sidebar. */
-function localPage(build) {
+function localPage(build, route = null) {
   openPage((page) => {
     page.classList.add('full-page', 'models-page')
     const paint = build(page)
     localViews.add(paint)
     new MutationObserver((_, obs) => { if (!page.isConnected) { localViews.delete(paint); obs.disconnect() } }).observe($('#pages'), { childList: true })
     paint()
-  })
+  }, { route })
 }
 
 /** Whether the library says this model (or tag) is an embedding model. */
@@ -1258,7 +1258,7 @@ function openLocalModels() {
             svg(ICON.plus), h('div', { class: 'grow' }, 'Add a model'), svg(ICON.chevR)) : null),
       ]), h('div', { class: 'hint' }, 'Models that can use tools work in Claude Code with your files; the rest are marked Chat only. Embedding models power search tools and stay out of the model picker.'), address)
     }
-  })
+  }, ['models'])
 }
 
 function removeModel(m, x) {
@@ -1363,9 +1363,14 @@ const wide = matchMedia('(min-width: 1024px)')
 wide.addEventListener('change', () => { if (wide.matches) closeDrawer() })
 
 const pageStack = []
-/** `fromList`: opened from a row in a list; on a wide window it takes the panel's place instead of stacking. */
-function openPage(build, { fromList = false } = {}) {
+let reopening = false // putting back the pages a reload came back to: their history entries are there already
+/**
+ * `fromList`: opened from a row in a list; on a wide window it takes the panel's place instead of stacking.
+ * `route`: what the page shows, as [kind, ...args] (route.js), so a reload comes back to it; none for editors.
+ */
+function openPage(build, { fromList = false, route = null } = {}) {
   const el = h('div', { class: 'page' })
+  el.route = route
   if (fromList && wide.matches && pageStack.length) {
     for (const p of pageStack.splice(0)) p.remove()
     pageStack.push(el)
@@ -1374,10 +1379,25 @@ function openPage(build, { fromList = false } = {}) {
   } else {
     pageStack.push(el)
     $('#pages').append(el)
-    history.pushState({ page: pageStack.length }, '')
+    if (reopening) history.replaceState({ page: pageStack.length }, '')
+    else history.pushState({ page: pageStack.length }, '')
   }
+  syncRoute()
   build(el)
   return el
+}
+/** A page's tab changed (Insights' Boards/Traces, a job's Timeline/Checks): the URL says so. */
+function setPageRoute(el, route) {
+  el.route = route
+  syncRoute()
+}
+/** The URL's hash follows what's on screen, on the current history entry, so Back, Forward and reload agree. */
+function syncRoute() {
+  const tabArgs = S.tab === 'playground' ? [window.playgroundTestShown?.()] : []
+  const hash = route.format({ tab: S.tab, tabArgs, pages: pageStack.map((p) => p.route) })
+  // A notification's ?tab= or ?item= has been read by now; left in, it would win over the hash on a reload.
+  if (hash !== location.hash || location.search) history.replaceState(history.state, '', location.pathname + hash)
+  try { localStorage.setItem('limeade.route', hash) } catch {}
 }
 function closePage() { if (pageStack.length) history.back() }
 /** Closes the pages stacked over `el` (Insights' tabs close the trace pages over them), keeping `el` open. */
@@ -1389,6 +1409,7 @@ function closePagesAbove(el) {
   for (const p of gone) p.remove()
   pagesClosing = true
   history.go(-gone.length)
+  syncRoute()
 }
 /** Wide: switching pages in the sidebar closes the panel, which belonged to the old list. */
 function closeAllPages() {
@@ -1397,6 +1418,7 @@ function closeAllPages() {
   for (const p of pageStack.splice(0)) p.remove()
   history.go(-n)
   panelClosed()
+  syncRoute()
 }
 /** The panel emptied: no list row is the open one any more. */
 function panelClosed() {
@@ -1418,10 +1440,14 @@ window.addEventListener('popstate', () => {
   if (!drawerRoot.hidden) { drawerRoot.hidden = true; $('#menu').setAttribute('aria-expanded', 'false'); return }
   if ($('#sheet-root').children.length) { $('#sheet-root').replaceChildren(); return }
   if (!pageStack.length && window.playgroundTestPopped?.()) return // an open Playground test: Back returns to its list
+  // Forward, onto a page that was open: put it back from the URL rather than closing one.
+  if (history.state?.page > pageStack.length) return void reopenPages(route.parse(location.hash)?.pages.slice(pageStack.length) || [])
   const top = pageStack.pop()
   if (top) top.remove()
   if (!pageStack.length) panelClosed()
 })
+// Whatever that step did (or skipped), the URL now says what's on screen.
+window.addEventListener('popstate', () => syncRoute())
 // Wide: Esc closes a sheet or dialog, else the side panel (not while typing in it).
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && viewerNav.open) return viewerNav.close()
@@ -1680,7 +1706,7 @@ function openChat(id, fromList = false) {
     }
     paintConvo(V)
     V.load()
-  }, { fromList })
+  }, { fromList, route: ['chat', id] })
 }
 
 /** Machine and folder for a chat. Recent folders first; browse from the current one, or search by name. */
@@ -1853,7 +1879,7 @@ function openWorker(summary, fromList = false) {
       debugOn() ? [h('button', { class: 'btn ghost wide', onclick: () => insightsTraces.openTrace(`job:${w.id}`, { kind: 'job', title: w.title }) }, 'Trace'), h('div', { style: 'height:10px' })] : null,
       h('button', { class: 'btn danger wide', onclick: stop }, 'Stop worker'),
     )
-  }, { fromList })
+  }, { fromList, route: ['worker', summary.id] })
 }
 
 // ---------- Monitors: recurring jobs the Assistant set up; each one a thread of its runs he can reply in ----------
@@ -1983,7 +2009,7 @@ function openMonitor(summary, fromList = false, runId = null) {
     paintConvo(V)
     await V.load()
     refresh()
-  }, { fromList })
+  }, { fromList, route: ['monitor', summary.id] })
 }
 
 /** Run now, pause or resume, and the details (instructions, folder, every run, delete). */
@@ -2073,7 +2099,7 @@ function openMonitorDetails(summary) {
     page.refresh = refresh
     monitorPages.add(page)
     await refresh()
-  })
+  }, { route: ['monitor-details', summary.id] })
 }
 
 /** Straight to one run (from the bell or a notification): the Monitors page, then the monitor's thread at that run. */
@@ -2121,7 +2147,7 @@ function openRun(m, summary) {
     }
     monitorPages.add(page)
     await page.refresh()
-  })
+  }, { route: ['run', m.id, summary.id] })
 }
 
 /** The run's messages as the chat shows them; a running reply shows its updates and what it's doing now. */
@@ -2371,7 +2397,7 @@ function openTool(item, kind = item?.kind, fromList = false) {
 
     paint()
     if (!isNew) await reload()
-  }, { fromList: fromList || !item })
+  }, { fromList: fromList || !item, route: item ? ['tool', kind, item.id] : null })
 }
 
 // ---------- Agents › a role's engines and models: the menu its workers may run on, first = default ----------
@@ -2554,7 +2580,7 @@ function openMirror() {
       } catch (e) { toast(e.message) } finally { working = false; paint() }
     }
     paint()
-  })
+  }, { route: ['mirror'] })
 }
 
 // ---------- Settings ----------
@@ -2751,7 +2777,7 @@ function openSettings() {
       health = S.claudeHealth || health
       paint()
     })
-  }, { fromList: true })
+  }, { fromList: true, route: ['settings'] })
 }
 
 /** Local models › Ollama address: where Ollama is (this computer's by default). */
@@ -2981,7 +3007,7 @@ function openAgentSetup(agentId) {
     watchAgents(page, refresh)
     paint()
     refresh()
-  })
+  }, { route: ['agent-setup', agentId] })
 }
 
 // ---------- Settings › Agents: agents added by configuration (the agent registry) ----------
@@ -3219,7 +3245,7 @@ function openRegistryAgent(id, { autoTest = false } = {}) {
     watchAgents(page, refresh)
     paint()
     refresh().then(() => { if (autoTest && e?.usable) runTest(false) })
-  })
+  }, { route: ['registry-agent', id] })
 }
 
 /** Add or change an agent: a form for the common fields, or the whole definition as JSON. Checked as you type. */
@@ -3427,6 +3453,7 @@ function setTab(tab) {
   if (tab === 'chat') { paintChats(); loadChats(); if (!S.places) loadPlaces().then(paintChats) }
   if (isTool) { if (S.tools) paintToolbox(); else loadTools() }
   paintBadges()
+  syncRoute()
 }
 
 // ---------- the bell: things that need the user ----------
@@ -3745,11 +3772,84 @@ drawer.addEventListener('touchend', () => {
   swipe = null
 })
 
-// Opened from a notification (sw.js navigates to /?open=assistant) or fresh.
+// ---------- coming back to the page a reload left (route.js keeps it in the URL) ----------
+
+/** Lets a run of page openers put their pages back without new history entries. */
+function reopen(open) {
+  reopening = true
+  try { open() } finally { reopening = false }
+  return true
+}
+const found = (p) => p.then((x) => x || null, () => null)
+/**
+ * Each page kind: puts that page back, or says false when what it showed is gone (a deleted worker).
+ * `first`: it's the first page over the list, so on a wide window it opens as the list's panel.
+ */
+const REOPEN = {
+  async worker([id], first) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorker(w, first && S.tab === 'workers')) },
+  async chat([id], first) { const c = await found(api('GET', `/chats/${encodeURIComponent(id)}`)); return c && reopen(() => openChat(id, first && S.tab === 'chat')) },
+  async monitor([id], first) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitor(m, first && S.tab === 'monitors')) },
+  async 'monitor-details'([id]) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitorDetails(m)) },
+  async run([id, runId]) {
+    const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`))
+    return m && (await found(api('GET', `/monitors/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`))) && reopen(() => openRun(m, { id: runId }))
+  },
+  async tool([kind, id], first) {
+    if (!(kind in KIND)) return false
+    if (!S.tools) await loadTools()
+    const item = S.tools?.[kind]?.find((i) => i.id === id)
+    return item && reopen(() => openTool({ ...item, kind }, kind, first && S.tab === kind))
+  },
+  settings: () => reopen(openSettings),
+  models: () => reopen(openLocalModels),
+  mirror: () => reopen(openMirror),
+  'agent-setup': ([id]) => id in AGENT_NAMES && reopen(() => openAgentSetup(id)),
+  'registry-agent': ([id]) => !!id && reopen(() => openRegistryAgent(id)),
+  insights: ([tab]) => reopen(() => openInsights(tab)),
+  async trace([id, tab, focus]) {
+    // A 503 (the trace store is down) still opens: the page offers a retry.
+    const ok = await api('GET', `/insights/traces/${encodeURIComponent(id)}`).then(() => true, (e) => e.status !== 404)
+    return ok && reopen(() => window.insightsTraces.openTrace(id, null, focus || null, tab || 'timeline'))
+  },
+  check: ([id]) => !!id && reopen(() => window.insightsChecks.openCheck(id)),
+  'check-settings': () => reopen(() => window.insightsChecks.openSettings()),
+  async experiment([id]) { return (await found(api('GET', `/insights/experiments/${encodeURIComponent(id)}`))) && reopen(() => window.insightsExperiments.openExperiment(id)) },
+}
+/** Puts these pages back in order; false as soon as one can't come back. */
+async function reopenPages(pages) {
+  for (const [kind, ...args] of pages) {
+    const first = !pageStack.length
+    let ok = false
+    try { ok = !!(await REOPEN[kind]?.(args, first)) } catch {}
+    if (!ok) return false
+  }
+  syncRoute()
+  return true
+}
+/** The page a reload came back to, with what was open over it; the Assistant, quietly, if any of it is gone. */
+async function restoreRoute(r) {
+  history.replaceState(null, '') // a drawer or sheet that was open isn't any more
+  let ok = S.tab === r.tab || (r.tab === 'toolbox' && S.tab === 'skill')
+  if (ok && r.tab === 'playground' && r.tabArgs[0]) ok = await window.reopenPlaygroundTest?.(r.tabArgs[0]) === true
+  if (ok) ok = await reopenPages(r.pages)
+  if (ok) return
+  for (const p of pageStack.splice(0)) p.remove()
+  panelClosed()
+  setTab('assistant')
+}
+
+// Opened from a notification (sw.js navigates to /?open=assistant), from a reload, or fresh.
 const startItem = new URLSearchParams(location.search).get('item')
 const startBell = new URLSearchParams(location.search).has('bell')
 const startChat = new URLSearchParams(location.search).get('chat')
-setTab(new URLSearchParams(location.search).get('tab') || 'assistant')
+const startRoute = route.startFrom({
+  search: location.search,
+  hash: location.hash,
+  standalone: matchMedia('(display-mode: standalone)').matches,
+  saved: (() => { try { return localStorage.getItem('limeade.route') } catch { return '' } })(),
+})
+setTab(startRoute?.tab || new URLSearchParams(location.search).get('tab') || 'assistant')
+if (startRoute) restoreRoute(startRoute)
 if (startChat) { history.replaceState(null, '', '/'); openChatLink(startChat) }
 loadAssistant().then(() => loadInbox()).then(() => {
   if (startBell) { history.replaceState(null, '', '/'); return openBell() }

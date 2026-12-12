@@ -107,7 +107,7 @@
     return h('div', { class: 'ex-bar' + (live ? ' live' : '') }, h('span', { style: `width:${Math.max(2, Math.min(100, frac * 100)).toFixed(1)}%` }))
   }
 
-  function subPage(title, sub, build) {
+  function subPage(title, sub, build, route = null) {
     openPage((page) => {
       page.classList.add('full-page', 'insights-page', 'ex-page')
       const subEl = h('div', { class: 'sub' }, sub || ' ')
@@ -119,7 +119,7 @@
         setTitle: (t) => { bar.querySelector('h1').textContent = t },
         page,
       })
-    })
+    }, { route })
   }
 
   // ---------- 29 + 30: a new experiment ----------
@@ -390,7 +390,7 @@
       }
       const off = onLive(() => { if (!ui.page.isConnected) return off(); load() })
       load()
-    })
+    }, ['experiment', id])
   }
 
   function roleTitle(id) {

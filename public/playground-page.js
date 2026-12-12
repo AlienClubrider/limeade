@@ -186,6 +186,7 @@
   }
 
   function paint() {
+    if (typeof syncRoute === 'function') syncRoute() // an open test is in the URL, so a reload comes back to it
     void ensurePreview()
     paintList()
     paintPanels()
@@ -689,4 +690,12 @@
   window.newPlaygroundTest = newFromList
   /** app.js's popstate asks this when no page is on top: true when Back closed the open test. */
   window.playgroundTestPopped = () => testNav.popped()
+  /** The test on screen (not the list, not a new one not yet sent), for the URL. */
+  window.playgroundTestShown = () => (!P.listing && P.test?.id) || null
+  /** A reload on a test: opens it again, or false when it was deleted. */
+  window.reopenPlaygroundTest = async (id) => {
+    const ok = await api('GET', `/playground/tests/${encodeURIComponent(id)}`).then(() => true, () => false)
+    if (ok) await openTest(id)
+    return ok
+  }
 })()

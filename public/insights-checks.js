@@ -307,7 +307,7 @@
       }
       put(body, tabs, h('div', { class: 'card facts' }, h('div', { class: 'cardrow' }, h('span', { class: 'tr-skel', style: 'width:60%' }))))
       load()
-    })
+    }, { route: ['check', id] })
   }
 
   // ---------- Settings › Debug › Checks and judge ----------
@@ -363,7 +363,7 @@
       }
       put(body, h('div', { class: 'card' }, h('div', { class: 'cardrow' }, h('span', { class: 'tr-skel', style: 'width:60%' }))))
       load()
-    })
+    }, { route: ['check-settings'] })
   }
 
   /** Pick the judge model (null = the cheapest one here). */

@@ -304,7 +304,7 @@
       let jobTab = tab
       const jobTabs = () => h('div', { class: 'seg2 ins-tabs tr-jobtabs', role: 'tablist' },
         [['timeline', 'Timeline'], ['checks', 'Checks'], ['details', 'Details']].map(([id, label]) =>
-          h('button', { role: 'tab', 'aria-selected': String(id === jobTab), class: id === jobTab ? 'on' : '', onclick: () => { jobTab = id; paint() } }, label)))
+          h('button', { role: 'tab', 'aria-selected': String(id === jobTab), class: id === jobTab ? 'on' : '', onclick: () => { jobTab = id; setPageRoute(page, ['trace', traceId, id, focus]); paint() } }, label)))
 
       let data = null
       let opened = null // the run tapped open below the timeline
@@ -381,7 +381,7 @@
       }
       document.addEventListener('insights', onLive)
       load()
-    })
+    }, { route: ['trace', traceId, tab, focus] })
   }
 
   /** The span and everything under it. */

@@ -17,9 +17,9 @@ const MIME: Record<string, string> = {
   '.ttf': 'font/ttf',
 }
 
-const ASSET = /^\/(app\.js|md\.js|clip\.js|list-width\.js|live-turn\.js|follow\.js|on-screen\.js|composer-draft\.js|monitors\.js|playground\.js|playground-page\.js|board-view\.js|insights\.js|agent-registry\.js|roles\.js|file-view\.js|step-line\.js|trace-view\.js|insights-traces\.js|insights-checks\.js|insights-experiments\.js|playground-assistant-view\.js|playground-assistant\.js|styles\.css|vendor\/(?:marked|purify|highlight)\.js|sw\.js|manifest\.webmanifest|icons\/[a-z0-9-]+\.png|fonts\/[A-Za-z0-9-]+\.(?:woff2|ttf))$/
+const ASSET = /^\/(app\.js|md\.js|clip\.js|list-width\.js|route\.js|live-turn\.js|follow\.js|on-screen\.js|composer-draft\.js|monitors\.js|playground\.js|playground-page\.js|board-view\.js|insights\.js|agent-registry\.js|roles\.js|file-view\.js|step-line\.js|trace-view\.js|insights-traces\.js|insights-checks\.js|insights-experiments\.js|playground-assistant-view\.js|playground-assistant\.js|styles\.css|vendor\/(?:marked|purify|highlight)\.js|sw\.js|manifest\.webmanifest|icons\/[a-z0-9-]+\.png|fonts\/[A-Za-z0-9-]+\.(?:woff2|ttf))$/
 /** "/app.3f9c1e2ab4.js": a script or stylesheet named by a hash of its content. */
-const HASHED = /^\/(app|md|clip|list-width|live-turn|follow|on-screen|composer-draft|monitors|playground|playground-page|board-view|insights|agent-registry|roles|file-view|step-line|trace-view|insights-traces|insights-checks|insights-experiments|playground-assistant-view|playground-assistant|styles)\.[0-9a-f]{10}\.(js|css)$/
+const HASHED = /^\/(app|md|clip|list-width|route|live-turn|follow|on-screen|composer-draft|monitors|playground|playground-page|board-view|insights|agent-registry|roles|file-view|step-line|trace-view|insights-traces|insights-checks|insights-experiments|playground-assistant-view|playground-assistant|styles)\.[0-9a-f]{10}\.(js|css)$/
 
 export function isWebFile(path: string): boolean {
   return path === '/' || path === '/index.html' || ASSET.test(path) || HASHED.test(path)
@@ -52,7 +52,7 @@ export async function sendWebFile(res: ServerResponse, dir: string, path: string
  */
 async function sendShell(res: ServerResponse, dir: string) {
   let html = await fs.readFile(join(dir, 'index.html'), 'utf8')
-  for (const name of ['app.js', 'md.js', 'clip.js', 'list-width.js', 'live-turn.js', 'follow.js', 'on-screen.js', 'composer-draft.js', 'monitors.js', 'playground.js', 'playground-page.js', 'board-view.js', 'insights.js', 'agent-registry.js', 'roles.js', 'file-view.js', 'step-line.js', 'trace-view.js', 'insights-traces.js', 'insights-checks.js', 'insights-experiments.js', 'playground-assistant-view.js', 'playground-assistant.js', 'styles.css', 'sw.js']) {
+  for (const name of ['app.js', 'md.js', 'clip.js', 'list-width.js', 'route.js', 'live-turn.js', 'follow.js', 'on-screen.js', 'composer-draft.js', 'monitors.js', 'playground.js', 'playground-page.js', 'board-view.js', 'insights.js', 'agent-registry.js', 'roles.js', 'file-view.js', 'step-line.js', 'trace-view.js', 'insights-traces.js', 'insights-checks.js', 'insights-experiments.js', 'playground-assistant-view.js', 'playground-assistant.js', 'styles.css', 'sw.js']) {
     const data = await fs.readFile(join(dir, name)).catch(() => null)
     if (!data) continue
     const tag = createHash('sha256').update(data).digest('hex').slice(0, 10)
