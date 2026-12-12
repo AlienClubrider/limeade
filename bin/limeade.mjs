@@ -34,7 +34,7 @@ const UNIT_FILE = join(xdg('XDG_CONFIG_HOME', '.config'), 'systemd', 'user', UNI
 const LOG = MAC ? join(HOME, 'Library', 'Logs', 'Limeade', 'limeade.log') : null
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '..')
 /** What the app needs to run; tests, docs and the like stay behind. */
-const APP_FILES = ['package.json', 'npm-shrinkwrap.json', 'bin', 'src', 'public', 'defaults', 'README.md', 'LICENSE']
+const APP_FILES = ['package.json', 'npm-shrinkwrap.json', 'bin', 'src', 'public', 'defaults', 'README.md', 'docs', 'LICENSE']
 
 const say = (line = '') => process.stdout.write(`${line}\n`)
 function die(msg) {

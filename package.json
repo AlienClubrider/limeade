@@ -13,6 +13,7 @@
     "public",
     "defaults",
     "README.md",
+    "docs",
     "LICENSE",
     "npm-shrinkwrap.json"
   ],
