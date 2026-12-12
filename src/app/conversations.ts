@@ -7,14 +7,14 @@ import {
   ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, handoverPrompt, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
-import { childWakeMessage, eventMarker, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
+import { eventMarker, eventsToWake, isHandled, noticeKindFor, noticeTitle, parseEventLine, stillUnhandled, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
 import { DEFAULT_ASSISTANT_MODEL, agentLabel, agentOfEngine, historyFor, isAgent, parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
 import { questionLine, readNeeds, reaskPrompt, type InboxItem } from '../domain/inbox.ts'
 import { MAX_FILE_BYTES, attachmentIds, type Attachment, type StoredAttachment } from '../domain/attachments.ts'
 import { DEFAULT_MACHINE, machines, type Where } from '../domain/places.ts'
 import type {
   ApprovalDecision, ApprovalRequest, AttachmentStore, ChatStore, EngineEvent, FleetLog, FleetModeStore, HomeFolders, InboxStore, KeyValue, Notice, NoticeLog, OneShot, Steer, TraceSignal, TurnEngine,
-  TurnRequest, TurnResult,
+  TurnRequest, TurnResult, ControlCaller, LimeadeServerFor,
 } from '../ports.ts'
 import { offeredChoices } from '../ports.ts'
 import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
@@ -62,7 +62,7 @@ function fleetNote(f: FleetNotes): string[] {
   }
   return [
     'Hand bigger jobs to workers: other agent sessions that run beside you, each in its own folder. Write the brief to a file first (goal, where, what done looks like, what not to touch), then run `fleet start <role> "<Title>" <folder> <brief-file>` (`-` as the role runs it without one).',
-    "A worker is a role + an engine + a model, fixed for the job. With no `--engine`/`--model` it gets its role's first combo (or yours when the role has none); `limeade roles` lists each role's combos and what each is good for, so pick the cheapest that fits the job with `--engine <id> --model <id>`, and split a job that needs different models into separate workers. When a cheap result fails your check, run `limeade runs set <worker> failed`, then start it again on a bigger combo with `--escalates <worker>`. `limeade runs` shows which combos have worked.",
+    "A worker is a role + a runtime + a model, fixed for the job. With no `--runtime`/`--model` it gets its role's first combo (or yours when the role has none); `limeade roles` lists each role's combos and what each is good for, so pick the cheapest that fits the job with `--runtime <id> --model <id>`, and split a job that needs different models into separate workers. When a cheap result fails your check, run `limeade runs set <worker> failed`, then start it again on a bigger combo with `--escalates <worker>`. `limeade runs` shows which combos have worked.",
     "Workers are the only handed-off work the user can see: they show on Limeade's Workers page. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `fleet start` succeeded, naming the worker.",
     '`fleet list` shows your workers, `fleet show <name>` one worker\'s reports and last reply, `fleet send <name> "<text>"` answers or steers it, `fleet restart <name> ["<text>"]` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `fleet stop <name>` stops it. Track jobs with `fleet task add|set|list`; `fleet digest` shows everything.',
     'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then run `fleet ack`.',
@@ -70,13 +70,28 @@ function fleetNote(f: FleetNotes): string[] {
   ]
 }
 
-export function assistantNote(fleet: FleetNotes | null | undefined): string {
-  return [...APP_NOTE, ...(fleet ? fleetNote(fleet) : [])].join(' ')
+/** How the Assistant reaches its workers through Limeade's own tools (the `limeade` MCP server). */
+const TOOLS_NOTE = [
+  'Hand bigger jobs to workers: other agent sessions that run beside you, each in its own folder. Your tools for them are on the `limeade` MCP server: start one with `worker_start` (role, title, folder and the brief: goal, where, what done looks like, what not to touch).',
+  "A worker is a role + a runtime + a model, fixed for the job. With no `runtime`/`model` it gets its role's first combo (or yours when the role has none); `limeade roles` lists each role's combos and what each is good for, so pick the cheapest that fits the job, and split a job that needs different models into separate workers. When a cheap result fails your check, `worker_stop` it with outcome failed, then start it again on a bigger combo with `escalates` set to that worker. `limeade runs` shows which combos have worked.",
+  "Workers are the only handed-off work the user can see: they show on Limeade's Workers page. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `worker_start` succeeded, naming the worker.",
+  '`workers` lists your workers (with a name: that worker\'s reports and last reply), `worker_send` answers or steers one, `worker_restart` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `worker_stop` stops it. Track jobs with `tasks` and `task_set`, and monitors with `monitors` and `monitor_set`.',
+  'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then call `ack` with the last event number. `worker_send`, `worker_restart` and `worker_stop` ack that worker\'s events as well.',
+  'A message may start with an "Owed:" list: workers waiting on you (a question or block nobody answered, one gone quiet mid-job, one done but not stopped, one paused 4 h+ on a wait that is yours or no one else\'s). Clear each one (`worker_send`, `worker_restart` or `worker_stop`, or ask the user) before you end your turn; `inbox` shows unhandled events and the Owed list.',
+  'Only if the limeade tools are missing, the `fleet` command does the same (`fleet start|send|restart|stop|list|show|owed|ack|task`).',
+]
+
+/** `tools`: this session has Limeade's own tools (the control plane), so it's told those, not the fleet command. */
+export function assistantNote(fleet: FleetNotes | null | undefined, tools = false): string {
+  return [...APP_NOTE, ...(fleet ? (tools && fleet.kind === 'builtin' ? TOOLS_NOTE : fleetNote(fleet)) : [])].join(' ')
 }
 
 /** Put before the first message of a new Assistant session: pick up where the last one left off. */
-export function freshStart(fleet: FleetNotes | null | undefined): string {
+export function freshStart(fleet: FleetNotes | null | undefined, tools = false): string {
   if (!fleet) return ''
+  if (fleet.kind === 'builtin' && tools) {
+    return `(New assistant conversation, reached through Limeade. Before anything else, call \`workers\`, \`inbox\` and \`tasks\`${fleet.handoff ? ` and read ${fleet.handoff}` : ''} to see your workers and jobs so far.)\n\n`
+  }
   if (fleet.kind === 'builtin') {
     return `(New assistant conversation, reached through Limeade. Before anything else, run \`fleet digest\`${fleet.handoff ? ` and read ${fleet.handoff}` : ''} to see your workers and jobs so far.)\n\n`
   }
@@ -98,15 +113,31 @@ export function handoffPrompt(fleet: FleetNotes | null | undefined, percent: num
 /** Said in the thread when the hub started a fresh Assistant session because its context was nearly full. */
 export const HANDED_OFF = 'Context nearly full: a fresh session took over'
 
-/** Told to every worker the hub runs, on top of its persona. */
+const WORKER_JOB = "You are a worker: the user's Assistant started you for one job and reads your reports, reached through Limeade."
+const WORKER_WAITS = [
+  'Nothing wakes you once your turn ends: wait for anything you start (a build, a deploy, CI) in the foreground before you end it, never leave it running in the background.',
+  "You can't start, steer or stop other workers; if the job needs more hands or a different worker, say so with your report.",
+]
+
+/** Told to every worker the hub runs with Limeade's own tools (the control plane), on top of its persona. */
 export const WORKER_NOTE = [
-  "You are a worker: the user's Assistant started you for one job and reads your reports, reached through Limeade.",
+  WORKER_JOB,
+  'Report with your tools on the `limeade` MCP server: `report` working when you start (paused, blocked or failed, with one line why, when you stop for those);',
+  '`ask` with the question when you need an answer (then end your turn; the answer comes as your next message); `done` when the job is finished, with the outcome,',
+  '`left_open` (each unfinished or waiting item and who it waits on; [] for none) and, when the job made something to look at (a file, diagram, page or link), `links` saying where it is: its link or full path.',
+  'Every turn that ends with you stopping work ends with `done`, `ask` or a `report` that isn\'t working. `brief` shows your brief, the Assistant\'s latest message and your last report again (after a restart or compaction).',
+  'Only if you have no limeade tools, report with `fleet status <state> "<one line>"` instead (states: working, paused, needs-decision, blocked, done, failed; a done line ends with `Left open: …` and says where what it made is).',
+  ...WORKER_WAITS,
+].join(' ')
+
+/** Told to a worker that has no control plane (a hub without one): it reports with the fleet command. */
+export const WORKER_CLI_NOTE = [
+  WORKER_JOB,
   'Report with `fleet status <state> "<one line>"` (states: working, paused, needs-decision, blocked, done, failed): working when you start,',
   'needs-decision with the question when you need an answer (then end your turn; the answer comes as your next message), blocked when something stops you,',
   'done with the outcome when the job is finished, failed if you give up. Every turn that ends with you stopping work ends with one of these.',
   'When the job made something to look at (a file, diagram, page or link), your done line says where it is: its link or full path.',
-  'Nothing wakes you once your turn ends: wait for anything you start (a build, a deploy, CI) in the foreground before you end it, never leave it running in the background.',
-  'Workers you start yourself with `fleet start` report to you, not the Assistant: run `fleet wait <name>` to wait for one to report (run it again while it says no news yet), never a sleep loop; check its work with `fleet show <name>`, and `fleet stop <name>` once you are done with it.',
+  ...WORKER_WAITS,
 ].join(' ')
 
 /** Said in the thread when a turn was cut off by the hub stopping or restarting (one that couldn't outlive it). */
@@ -190,6 +221,8 @@ interface Deps {
   machineName?: string
   /** How the Assistant reaches workers (and is told so); none: it has no workers. */
   fleetNotes?: FleetNotes | null
+  /** Limeade's own MCP server (the control plane) for the Assistant's and workers' sessions; none: they use the fleet command. */
+  limeadeServer?: LimeadeServerFor
   /** A worker's turn limit (longer than a chat's: a worker may work for hours); the engine's when absent. */
   workerTurnTimeoutMs?: number
   /** Workers' chats send notifications too; off (the default): their news goes only to the Assistant. */
@@ -776,6 +809,17 @@ export class Conversations extends EventEmitter {
     this.owed = header
   }
 
+  /** Events a turn was handed and left unhandled, put once more at the top of the Assistant's next turn. */
+  private reshow: FleetEvent[] = []
+
+  /** Of these events, the ones the Assistant still hasn't handled (acked, or acted on their worker). */
+  private async unhandled(events: readonly FleetEvent[]): Promise<FleetEvent[]> {
+    if (!events.length) return []
+    const cursor = await this.d.fleet.cursor()
+    const handled = (await this.d.fleet.handled?.()) ?? new Set<number>()
+    return events.filter((e) => !isHandled(e.seq, cursor, handled))
+  }
+
   /** Hands unwoken fleet events to the Assistant, only while the fleet mode is "app". */
   async checkFleet(): Promise<boolean> {
     if ((await this.d.fleetMode.get()) !== 'app') return false
@@ -785,14 +829,6 @@ export class Conversations extends EventEmitter {
     for (const e of events) await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'fleet', eventMarker(e)))
     void this.enqueue(ASSISTANT_ID, 'fleet', wakeMessage(events, ackCommand(this.d.fleetNotes)), events)
     return true
-  }
-
-  /** News from workers a worker started: marked in its chat and handed to it as a turn of its own. */
-  async wakeWorker(id: string, lines: readonly string[]): Promise<void> {
-    const events = lines.map(parseEventLine).filter((e): e is FleetEvent => e !== null)
-    if (!events.length) return
-    for (const e of events) await this.addMessage(id, this.newMessage('event', 'fleet', eventMarker(e)))
-    void this.enqueue(id, 'fleet', childWakeMessage(events), events)
   }
 
   // ---------- turns ----------
@@ -888,6 +924,11 @@ export class Conversations extends EventEmitter {
     if (isAssistant) {
       // Owed work rides on every turn, whatever woke it, so an acked event can't hide it.
       const header = this.owed ? await this.owed().catch(() => '') : ''
+      // Events the last turn was handed and left unhandled: put to it once more, then the owed list's reminders take over.
+      if (this.reshow.length) {
+        const again = stillUnhandled(await this.unhandled(this.reshow.splice(0)).catch(() => []))
+        if (again) prompt = `${again}\n\n${prompt}`
+      }
       if (header) prompt = `${header}\n\n${prompt}`
       // A bare `fleet ack` acks only what a turn has actually been handed (written long before the agent
       // could run it).
@@ -920,9 +961,12 @@ export class Conversations extends EventEmitter {
       const firstPrompt = handover ? handoverPrompt(history, prompt, this.labelOf(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
       const opening = (p: string) => (primer ? `${primer}\n\n${p}` : p)
       trace.tap = this.traceTurn(chat, { key: replyId, at: trace.at, agent, model: parsed.name, source, events, promptId: userMessageId ?? null, asked: source === 'chat' ? said : null, sessionId: session })
+      // Limeade's own tools for this session: the Assistant's, or this worker's (none for plain chats and monitors).
+      const caller: ControlCaller | null = isAssistant ? { kind: 'assistant', slug: 'assistant' } : chat.worker ? { kind: 'worker', slug: chat.worker.slug } : null
+      const controlPlane = caller ? this.d.limeadeServer?.(caller) ?? null : null
       const attempt = (sessionId: string | null) =>
         engine.run({
-          prompt: sessionId ? prompt : isAssistant ? freshStart(fleet) + firstPrompt : opening(firstPrompt),
+          prompt: sessionId ? prompt : isAssistant ? freshStart(fleet, !!controlPlane) + firstPrompt : opening(firstPrompt),
           ...(attachments.length ? { attachments } : {}),
           history: historyFor(parsed.engine, history),
           model: parsed.name,
@@ -931,7 +975,8 @@ export class Conversations extends EventEmitter {
           sessionId,
           ...(!isAssistant && chat.where ? { cwd: chat.where.folder } : {}),
           agent: isAssistant ? 'assistant' : chat.monitor ? chat.monitor.persona : chat.worker?.persona,
-          appendSystemPrompt: isAssistant ? assistantNote(fleet) : chat.worker ? WORKER_NOTE : chat.monitor ? threadNote(chat.title) : undefined,
+          appendSystemPrompt: isAssistant ? assistantNote(fleet, !!controlPlane) : chat.worker ? (controlPlane ? WORKER_NOTE : WORKER_CLI_NOTE) : chat.monitor ? threadNote(chat.title) : undefined,
+          ...(controlPlane ? { controlPlane } : {}),
           ...(isAssistant ? { noSubagents: true } : {}),
           ...(chat.plainChat && parsed.engine === 'local' ? { plainChat: true } : {}),
           ...(chat.worker ? { env: { FLEET_SLUG: chat.worker.slug } } : {}),
@@ -957,6 +1002,8 @@ export class Conversations extends EventEmitter {
       finished = { ...(lost ? await attempt(null) : result), agent: agentOfEngine(key) }
       return finished
     })
+    // Handed events it neither acked nor acted on (send, restart or stop of their worker): once more next turn.
+    if (isAssistant && events.length && !this.closing) this.reshow.push(...(await this.unhandled(events).catch(() => [])))
     const full = context as { used: number; size: number } | null
     if (watchContext && !handingOff && !this.closing && full && nearlyFull(full.used, full.size)) await this.handOff(Math.round((100 * full.used) / full.size))
     return !!finished && !(finished as AgentResult).error

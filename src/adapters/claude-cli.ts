@@ -10,6 +10,7 @@ import { createConnection, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
+import { claudeMcpConfig } from '../domain/agent-mcp.ts'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
 import { LOCAL_ALLOW, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, ContextRequest, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
@@ -118,8 +119,17 @@ export function usageOf(msg: any, calls: Map<string, string>, onUsage: (u: { cal
   }
 }
 
-/** A sandboxed run's MCP config, beside its settings in the turn folder. */
+/** A turn's --mcp-config, beside its settings in the turn folder: a sandboxed run's servers, or Limeade's own. */
 const MCP_FILE = 'mcp.json'
+
+/**
+ * The turn's --mcp-config JSON, or null: a sandboxed run's servers (the only ones it gets), else Limeade's own
+ * control plane (added to the user's servers). The file is private to the turn folder, removed with it.
+ */
+export function turnMcpConfig(req: Pick<TurnRequest, 'sandbox' | 'controlPlane'>): { mcpServers: Record<string, unknown> } | null {
+  if (req.sandbox) return req.sandbox.mcpServers ? { mcpServers: req.sandbox.mcpServers } : null
+  return req.controlPlane ? claudeMcpConfig(req.controlPlane) : null
+}
 
 /** Context in use at a top-level model call's start: its prompt tokens, cached or not. Null for other events. */
 export function contextOf(msg: any): number | null {
@@ -137,11 +147,11 @@ export const SUBAGENT_TOOLS = ['Agent', 'Task'] as const
 
 /** Builds the CLI arguments for one turn. Never bypassPermissions. */
 export function claudeArgs(
-  req: Pick<TurnRequest, 'model' | 'effort' | 'mode' | 'sessionId' | 'agent' | 'appendSystemPrompt' | 'noSubagents' | 'sandbox'>,
+  req: Pick<TurnRequest, 'model' | 'effort' | 'mode' | 'sessionId' | 'agent' | 'appendSystemPrompt' | 'noSubagents' | 'sandbox' | 'controlPlane'>,
   addDirs: readonly string[] = [],
   /** A settings file for the turn (a local model's endpoint): --settings, above the user's own. */
   settingsFile?: string,
-  /** A sandboxed run's MCP servers (--mcp-config), the only ones it gets. */
+  /** The turn's MCP config (turnMcpConfig): a sandboxed run's only servers, or Limeade's own added to the user's. */
   mcpFile?: string,
 ): string[] {
   return [
@@ -162,7 +172,9 @@ export function claudeArgs(
     ...(req.sessionId ? ['--resume', req.sessionId] : []),
     // A sandboxed run: no other folder, no user/project settings (their hooks and allow rules), no MCP servers.
     ...(req.sandbox ? ['--setting-sources', req.sandbox.settingSources ?? '', '--strict-mcp-config'] : addDirs.flatMap((d) => ['--add-dir', d])),
-    ...(req.sandbox && mcpFile ? ['--mcp-config', mcpFile] : []),
+    ...(mcpFile ? ['--mcp-config', mcpFile] : []),
+    // Reporting never waits on an approval.
+    ...(!req.sandbox && req.controlPlane ? ['--allowedTools', `mcp__${req.controlPlane.name}`] : []),
     ...(settingsFile ? ['--settings', settingsFile] : []),
   ]
 }
@@ -232,6 +244,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
   private startTurn(req: TurnRequest, content: Awaited<ReturnType<typeof userContent>>): Promise<TurnResult> {
     const handle = randomUUID()
     const dir = join(this.o.turnsDir, handle)
+    const mcp = turnMcpConfig(req)
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       writeFileSync(join(dir, KEEPER_FILES.first), JSON.stringify({ type: 'user', message: { role: 'user', content } }), { mode: 0o600 })
@@ -241,11 +254,11 @@ export class ClaudeCli implements TurnEngine, OneShot {
       // A file, not inline JSON, so an endpoint key isn't in the process list.
       const settings = turnSettings(req, this.o.endpoint)
       if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
-      if (req.sandbox?.mcpServers) writeFileSync(join(dir, MCP_FILE), JSON.stringify({ mcpServers: req.sandbox.mcpServers }), { mode: 0o600 })
+      if (mcp) writeFileSync(join(dir, MCP_FILE), JSON.stringify(mcp), { mode: 0o600 })
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined)], {
       cwd: req.cwd ?? this.o.cwd,
       // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
       env: req.sandbox

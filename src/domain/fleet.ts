@@ -117,11 +117,11 @@ export function workerSlug(title: string, taken: ReadonlySet<string>): string {
 const ORIGIN = /\s\[([a-z0-9-]+) started by ([a-z0-9-]+)\]$/
 
 /**
- * A worker's event text with its role and who started it ("assistant" for the Assistant, else the worker
- * that ran `fleet start`). At the end, so the state stays first ("done: …") for eventState.
+ * A worker's event text with its role and who started it (always the Assistant now; older lines may name a
+ * worker). At the end, so the state stays first ("done: …") for eventState.
  */
-export function withOrigin(text: string, role: string | null | undefined, parent: string | null | undefined): string {
-  return `${text} [${role || 'worker'} started by ${parent || 'assistant'}]`
+export function withOrigin(text: string, role: string | null | undefined): string {
+  return `${text} [${role || 'worker'} started by assistant]`
 }
 
 /** The role and parent an event line names, if it names them. */
@@ -130,10 +130,52 @@ export function eventOrigin(e: Pick<FleetEvent, 'text'>): { role: string; parent
   return m ? { role: m[1]!, parent: m[2]! } : null
 }
 
-/** What wakes a worker when a worker it started has news (it wasn't in `fleet wait` for it). */
-export function childWakeMessage(events: readonly FleetEvent[]): string {
-  return [
-    '[fleet event] News from workers you started (check the work with `fleet show <name>`; `fleet stop <name>` once you are done with one):',
-    ...events.map((e) => e.line),
-  ].join('\n')
+/** Handled out of order (a worker action on its worker): kept past the cursor until the cursor reaches it. */
+export function isHandled(seq: number, cursor: number, handled: ReadonlySet<number>): boolean {
+  return seq <= cursor || handled.has(seq)
+}
+
+/** Events the Assistant hasn't handled yet (`fleet events`, the inbox). */
+export function unhandledEvents(lines: readonly string[], cursor: number, handled: ReadonlySet<number>): FleetEvent[] {
+  return lines.map(parseEventLine).filter((e): e is FleetEvent => e !== null && !isHandled(e.seq, cursor, handled))
+}
+
+/**
+ * The implicit ack: answering, restarting or stopping a worker handles that worker's events the Assistant
+ * has been handed (up to `delivered`). The cursor moves over every handled event in a row; the rest wait in
+ * `handled` until it gets there. Events it hasn't been handed yet stay news.
+ */
+export function ackWorker(
+  lines: readonly string[], slug: string, cursor: number, delivered: number, handled: ReadonlySet<number>,
+): { cursor: number; handled: number[] } {
+  const events = lines.map(parseEventLine).filter((e): e is FleetEvent => e !== null && e.seq > cursor).sort((a, b) => a.seq - b.seq)
+  const done = new Set([...handled].filter((s) => s > cursor))
+  for (const e of events) if (e.slug === slug && e.seq <= delivered) done.add(e.seq)
+  let next = cursor
+  for (const e of events) {
+    if (!done.has(e.seq)) break
+    next = e.seq
+  }
+  return { cursor: next, handled: [...done].filter((s) => s > next).sort((a, b) => a - b) }
+}
+
+/** Put once more at the top of the Assistant's next turn: what it was handed and did nothing about. */
+export function stillUnhandled(events: readonly FleetEvent[]): string {
+  if (!events.length) return ''
+  return ['[fleet] Still unhandled from your last turn (handle each: answer, restart or stop its worker, or ack):', ...events.map((e) => e.line)].join('\n')
+}
+
+/** Why a worker's turn ended without a report, from the error it ended on (none: it ended normally). */
+export function endReason(error: string | null): string {
+  if (error === null) return 'ended normally'
+  if (/timed out|took longer than/i.test(error)) return 'timed out'
+  if (/hub restarted|exited|exit (?:code )?\d|signal|stopped unexpectedly|lost with an earlier hub|ECONNRESET|EPIPE/i.test(error)) return 'runtime exited'
+  return `failed: ${error.replace(/^That didn't (?:work|finish): /, '').slice(0, 240)}`
+}
+
+/** "stopped without reporting" event text after the kind: the reason, then the tail of its last reply. */
+export function noReportText(reason: string, reply: string): string {
+  const flat = reply.replace(/\s+/g, ' ').trim()
+  const tail = flat.length > 400 ? `…${flat.slice(-400)}` : flat
+  return `${reason}. Last reply: "${tail}"`
 }

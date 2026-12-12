@@ -337,7 +337,8 @@ test('the default Assistant is generic: nothing about one person, box or homelab
   assert.doesNotMatch(text, /homelab|fleet|agent-session|\d+\.\d+\.\d+\.\d+|\.com\b/i)
   const p = personaFromMarkdown('assistant', text)
   assert.equal(p.name, 'assistant')
-  assert.ok(p.description && p.instructions.length < 4000)
+  // Short enough to read in one go (4,400 since the rule on splitting jobs across workers).
+  assert.ok(p.description && p.instructions.length < 4400)
 })
 
 test('a bundled skill is added to both agents, kept up to date, and left alone once the user makes it theirs', async () => {

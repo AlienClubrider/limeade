@@ -41,6 +41,9 @@ export const REMIND_MS = 2 * 60 * 60_000
 export const NUDGE_MS = 60 * 60_000
 export const NUDGE_EVERY_MS = 6 * 60 * 60_000
 
+/** Once per job-turn, when a worker ends a turn without reporting (design §6). */
+export const REPORT_NUDGE = "You ended your turn without calling done, ask or report (or `fleet status` if you don't have those tools). Call one now."
+
 export const NUDGE = "You've been idle 60+ min while working: carry on, and never wait on background monitors; report status."
 
 /**

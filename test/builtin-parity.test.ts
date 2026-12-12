@@ -62,6 +62,8 @@ const idle = (c: Conversations, id: string) => new Promise<void>((resolve) => {
   check()
 })
 const settle = () => new Promise((r) => setTimeout(r, 30))
+/** Waits (up to 3 s) for the hub's own follow-ups, such as the report nudge's turn, to land. */
+const until = async (ok: () => boolean) => { for (let i = 0; i < 300 && !ok(); i++) await settle() }
 
 /** A turn that runs until it's stopped. */
 const hang = (req: TurnRequest) => new Promise<TurnResult>((resolve) => req.signal.addEventListener('abort', () => resolve({ text: '', sessionId: req.sessionId ?? 'w-1' })))
@@ -95,7 +97,9 @@ test("a worker's turns get the long worker limit; a paused report wakes the Assi
     await idle(t.c, w.chatId)
     await settle()
     assert.equal(t.calls[0]!.timeoutMs, 8 * 3600_000)
-    assert.match(t.events().at(-1)!, / watch-prs idle: finished a turn without a status line \[worker started by assistant\]$/)
+    // Nudged once for a report; the nudge's turn said nothing either, so the Assistant hears both replies.
+    await until(() => t.events().length > 0)
+    assert.match(t.events().at(-1)!, / watch-prs stopped without reporting: ended normally\. Last reply: "ok ok" \[worker started by assistant\]$/)
     writeFileSync(join(t.dir, 'quiet'), 'watch-prs\n')
     await t.workers.send('watch-prs', 'next')
     await idle(t.c, w.chatId)
@@ -122,8 +126,8 @@ test("a turn that ends with the worker's last report still saying working is sai
   try {
     const w = await t.workers.start({ persona: '-', title: 'Builder', folder: '/h/dev', brief: 'build' })
     await idle(t.c, w.chatId)
-    await settle()
-    assert.match(t.events().at(-1)!, / builder idle: finished a turn with its last report still saying working \[worker started by assistant\]$/)
+    await until(() => t.events().length > 0)
+    assert.match(t.events().at(-1)!, / builder stopped without reporting: ended normally with its last report still saying working\. Last reply: "I'll report when it finishes I'll report when it finishes" \[worker started by assistant\]$/)
   } finally {
     t.done()
   }
@@ -145,11 +149,10 @@ test('a stuck worker is said once; restart ends its turn and carries on in the s
     assert.equal(stuck.length, 1)
     await t.workers.restart('long-job', '')
     await idle(t.c, w.chatId)
-    await settle()
-    const last = t.calls.at(-1)!
-    assert.equal(last.prompt, CARRY_ON)
-    assert.equal(last.sessionId, 'w-1')
-    assert.equal(t.events().filter((l) => / long-job idle: /.test(l)).length, 1) // the carried-on turn's, not the stopped one's
+    await until(() => t.events().some((l) => / long-job stopped without reporting: /.test(l)))
+    const carried = t.calls.find((r) => r.prompt === CARRY_ON)!
+    assert.equal(carried.sessionId, 'w-1')
+    assert.equal(t.events().filter((l) => / long-job stopped without reporting: /.test(l)).length, 1) // the carried-on turn's, not the stopped one's
     assert.deepEqual((await t.workers.list()).map((x) => x.id), ['long-job'])
   } finally {
     t.done()

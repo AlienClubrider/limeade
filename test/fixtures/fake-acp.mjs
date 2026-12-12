@@ -57,7 +57,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (!msg.method && answers.has(msg.id)) return answers.get(msg.id)(msg.result)
   if (msg.method === 'initialize') {
     // What the hub put in the adapter's environment (Codex's config, which binary it drives).
-    log({ env: { CODEX_CONFIG: process.env.CODEX_CONFIG, CODEX_PATH: process.env.CODEX_PATH, CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE, DD_API_KEY: process.env.DD_API_KEY } })
+    log({ env: { CODEX_CONFIG: process.env.CODEX_CONFIG, CODEX_PATH: process.env.CODEX_PATH, CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE, DD_API_KEY: process.env.DD_API_KEY, LIMEADE_MCP_TOKEN: process.env.LIMEADE_MCP_TOKEN ?? null } })
     return out({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } })
   }
   if (msg.method === 'session/new') return out({ id: msg.id, result: { sessionId: SESSION } })

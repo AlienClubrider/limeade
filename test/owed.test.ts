@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 import { Conversations } from '../src/app/conversations.ts'
 import { HubWorkers } from '../src/app/workers.ts'
 import { FleetDir, HubFleetMode } from '../src/adapters/files.ts'
-import { NUDGE, nudgeDue, owedHeader, owedItems, reminderDue, type OwedWorker } from '../src/domain/owed.ts'
+import { NUDGE, REPORT_NUDGE, nudgeDue, owedHeader, owedItems, reminderDue, type OwedWorker } from '../src/domain/owed.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, Notice, NoticeLog, TurnRequest, TurnResult } from '../src/ports.ts'
 
@@ -221,6 +221,8 @@ test('a worker idle over 60 min while working is restarted with the nudge, once 
   })
   try {
     const wk = await t.workers.start({ persona: '-', title: 'Rebase', folder: '/h/dev', brief: 'b' })
+    // Its turn ends on "working": the hub asks once for a report first (and it says "working" again).
+    while (!t.calls.some((r) => r.prompt === REPORT_NUDGE)) await settle()
     await idle(t.c, wk.chatId)
     await settle()
     const base = t.clock.at

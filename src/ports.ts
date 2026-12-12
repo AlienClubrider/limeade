@@ -118,6 +118,11 @@ export interface TurnRequest {
   /** Extra environment for this turn's agent (a worker's FLEET_SLUG). */
   env?: Record<string, string>
   /**
+   * Limeade's own `limeade` MCP server for this session (the Assistant's tools or a worker's), from
+   * LimeadeServerFor. Every runtime adapter adds it to the session's MCP servers; never set on a sandboxed run.
+   */
+  controlPlane?: import('./domain/agent-mcp.ts').AcpMcpServer
+  /**
    * An experiment run: the engine's settings that turn its OS sandbox on (no network, writes only in cwd,
    * refuses to start without it): Claude Code's --settings, or Codex's whole config. And the whole environment
    * the engine gets (nothing else is inherited), and the skills it leaves out. No user or project settings,
@@ -207,6 +212,8 @@ export interface FleetLog {
   setLastWake(seq: number): Promise<void>
   /** The last event seq actually handed to the Assistant in a turn: a bare `fleet ack` stops there. */
   setDelivered?(seq: number): Promise<void>
+  /** Events handled out of order (past the cursor) by a worker action on their worker. */
+  handled?(): Promise<Set<number>>
 }
 
 export interface FleetModeStore {
@@ -226,10 +233,8 @@ export interface FleetRecords {
   setSeen(slug: string, lines: number): Promise<void>
   /** Workers the user drives himself: no "went idle" events for them. */
   quiet(): Promise<Set<string>>
-  /** News of a worker another worker started: kept for that parent (`fleet wait`), not the Assistant. */
-  addChildEvent(parent: string, child: string, kind: string, text: string): Promise<void>
-  /** A parent's children's news it hasn't had yet (from any child), now marked as had. */
-  takeChildEvents(parent: string): Promise<string[]>
+  /** The implicit ack: the Assistant answered, restarted or stopped this worker, so its handed events are handled. */
+  ackWorker(slug: string): Promise<void>
 }
 
 export interface LocalModels {
@@ -281,8 +286,6 @@ export interface StartWorker {
   pickedBy?: unknown
   /** A worker this one re-runs on a bigger combo: its run becomes escalated and it stops. */
   escalates?: unknown
-  /** The worker that ran `fleet start` (its FLEET_SLUG): it gets this worker's news instead of the Assistant. */
-  parent?: unknown
 }
 
 export interface WorkerSource {
@@ -585,4 +588,47 @@ export interface RunScores {
   judge(traceId: string, o?: { model?: string | null }): Promise<unknown>
   scorecard(traceId: string): Promise<import('./domain/insights-checks.ts').Scorecard | null> | import('./domain/insights-checks.ts').Scorecard | null
   estimate(traceIds: string[], model?: string | null): Promise<import('./domain/insights-checks.ts').JudgeEstimate> | import('./domain/insights-checks.ts').JudgeEstimate
+}
+
+// ---------- The control-plane MCP ----------
+// One `limeade` MCP server for every turn the hub starts: the Assistant gets its toolset, a worker its own.
+// Who calls is known from the token the hub put in that session's server entry, never from an argument.
+
+/** Who is calling the control-plane MCP. The Assistant's slug is always "assistant". */
+export interface ControlCaller {
+  kind: 'assistant' | 'worker'
+  slug: string
+}
+
+/** A worker's report through its MCP tools (report, ask, done): written as a status line and told at once. */
+export type WorkerReport =
+  | { state: 'working' | 'paused' | 'blocked' | 'failed'; text: string }
+  | { state: 'needs-decision'; question: string; options?: string[] }
+  | { state: 'done'; outcome: string; leftOpen: string[]; links?: string[] }
+
+/** HubWorkers.report: what a worker's report tool calls. Returns the status line written. */
+export interface WorkerReports {
+  report(slug: string, r: WorkerReport): Promise<import('./domain/workers.ts').StatusLine>
+}
+
+/**
+ * The `limeade` server entry for one session, in ACP's shape (stdio: every ACP agent takes it). Each runtime
+ * adapter adds it to session.mcpServers; Claude Code's CLI fallback writes it to its --mcp-config file. Null
+ * when the hub has no control plane (tests, sandboxed experiment runs).
+ */
+export type LimeadeServerFor = (caller: ControlCaller) => import('./domain/agent-mcp.ts').AcpMcpServer | null
+
+/** The text of the hub's own event for a worker whose turn ended with no report: "stopped without reporting: …". */
+export const NO_REPORT_EVENT = 'stopped without reporting'
+
+/** What the control plane needs from the fleet folder beyond FleetRecords. */
+export interface ControlRecords {
+  /** Appends one status line for a worker ("<UTC time> <state>: <text>") and returns it. */
+  appendStatus(slug: string, state: string, text: string): Promise<import('./domain/workers.ts').StatusLine>
+  /** events.log's lines, and the Assistant's ack cursor. */
+  lines(): Promise<string[]>
+  cursor(): Promise<number>
+  setCursor(seq: number): Promise<void>
+  /** backlog.tsv, written whole. */
+  setBacklog(text: string): Promise<void>
 }

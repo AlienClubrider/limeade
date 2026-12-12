@@ -4,6 +4,7 @@
 //   backlog.tsv           jobs: id state session title note updated
 //   events.log            what the hub noticed: "<seq> <UTC time> <name> <kind>: <text>"
 //   cursor                the last event the Assistant handled
+//   handled               events past the cursor already handled by a worker action (send, restart, stop)
 //   delivered-seq         the last event the hub handed the Assistant in a turn (a bare `ack` stops there)
 //   notes.md              short notes for the next Assistant
 // Starting, answering and stopping workers goes through the hub ($LIMEADE_HUB, key in $LIMEADE_CONFIG/key).
@@ -11,11 +12,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { parseEventLine } from '../domain/fleet.ts'
+import { parseEventLine, unhandledEvents } from '../domain/fleet.ts'
 import { ScriptSessions } from '../adapters/script-sessions.ts'
-
-/** Under Claude Code's 2-minute default for a shell command, so a plain `fleet wait` is never cut off. */
-const WAIT_SECS = 100
 
 const USAGE = `fleet: workers and their records
   Workers:    fleet status <working|paused|needs-decision|blocked|done|failed> "<one line>"
@@ -24,8 +22,7 @@ const USAGE = `fleet: workers and their records
               fleet list | show <name> | send <name> "<text>" | restart <name> ["<text>"] | stop <name>
               fleet digest | events [--all] | ack [seq] | owed
               fleet task add "<title>" [state] [session] [note] | task set <id> state=… note=… | task list
-  A worker that starts workers gets their news itself (not the Assistant):
-              fleet wait <name> [--timeout <secs>]   (blocks until <name> reports; default ${WAIT_SECS} s, then run it again)
+              (start, send, restart and stop are refused inside a worker: only the Assistant drives workers)
   Moving:     fleet import-scripts [--dry-run] [--only <name>] [--wait <secs>]   (fleet scripts' sessions -> workers)
               fleet export-scripts [--dry-run] [--force]   (workers -> agent-sessions.tsv, to go back)`
 
@@ -93,12 +90,21 @@ async function hub(method: string, path: string, body?: unknown): Promise<any> {
 
 function unread(all = false): string[] {
   const cursor = all ? 0 : Number.parseInt(read(join(F, 'cursor')).trim(), 10) || 0
-  return rows(join(F, 'events.log')).filter((l) => (parseEventLine(l)?.seq ?? 0) > cursor)
+  if (all) return rows(join(F, 'events.log'))
+  // Handled out of order (the Assistant answered, restarted or stopped their worker): not news either.
+  const handled = new Set(rows(join(F, 'handled')).map((n) => Number.parseInt(n, 10)))
+  return unhandledEvents(rows(join(F, 'events.log')), cursor, handled).map((e) => e.line)
 }
+
+/** What only the Assistant (or the user) does: a worker never drives other workers. */
+const ASSISTANT_ONLY = new Set(['start', 'send', 'restart', 'stop'])
 
 async function main(argv: string[]) {
   mkdirSync(join(F, 'status'), { recursive: true, mode: 0o700 })
   const [cmd = 'help', ...a] = argv
+  if (ASSISTANT_ONLY.has(cmd) && env.FLEET_SLUG) {
+    fail(`fleet ${cmd} is for the Assistant: a worker can't start, steer or stop workers. If the job needs that, say so in your report (ask, or fleet status needs-decision).`)
+  }
   switch (cmd) {
     case 'status': {
       const [st = '', ...words] = a
@@ -174,8 +180,6 @@ async function main(argv: string[]) {
         role: persona, title, folder: resolve(folder), brief: readFileSync(briefFile, 'utf8'),
         ...(opts.model ? { model: opts.model } : {}), ...(opts.engine ? { engine: opts.engine } : {}),
         ...(opts.pickedBy ? { pickedBy: opts.pickedBy } : {}), ...(opts.escalates ? { escalates: opts.escalates } : {}),
-        // Run by a worker: it becomes the new worker's parent and hears its news.
-        ...(env.FLEET_SLUG ? { parent: env.FLEET_SLUG } : {}),
       })
       return console.log(`started ${w.id} (${w.role ? `${w.role} · ` : ''}${w.engineLabel ? `${w.engineLabel} · ` : ''}${w.model}) in ${w.dir}`)
     }
@@ -188,11 +192,9 @@ async function main(argv: string[]) {
     case 'list': {
       const { workers } = await hub('GET', '/workers')
       if (!workers.length) return console.log('no workers')
-      for (const w of workers) console.log(`${w.id}  ${w.state}  ${w.title}${w.parent ? ` [started by ${w.parent}]` : ''}: ${w.now}${w.at ? ` (${age(w.at)} ago)` : ''}`)
+      for (const w of workers) console.log(`${w.id}  ${w.state}  ${w.title}: ${w.now}${w.at ? ` (${age(w.at)} ago)` : ''}`)
       return
     }
-    case 'wait':
-      return waitFor(a)
     case 'show': {
       if (!a[0]) fail('usage: fleet show <name>')
       const w = await hub('GET', `/workers/${encodeURIComponent(a[0])}`)
@@ -248,35 +250,6 @@ async function main(argv: string[]) {
     default:
       return console.log(USAGE)
   }
-}
-
-/**
- * `fleet wait <name>`: a worker waits for a worker it started to report (its news comes to the parent,
- * in children/<parent>/<name>.log). Prints the news and marks it had, so it doesn't also wake the parent.
- */
-async function waitFor(a: string[]) {
-  const name = a.find((x, i) => !x.startsWith('--') && a[i - 1] !== '--timeout')
-  const t = a.includes('--timeout') ? Number(a[a.indexOf('--timeout') + 1]) : WAIT_SECS
-  if (!name || !Number.isFinite(t) || t < 0) fail('usage: fleet wait <name> [--timeout <secs>]')
-  const me = env.FLEET_SLUG
-  if (!me || !/^[a-z0-9-]{1,64}$/.test(me)) fail("fleet wait is for a worker waiting on a worker it started (no FLEET_SLUG); the Assistant gets its workers' news as messages")
-  if (!/^[a-z0-9-]{1,64}$/.test(name)) fail(`no worker ${name}`)
-  const log = join(F, 'children', me, `${name}.log`)
-  const seenFile = join(F, 'children', me, `${name}.seen`)
-  const pollMs = Number(env.FLEET_WAIT_POLL_MS) || 3000
-  for (const end = Date.now() + t * 1000; ; await sleep(pollMs)) {
-    const lines = rows(log)
-    const seen = Number.parseInt(read(seenFile).trim(), 10) || 0
-    if (lines.length > seen) {
-      writeFileSync(`${seenFile}.tmp`, `${lines.length}\n`, { mode: 0o600 })
-      renameSync(`${seenFile}.tmp`, seenFile)
-      return lines.slice(seen).forEach((l) => console.log(l))
-    }
-    if (Date.now() >= end) break
-  }
-  const w = await hubTry('GET', `/workers/${encodeURIComponent(name)}`)
-  if (w.error) return console.log(`no news from ${name} (${w.error})`)
-  console.log(`no news from ${name} yet (${w.state}: ${w.now}); run \`fleet wait ${name}\` again`)
 }
 
 const claudeDir = () => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')

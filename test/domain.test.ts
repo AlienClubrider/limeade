@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { afterCut, openMarkdownFrom, turnParts, cliPermissionMode, dropDirectives, dropTags, notificationText, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
-import { childWakeMessage, eventMarker, eventOrigin, eventState, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, parseFleetMode, withOrigin, workerName } from '../src/domain/fleet.ts'
+import { eventMarker, eventOrigin, eventState, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, parseFleetMode, withOrigin, workerName } from '../src/domain/fleet.ts'
 import { errorIsReply } from '../src/domain/chat.ts'
 import { claudeGroup, claudeLabel, historyFor, LOCAL_HISTORY, localGroups, localLabel, parseModelId } from '../src/domain/models.ts'
 import { alwaysLabel, claudeArgs, endpointEnv } from '../src/adapters/claude-cli.ts'
@@ -348,17 +348,18 @@ test('open Markdown at the end of streamed text: where it starts, or the end whe
 })
 
 test("fleet events name the worker's role and who started it, and the state still reads first", () => {
-  const line = `7 2026-12-11T10:00:00Z fmt-tests reported: ${withOrigin('done: all 4 items, tests pass', 'developer', 'tiny-tracker-fmt')}`
-  assert.equal(line, '7 2026-12-11T10:00:00Z fmt-tests reported: done: all 4 items, tests pass [developer started by tiny-tracker-fmt]')
+  const line = `7 2026-12-11T10:00:00Z fmt-tests reported: ${withOrigin('done: all 4 items, tests pass', 'developer')}`
+  assert.equal(line, '7 2026-12-11T10:00:00Z fmt-tests reported: done: all 4 items, tests pass [developer started by assistant]')
   const e = parseEventLine(line)!
   assert.equal(eventState(e), 'done')
-  assert.deepEqual(eventOrigin(e), { role: 'developer', parent: 'tiny-tracker-fmt' })
-  assert.equal(eventMarker(e), 'Fmt tests · developer started by tiny-tracker-fmt: done')
-  // No role and the Assistant as parent; lines from before name neither.
-  const a = parseEventLine(`8 2026-12-11T10:00:00Z quiet-one idle: ${withOrigin('finished a turn without a status line', null, null)}`)!
+  assert.deepEqual(eventOrigin(e), { role: 'developer', parent: 'assistant' })
+  assert.equal(eventMarker(e), 'Fmt tests · developer started by the Assistant: done')
+  // No role; older lines named a worker that started it, or nothing at all.
+  const a = parseEventLine(`8 2026-12-11T10:00:00Z quiet-one idle: ${withOrigin('finished a turn without a status line', null)}`)!
   assert.equal(eventMarker(a), 'Quiet one · worker started by the Assistant: idle')
+  const old = parseEventLine('9 2026-12-11T10:00:00Z fmt-tests reported: done: x [developer started by tiny-tracker-fmt]')!
+  assert.equal(eventMarker(old), 'Fmt tests · developer started by tiny-tracker-fmt: done')
   assert.equal(eventOrigin(parseEventLine('5 2026-11-14T01:00:00Z cc-shop reported: done: shipped [v2]')!), null)
-  assert.match(childWakeMessage([e]), /^\[fleet event\] News from workers you started[^\n]*\n7 .* fmt-tests reported: done: all 4 items/)
 })
 
 test("a failed turn whose error is only its own reply isn't a failure; Claude Code's own failure texts stay failures", () => {

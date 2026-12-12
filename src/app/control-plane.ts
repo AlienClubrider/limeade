@@ -1,0 +1,350 @@
+// The control-plane MCP's hub side: who a token belongs to, the
+// `limeade` server entry each session gets, and what each tool does. The tools only call what the hub
+// already does for `fleet` and `limeade monitor`, with the same checks.
+
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import type { AcpMcpServer } from '../domain/agent-mcp.ts'
+import { handleRpc, type ToolResult } from '../domain/control-tools.ts'
+import { addTask, backlogText, parseBacklog, setTask, taskLine } from '../domain/backlog.ts'
+import { parseEventLine, unhandledEvents } from '../domain/fleet.ts'
+import { owedLine, type OwedItem } from '../domain/owed.ts'
+import type { StatusLine, WorkerSummary } from '../domain/workers.ts'
+import type { ControlCaller, ControlRecords, FleetLog, FleetRecords, StartWorker, WorkerReport } from '../ports.ts'
+import { HubError } from './conversations.ts'
+
+// ---------- tokens ----------
+
+/**
+ * A caller's token: "lm1.<payload>.<mac>", the payload naming who it is and (for a worker) its chat, the mac
+ * an HMAC under a secret only the hub reads. Nothing is stored per token: the same caller always gets the
+ * same token (resumed sessions keep working), and a worker's stops working once it's stopped (checked live).
+ */
+export class ControlTokens {
+  private secret: Buffer
+  constructor(secretFile: string) {
+    if (existsSync(secretFile)) this.secret = Buffer.from(readFileSync(secretFile, 'utf8').trim(), 'hex')
+    else {
+      this.secret = randomBytes(32)
+      mkdirSync(dirname(secretFile), { recursive: true, mode: 0o700 })
+      writeFileSync(secretFile, `${this.secret.toString('hex')}\n`, { mode: 0o600 })
+    }
+    if (this.secret.length < 32) throw new Error(`${secretFile} is too short to be the control plane's secret`)
+  }
+
+  private mac(payload: string): string {
+    return createHmac('sha256', this.secret).update(payload).digest('base64url')
+  }
+
+  mint(c: ControlCaller, chatId: string): string {
+    const payload = Buffer.from(JSON.stringify({ k: c.kind, s: c.slug, c: chatId })).toString('base64url')
+    return `lm1.${payload}.${this.mac(payload)}`
+  }
+
+  /** Who the token says it is, when its mac is right; null otherwise. */
+  read(token: string): (ControlCaller & { chatId: string }) | null {
+    const m = /^lm1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token)
+    if (!m) return null
+    const want = Buffer.from(this.mac(m[1]!))
+    const got = Buffer.from(m[2]!)
+    if (want.length !== got.length || !timingSafeEqual(want, got)) return null
+    try {
+      const p = JSON.parse(Buffer.from(m[1]!, 'base64url').toString('utf8'))
+      if ((p.k !== 'assistant' && p.k !== 'worker') || typeof p.s !== 'string' || typeof p.c !== 'string') return null
+      return { kind: p.k, slug: p.s, chatId: p.c }
+    } catch {
+      return null
+    }
+  }
+}
+
+// ---------- the hub's side of each tool ----------
+
+/** What the tools need from the workers (HubWorkers). */
+export interface ControlWorkers {
+  list(): Promise<WorkerSummary[]>
+  get(id: string): Promise<{ id: string; title: string; state: string; engineLabel?: string; model: string; agent: string; dir: string; lines: StatusLine[]; reply: string; chatId: string } | null>
+  start(o: StartWorker): Promise<{ id: string; title: string; dir: string; model: string; engineLabel?: string; role?: string | null }>
+  send(id: string, text: unknown): Promise<void>
+  restart(id: string, text: unknown): Promise<void>
+  stop(id: string): Promise<void>
+  owed(): Promise<OwedItem[]>
+  report(slug: string, r: WorkerReport): Promise<StatusLine>
+  briefOf(slug: string): Promise<{ title: string; brief: string; lastMessage: string | null; lastReport: StatusLine | null; chatId: string } | null>
+  isOpen(slug: string, chatId: string): boolean
+  /** An open worker's chat id, or null. */
+  chatOf(slug: string): string | null
+}
+
+/** What the monitor tools need (app/monitors.ts), with its own checks. */
+export interface ControlMonitors {
+  list(): { id: string; name: string; description: string; agent: string | null; trigger: { text: string }; enabled: boolean; nextRunAt: string | null; lastRun: { status: string; startedAt: string; summary: string } | null }[]
+  get(id: string): { id: string; name: string; description: string; agent: string | null; trigger: { text: string }; enabled: boolean; instructions: string; cwd: string; nextRunAt: string | null; runs: { id: string; status: string; startedAt: string; summary: string }[] }
+  create(b: Record<string, unknown>): Promise<{ id: string; name: string }>
+  update(id: string, b: Record<string, unknown>): Promise<{ id: string; name: string }>
+  remove(id: string): Promise<void>
+  runNow(id: string): Promise<{ id: string }>
+}
+
+export interface ControlPlaneDeps {
+  tokens: ControlTokens
+  workers: ControlWorkers
+  records: FleetRecords & ControlRecords & Pick<FleetLog, 'handled'>
+  monitors?: ControlMonitors | null
+  /** The run log: a stopped worker's outcome (Roles.verdict). */
+  verdict?: (worker: string, outcome: 'failed') => void
+  /** The stdio relay the server entry starts (bin/limeade-mcp.mjs), the node that runs it and the hub's URL. */
+  relay: { node: string; script: string; hub: string }
+  /** The Assistant's chat id. */
+  assistantChat: string
+  now?: () => number
+}
+
+const ONE_LINE = 240
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+const ok = (text: string): ToolResult => ({ text })
+const no = (text: string): ToolResult => ({ text, isError: true })
+const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+
+export class ControlPlane {
+  private d: ControlPlaneDeps
+  constructor(d: ControlPlaneDeps) {
+    this.d = d
+  }
+
+  private iso(): string {
+    return new Date(this.d.now?.() ?? Date.now()).toISOString().replace(/\.\d+Z$/, 'Z')
+  }
+
+  /** The `limeade` server for one session (LimeadeServerFor): null for a worker that isn't open. */
+  serverFor = (c: ControlCaller): AcpMcpServer | null => {
+    const chatId = c.kind === 'assistant' ? this.d.assistantChat : this.d.workers.chatOf(c.slug)
+    if (!chatId) return null
+    return {
+      name: 'limeade',
+      command: this.d.relay.node,
+      args: [this.d.relay.script],
+      env: [{ name: 'LIMEADE_MCP_TOKEN', value: this.d.tokens.mint(c, chatId) }, { name: 'LIMEADE_HUB', value: this.d.relay.hub }],
+    }
+  }
+
+  /** Who a bearer token belongs to, or null (bad token, or a worker that has since been stopped). */
+  caller(token: string): ControlCaller | null {
+    const t = this.d.tokens.read(token)
+    if (!t) return null
+    if (t.kind === 'assistant') return t.slug === 'assistant' && t.chatId === this.d.assistantChat ? { kind: 'assistant', slug: 'assistant' } : null
+    return this.d.workers.isOpen(t.slug, t.chatId) ? { kind: 'worker', slug: t.slug } : null
+  }
+
+  /** One MCP JSON-RPC message (or a batch) from a caller. */
+  async rpc(caller: ControlCaller, body: unknown): Promise<unknown> {
+    if (Array.isArray(body)) {
+      const out = (await Promise.all(body.map((m) => handleRpc(m, caller, this.call)))).filter(Boolean)
+      return out.length ? out : null
+    }
+    return handleRpc(body, caller, this.call)
+  }
+
+  call = async (c: ControlCaller, name: string, a: Record<string, unknown>): Promise<ToolResult> => {
+    try {
+      return c.kind === 'worker' ? await this.workerTool(c.slug, name, a) : await this.assistantTool(name, a)
+    } catch (err) {
+      return no((err as Error).message)
+    }
+  }
+
+  // ---------- worker tools ----------
+
+  private async workerTool(slug: string, name: string, a: Record<string, unknown>): Promise<ToolResult> {
+    const w = this.d.workers
+    switch (name) {
+      case 'report': {
+        const state = a.state as 'working' | 'paused' | 'blocked' | 'failed'
+        await w.report(slug, { state, text: str(a.text) })
+        return ok(state === 'working' ? 'Recorded. Carry on.' : `Recorded and told the Assistant. ${state === 'failed' ? 'End your turn.' : 'End your turn unless you can go on.'}`)
+      }
+      case 'ask':
+        await w.report(slug, { state: 'needs-decision', question: str(a.question), ...(Array.isArray(a.options) ? { options: a.options as string[] } : {}) })
+        return ok('Asked. End your turn now; the answer comes as your next message.')
+      case 'done': {
+        await w.report(slug, { state: 'done', outcome: str(a.outcome), leftOpen: a.left_open as string[], ...(Array.isArray(a.links) ? { links: a.links as string[] } : {}) })
+        return ok('Recorded and told the Assistant. End your turn.')
+      }
+      case 'brief': {
+        const b = await w.briefOf(slug)
+        if (!b) return no('No such worker')
+        return ok([
+          `# ${b.title}`, '', b.brief,
+          ...(b.lastMessage ? ['', '## Latest message from the Assistant', b.lastMessage] : []),
+          '', `## Your last report: ${b.lastReport ? `${b.lastReport.state}: ${b.lastReport.text}` : 'none yet'}`,
+        ].join('\n'))
+      }
+    }
+    return no(`No tool ${name}`)
+  }
+
+  // ---------- Assistant tools ----------
+
+  private async assistantTool(name: string, a: Record<string, unknown>): Promise<ToolResult> {
+    const w = this.d.workers
+    switch (name) {
+      case 'workers': {
+        if (str(a.worker)) {
+          const v = await w.get(str(a.worker))
+          if (!v) return no(`No worker ${str(a.worker)}`)
+          const reply = v.reply.length > 3000 ? `…${v.reply.slice(-3000)}` : v.reply
+          return ok([
+            `${v.title} (${v.id}): ${v.state}, ${v.engineLabel ? `${v.engineLabel} · ` : ''}${v.model}${v.agent ? ` as ${v.agent}` : ''}, in ${v.dir}`,
+            ...v.lines.map((l) => `  ${l.at} ${l.state}: ${l.text}`),
+            ...(reply ? ['', 'Last reply:', reply] : []),
+          ].join('\n'))
+        }
+        const all = await w.list()
+        return ok(all.length ? all.map((x) => `${x.id}  ${x.state}  ${x.title}: ${clip(x.now, ONE_LINE)}${x.at ? ` (${x.at})` : ''}`).join('\n') : 'No workers.')
+      }
+      case 'worker_start': {
+        const folder = str(a.folder).replace(/^~(?=\/|$)/, homedir())
+        if (!isAbsolute(folder)) return no('folder must be a full path (or start with ~)')
+        const s = await w.start({
+          persona: str(a.role), role: str(a.role), title: str(a.title), folder: resolve(folder), brief: String(a.brief),
+          ...(str(a.runtime) ? { engine: str(a.runtime) } : {}), ...(str(a.model) ? { model: str(a.model) } : {}),
+          ...(str(a.escalates) ? { escalates: str(a.escalates) } : {}), ...(str(a.picked_by) ? { pickedBy: str(a.picked_by) } : {}),
+        })
+        let task = ''
+        if (str(a.task)) {
+          const tasks = parseBacklog(await this.d.records.backlog())
+          await this.d.records.setBacklog(backlogText(setTask(tasks, str(a.task).replace(/^#/, ''), { worker: s.id, state: 'running' }, this.iso())))
+          task = `; task #${str(a.task).replace(/^#/, '')} is running on it`
+        }
+        return ok(`Started ${s.id} (${s.role ? `${s.role} · ` : ''}${s.engineLabel ? `${s.engineLabel} · ` : ''}${s.model}) in ${s.dir}${task}. Its news comes to you as events.`)
+      }
+      case 'worker_send':
+        await w.send(str(a.worker), a.text)
+        return ok(`Sent to ${str(a.worker)}.`)
+      case 'worker_restart':
+        await w.restart(str(a.worker), a.text)
+        return ok(`Restarted ${str(a.worker)}.`)
+      case 'worker_stop': {
+        const id = str(a.worker)
+        if (!(await w.get(id))) return no(`No worker ${id}`)
+        await w.stop(id)
+        if (a.outcome === 'failed') this.d.verdict?.(id, 'failed')
+        return ok(`Stopped ${id}${a.outcome === 'failed' ? '; its run is marked failed' : ''}.`)
+      }
+      case 'inbox': {
+        const cursor = await this.d.records.cursor()
+        // Not the ones handled by answering, restarting or stopping their worker (the implicit ack) either.
+        const events = unhandledEvents(await this.d.records.lines(), cursor, (await this.d.records.handled?.()) ?? new Set()).map((e) => e.line)
+        const now = this.d.now?.() ?? Date.now()
+        const owed = await w.owed()
+        const last = parseEventLine(events.at(-1) ?? '')?.seq
+        return ok([
+          events.length ? `Unhandled events (handle each, then ack through ${last}):` : 'No unhandled events.',
+          ...events,
+          '',
+          owed.length ? `Owed: ${owed.length} worker${owed.length > 1 ? 's' : ''} waiting on you (oldest first):` : 'Nothing owed.',
+          ...owed.map((i) => `- ${owedLine(i, now)}`),
+        ].join('\n'))
+      }
+      case 'ack': {
+        const newest = parseEventLine((await this.d.records.lines()).at(-1) ?? '')?.seq ?? 0
+        const through = Math.min(Number(a.through), newest)
+        const cursor = await this.d.records.cursor()
+        if (through <= cursor) return ok(`Already handled through ${cursor}.`)
+        await this.d.records.setCursor(through)
+        return ok(`Acked through ${through}${through < newest ? `; ${newest - through} newer event${newest - through > 1 ? 's' : ''} still unhandled` : ''}.`)
+      }
+      case 'tasks': {
+        const tasks = parseBacklog(await this.d.records.backlog())
+        return ok(tasks.length ? tasks.map(taskLine).join('\n') : 'The backlog is empty.')
+      }
+      case 'task_set': {
+        const tasks = parseBacklog(await this.d.records.backlog())
+        const change = {
+          ...(a.title !== undefined ? { title: str(a.title) } : {}), ...(a.state !== undefined ? { state: str(a.state) } : {}),
+          ...(a.worker !== undefined ? { worker: str(a.worker) } : {}), ...(a.note !== undefined ? { note: str(a.note) } : {}),
+        }
+        if (!str(a.id)) {
+          const r = addTask(tasks, change, this.iso())
+          await this.d.records.setBacklog(backlogText(r.tasks))
+          return ok(`Task #${r.id} added.`)
+        }
+        const id = str(a.id).replace(/^#/, '')
+        await this.d.records.setBacklog(backlogText(setTask(tasks, id, change, this.iso())))
+        return ok(`Task #${id} updated.`)
+      }
+      case 'monitors':
+        return this.monitorsTool(str(a.monitor))
+      case 'monitor_set':
+        return this.monitorSet(a)
+    }
+    return no(`No tool ${name}`)
+  }
+
+  private mon(): ControlMonitors {
+    if (!this.d.monitors) throw new HubError(501, 'This hub has no monitors')
+    return this.d.monitors
+  }
+
+  /** An id, or a monitor's name (any case). */
+  private monitorId(word: string): string {
+    if (!word) throw new HubError(400, 'Name the monitor')
+    const all = this.mon().list()
+    const m = all.find((x) => x.id === word) ?? all.find((x) => x.name.toLowerCase() === word.toLowerCase())
+    if (!m) throw new HubError(404, `No monitor "${word}"`)
+    return m.id
+  }
+
+  private monitorsTool(which: string): ToolResult {
+    if (!which) {
+      const all = this.mon().list()
+      return ok(all.length ? all.map((m) => `${m.id}  ${m.enabled ? '' : '[paused] '}${m.name} · ${m.trigger.text}${m.agent ? ` · as ${m.agent}` : ''}${m.description ? ` — ${m.description}` : ''} · ${m.lastRun ? `last: ${m.lastRun.status} ${m.lastRun.startedAt}` : 'never run'}`).join('\n') : 'No monitors yet.')
+    }
+    const m = this.mon().get(this.monitorId(which))
+    return ok([
+      `${m.name} (${m.id})${m.enabled ? '' : ' [paused]'} · ${m.trigger.text}${m.agent ? ` · as ${m.agent}` : ''} · in ${m.cwd}`,
+      ...(m.description ? [m.description] : []),
+      `Next run: ${m.nextRunAt ?? '-'}`,
+      '', 'Instructions:', m.instructions,
+      '', 'Recent runs:', ...(m.runs.length ? m.runs.slice(0, 5).map((r) => `  ${r.id} ${r.status} ${r.startedAt} ${clip(r.summary, ONE_LINE)}`) : ['  none']),
+    ].join('\n'))
+  }
+
+  /** The same fields `limeade monitor add|edit` sends; Monitors checks them as it does for the CLI. */
+  private async monitorSet(a: Record<string, unknown>): Promise<ToolResult> {
+    const m = this.mon()
+    const action = String(a.action)
+    if (action === 'add' || action === 'change') {
+      if (a.when !== undefined && a.check !== undefined) return no('Give when or check, not both')
+      const b: Record<string, unknown> = {}
+      if (a.name !== undefined) b.name = str(a.name)
+      if (a.description !== undefined) b.description = str(a.description)
+      if (a.when !== undefined) b.trigger = { kind: 'schedule', text: str(a.when) }
+      if (a.check !== undefined) b.trigger = { kind: 'check', command: str(a.check), ...(str(a.every) ? { every: str(a.every) } : {}) }
+      if (a.instructions !== undefined) b.instructions = String(a.instructions)
+      if (a.role !== undefined) b.agent = str(a.role) === '-' || !str(a.role) ? null : str(a.role)
+      if (a.folder !== undefined) b.cwd = resolve(str(a.folder).replace(/^~(?=\/|$)/, homedir()))
+      if (action === 'add') {
+        const made = await m.create(b)
+        return ok(`Monitor ${made.name} (${made.id}) added.`)
+      }
+      const id = this.monitorId(str(a.monitor))
+      if (!Object.keys(b).length) return no('Nothing to change')
+      const changed = await m.update(id, b)
+      return ok(`Monitor ${changed.name} changed.`)
+    }
+    const id = this.monitorId(str(a.monitor))
+    if (action === 'pause' || action === 'resume') {
+      await m.update(id, { enabled: action === 'resume' })
+      return ok(`Monitor ${id} ${action === 'pause' ? 'paused' : 'resumed'}.`)
+    }
+    if (action === 'run') {
+      const r = await m.runNow(id)
+      return ok(`Monitor ${id} is running (run ${r.id}). Fine runs stay quiet; read it with monitors.`)
+    }
+    await m.remove(id)
+    return ok(`Monitor ${id} removed.`)
+  }
+}

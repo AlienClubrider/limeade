@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Mode } from '../domain/chat.ts'
+import { withControlPlane } from '../domain/agent-mcp.ts'
 import type { TurnRequest } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { AcpTurns, packageEntry, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
@@ -136,12 +137,13 @@ export function codexModels(bin: string): (env: NodeJS.ProcessEnv) => Promise<st
  * developer instructions.
  */
 export function codexSession(
-  req: Pick<TurnRequest, 'cwd' | 'appendSystemPrompt'>, o: { cwd: string; addDirs?: readonly string[] }, persona?: string | null,
+  req: Pick<TurnRequest, 'cwd' | 'appendSystemPrompt' | 'controlPlane'>, o: { cwd: string; addDirs?: readonly string[] }, persona?: string | null,
 ): AcpTurnSpec['session'] {
   const text = [persona?.trim(), req.appendSystemPrompt?.trim()].filter(Boolean).join('\n\n')
   return {
     cwd: req.cwd ?? o.cwd,
-    mcpServers: [],
+    // Limeade's own tools; Codex loads the user's own servers from its config.
+    mcpServers: withControlPlane([], req.controlPlane),
     ...(o.addDirs?.length ? { additionalDirectories: [...o.addDirs] } : {}),
     ...(text ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text }] } } : {}),
   }

@@ -49,8 +49,6 @@ export interface WorkerSummary {
   /** Its model's id ("local:llama3.1-8b") and as people say it. */
   modelId?: string
   modelLabel?: string
-  /** The worker that started it (built-in workers); none when the Assistant did. */
-  parent?: string | null
 }
 
 export interface WorkerDetail extends WorkerSummary {

@@ -94,8 +94,6 @@ export interface WorkerInfo {
   nudgedAt?: string
   /** When the Assistant was last reminded it owes this worker something (ISO). */
   remindedAt?: string
-  /** The worker that started this one (`fleet start` from inside a worker); its news goes there. */
-  parent?: string
 }
 
 /** What it takes to finish a turn the hub started before it restarted. */

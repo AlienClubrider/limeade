@@ -34,6 +34,7 @@ import { homedir } from 'node:os'
 import type { ClaudeHealth } from '../app/claude-health.ts'
 import type { SharedConfig } from '../app/shared-config.ts'
 import type { Monitors } from '../app/monitors.ts'
+import type { ControlPlane } from '../app/control-plane.ts'
 import { InsightsUnavailable, type Insights } from '../app/insights.ts'
 import { traceBatch } from '../domain/trace-batch.ts'
 import { QueryError, VIEWS, VIEW_NAMES, MEASURE_FNS, groupByFields, parseSince } from '../domain/traces.ts'
@@ -67,6 +68,8 @@ export interface HttpOptions {
   /** Skills, agents and MCP servers for Claude Code and Codex together; served here instead of by Toolbox. */
   shared?: SharedConfig | null
   workers: WorkerSource
+  /** The control-plane MCP (POST /mcp), for the sessions the hub starts. */
+  control?: Pick<ControlPlane, 'caller' | 'rpc'> | null
   /** Roles' engine+model menus and the run log (built-in workers). */
   roles?: Roles | null
   /** Recurring, unattended agent jobs (the Monitors page). */
@@ -173,6 +176,22 @@ export function createHub(o: HttpOptions): Server {
       // IP with stale clients); wrong keys are counted, and a client with too many gets 429 while banned.
       // Browsers: a valid Cloudflare Access token for the user's email.
       const bearer = givenKey(req)
+      // The control-plane MCP: a session's own token (never the app key) says who is calling.
+      if (route === '/mcp' && o.control) {
+        if (req.method !== 'POST') return json(res, 405, { error: 'POST JSON-RPC here' })
+        const caller = bearer !== undefined ? o.control.caller(bearer) : null
+        if (!caller) {
+          if (bans.isBanned(client)) throw new HubError(429, 'Too many failed attempts; try later')
+          bans.recordFailure(client)
+          throw new HubError(401, 'Bad or missing control-plane token')
+        }
+        const out = await o.control.rpc(caller, await readJson(req, SMALL))
+        if (out === null) {
+          res.writeHead(202).end()
+          return
+        }
+        return json(res, 200, out)
+      }
       if (bearer !== undefined) {
         if (!keyMatches(bearer, o.key)) {
           if (bans.isBanned(client)) throw new HubError(429, 'Too many failed attempts; try later')
@@ -346,7 +365,7 @@ export function createHub(o: HttpOptions): Server {
           const b = await readJson(req, SMALL)
           const w = await o.workers.start({
             persona: String(b.persona ?? ''), role: b.role, title: b.title, folder: b.folder, brief: b.brief,
-            agent: b.agent, engine: b.runtime ?? b.engine, model: b.model, pickedBy: b.pickedBy, escalates: b.escalates, parent: b.parent,
+            agent: b.agent, engine: b.runtime ?? b.engine, model: b.model, pickedBy: b.pickedBy, escalates: b.escalates,
           })
           broadcast('workers', {})
           return json(res, 201, w)

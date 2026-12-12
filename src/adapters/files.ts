@@ -4,9 +4,9 @@
 import { promises as fs, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Chat } from '../domain/chat.ts'
-import { parseEventLine, parseFleetMode, type FleetMode } from '../domain/fleet.ts'
+import { ackWorker, parseEventLine, parseFleetMode, type FleetMode } from '../domain/fleet.ts'
 import { parseStatus, type StatusLine } from '../domain/workers.ts'
-import type { ChatStore, FleetLog, FleetModeStore, FleetRecords, InboxStore, KeyValue, Notice, NoticeLog } from '../ports.ts'
+import type { ChatStore, ControlRecords, FleetLog, FleetModeStore, FleetRecords, InboxStore, KeyValue, Notice, NoticeLog } from '../ports.ts'
 import type { InboxItem } from '../domain/inbox.ts'
 
 async function writeAtomic(path: string, data: string): Promise<void> {
@@ -150,7 +150,7 @@ export class JsonDoc<T> {
 }
 
 /** ~/.claude/fleet: events.log (fleet-watch), cursor (fleet ack), rewake-seq (shared with fleet-rewake), assistant-mode. */
-export class FleetDir implements FleetLog, FleetModeStore, FleetRecords {
+export class FleetDir implements FleetLog, FleetModeStore, FleetRecords, ControlRecords {
   private dir: string
   private appending: Promise<unknown> = Promise.resolve()
   constructor(dir: string) {
@@ -180,42 +180,25 @@ export class FleetDir implements FleetLog, FleetModeStore, FleetRecords {
     return run
   }
 
+  /** One status line, as `fleet status` writes it (the control plane's report tools). */
+  async appendStatus(slug: string, state: string, text: string): Promise<StatusLine> {
+    if (!SAFE_ID.test(slug)) throw new Error('bad worker name')
+    const line = { at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), state, text: text.replace(/\s+/g, ' ').trim() }
+    await fs.mkdir(join(this.dir, 'status'), { recursive: true, mode: 0o700 })
+    await fs.appendFile(join(this.dir, 'status', `${slug}.status`), `${line.at} ${line.state}: ${line.text}\n`, { mode: 0o600 })
+    return line
+  }
+
+  async setCursor(seq: number): Promise<void> {
+    await writeAtomic(join(this.dir, 'cursor'), `${seq}\n`)
+  }
+
+  async setBacklog(text: string): Promise<void> {
+    await writeAtomic(join(this.dir, 'backlog.tsv'), text)
+  }
+
   async seen(slug: string): Promise<number> {
     return readInt(join(this.dir, 'watch', `${slug}.lines`))
-  }
-
-  /**
-   * children/<parent>/<child>.log: a child worker's news, in events.log's line format (numbered per child),
-   * and <child>.seen, how many lines its parent has had (`fleet wait` moves it too).
-   */
-  addChildEvent(parent: string, child: string, kind: string, text: string): Promise<void> {
-    if (!SAFE_ID.test(parent) || !SAFE_ID.test(child)) return Promise.reject(new Error('bad worker name'))
-    const run = this.appending.then(async () => {
-      const dir = join(this.dir, 'children', parent)
-      const file = join(dir, `${child}.log`)
-      const n = ((await readText(file)) ?? '').split('\n').filter(Boolean).length
-      const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
-      await fs.mkdir(dir, { recursive: true, mode: 0o700 })
-      await fs.appendFile(file, `${n + 1} ${at} ${child} ${kind}: ${text.replace(/\s+/g, ' ').trim()}\n`, { mode: 0o600 })
-    })
-    this.appending = run.catch(() => undefined)
-    return run
-  }
-
-  async takeChildEvents(parent: string): Promise<string[]> {
-    if (!SAFE_ID.test(parent)) return []
-    const dir = join(this.dir, 'children', parent)
-    const names = (await fs.readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith('.log')).sort()
-    const out: string[] = []
-    for (const f of names) {
-      const lines = ((await readText(join(dir, f))) ?? '').split('\n').filter(Boolean)
-      const seenFile = join(dir, f.replace(/\.log$/, '.seen'))
-      const seen = await readInt(seenFile)
-      if (lines.length <= seen) continue
-      out.push(...lines.slice(seen))
-      await writeAtomic(seenFile, `${lines.length}\n`)
-    }
-    return out
   }
 
   async setSeen(slug: string, lines: number): Promise<void> {
@@ -242,6 +225,22 @@ export class FleetDir implements FleetLog, FleetModeStore, FleetRecords {
   /** `delivered-seq`: only ever moves forward. */
   async setDelivered(seq: number) {
     if (seq > (await readInt(join(this.dir, 'delivered-seq')))) await writeAtomic(join(this.dir, 'delivered-seq'), `${seq}\n`)
+  }
+  /** `handled`: event numbers past the cursor already handled, one per line. */
+  async handled(): Promise<Set<number>> {
+    const cursor = await this.cursor()
+    return new Set(((await readText(join(this.dir, 'handled'))) ?? '').split('\n').map((l) => Number.parseInt(l, 10)).filter((n) => n > cursor))
+  }
+  ackWorker(slug: string): Promise<void> {
+    const run = this.appending.then(async () => {
+      const cursor = await this.cursor()
+      const delivered = await readInt(join(this.dir, 'delivered-seq'))
+      const next = ackWorker(await this.lines(), slug, cursor, delivered, await this.handled())
+      await writeAtomic(join(this.dir, 'handled'), next.handled.map((n) => `${n}\n`).join(''))
+      if (next.cursor > cursor) await writeAtomic(join(this.dir, 'cursor'), `${next.cursor}\n`)
+    })
+    this.appending = run.catch(() => undefined)
+    return run
   }
   async get(): Promise<FleetMode> {
     return parseFleetMode(await readText(join(this.dir, 'assistant-mode')))

@@ -174,3 +174,43 @@ export function mcpSelectionProblems(raw: unknown, transport: unknown): [string,
   })
   return out
 }
+
+// ---------- Limeade's own `limeade` server (the control plane: the Assistant's and workers' tools) ----------
+
+/** The control plane's server name: Claude Code shows its tools as mcp__limeade__<tool>. */
+export const CONTROL_PLANE = 'limeade'
+/** The env var the control plane's stdio relay reads its caller's token from. */
+export const CONTROL_TOKEN = 'LIMEADE_MCP_TOKEN'
+
+/** A session's MCP servers with the control plane's added (replacing any other server by its name). */
+export function withControlPlane(servers: readonly AcpMcpServer[], controlPlane: AcpMcpServer | null | undefined): AcpMcpServer[] {
+  if (!controlPlane) return [...servers]
+  return [...servers.filter((s) => s.name !== controlPlane.name), controlPlane]
+}
+
+/**
+ * The servers with the control plane's token taken out ("${LIMEADE_MCP_TOKEN}" in its place, filled in by
+ * fillKeys inside the turn), and the token as env for the turn's keeper: so it's never written to a turn file.
+ */
+export function tokenAside(servers: readonly unknown[]): { servers: unknown[]; env: Record<string, string> } {
+  const env: Record<string, string> = {}
+  const out = servers.map((raw) => {
+    const s = raw as { env?: unknown }
+    if (!Array.isArray(s?.env)) return raw
+    return {
+      ...s,
+      env: (s.env as { name: string; value: string }[]).map((p) => {
+        if (p.name !== CONTROL_TOKEN || p.value === `\${${CONTROL_TOKEN}}`) return p
+        env[CONTROL_TOKEN] = String(p.value)
+        return { ...p, value: `\${${CONTROL_TOKEN}}` }
+      }),
+    }
+  })
+  return { servers: out, env }
+}
+
+/** The control plane as Claude Code's --mcp-config JSON. */
+export function claudeMcpConfig(s: AcpMcpServer): { mcpServers: Record<string, unknown> } {
+  if ('url' in s) return { mcpServers: { [s.name]: { type: s.type, url: s.url, headers: Object.fromEntries(s.headers.map((h) => [h.name, h.value])) } } }
+  return { mcpServers: { [s.name]: { type: 'stdio', command: s.command, args: s.args, env: Object.fromEntries(s.env.map((e) => [e.name, e.value])) } } }
+}

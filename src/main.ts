@@ -53,6 +53,8 @@ import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers } from './app/workers.ts'
 import { owedHeader } from './domain/owed.ts'
+import { ControlPlane, ControlTokens } from './app/control-plane.ts'
+import type { LimeadeServerFor } from './ports.ts'
 import { Roles } from './app/roles.ts'
 import { modelList } from './app/model-list.ts'
 import { Monitors } from './app/monitors.ts'
@@ -447,6 +449,8 @@ const traces = new TraceCollector({
 })
 
 const conversations = new Conversations({
+  // Each session's `limeade` server (the control plane, made below once the workers exist).
+  limeadeServer: (c) => limeadeServerFor(c),
   store: new ChatFiles(join(stateDir, 'chats')),
   notices,
   engines: {
@@ -706,8 +710,24 @@ conversations.on('notice', (n) => void pushOut.notice(n))
 conversations.on('approval', (a: { id: string; chatId: string }) => traces.approval(a.chatId, a.id))
 conversations.on('approval_done', (a: { id: string; decision: string }) => traces.approvalDone(a.id, a.decision))
 
+// The control-plane MCP (POST /mcp): one `limeade` server for every session the hub starts, the Assistant's
+// toolset or a worker's, picked by the token in its server entry. Built-in workers only.
+const control = workers instanceof HubWorkers
+  ? new ControlPlane({
+      tokens: new ControlTokens(join(configDir, 'control-secret')),
+      workers,
+      records: fleet,
+      monitors,
+      verdict: (w, outcome) => void roles?.verdict(w, outcome),
+      relay: { node: process.execPath, script: join(appDir, 'bin', 'limeade-mcp.mjs'), hub: `http://127.0.0.1:${port}` },
+      assistantChat: ASSISTANT_ID,
+    })
+  : null
+/** The `limeade` server entry each runtime adapter adds to a session (null: none). */
+const limeadeServerFor: LimeadeServerFor = (c) => control?.serverFor(c) ?? null
 
 createHub({
+  control,
   access,
   devLogin: cfg.devLogin,
   trustedHosts: cfg.trustedHosts,

@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { modeConfig, modeFor, pickMode, withHistory, type AgentDefinition, type Discovered } from '../domain/agent-registry.ts'
 import type { Mode } from '../domain/chat.ts'
 import type { TurnRequest, TurnResult } from '../ports.ts'
-import type { AcpMcpServer } from '../domain/agent-mcp.ts'
+import { withControlPlane, type AcpMcpServer } from '../domain/agent-mcp.ts'
 import { discoveredFrom } from './acp-discovery.ts'
 import { blockHash, initializeParams, negotiate, steeringFor, type SteeringProtocol } from '../domain/steering.ts'
 import { AcpTurns, modeNotice, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
@@ -111,7 +111,7 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
         spec: {
           session: {
             cwd: o.fixedCwd ?? req.cwd ?? o.cwd,
-            mcpServers: mcp.servers,
+            mcpServers: withControlPlane(mcp.servers, req.controlPlane),
             ...(def.instructions === 'session' && instructions ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions }] } } : {}),
             ...(def.sessionMeta ? { _meta: def.sessionMeta } : {}),
           },

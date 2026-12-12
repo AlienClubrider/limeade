@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Conversations, HANDED_OFF, RESTARTED, WORKER_NOTE, assistantNote, freshStart, handoffPrompt, type FleetNotes } from '../src/app/conversations.ts'
+import { Conversations, HANDED_OFF, RESTARTED, WORKER_CLI_NOTE, WORKER_NOTE, assistantNote, freshStart, handoffPrompt, type FleetNotes } from '../src/app/conversations.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { FleetMode } from '../src/domain/fleet.ts'
-import type { ChatStore, Notice, NoticeLog, OneShot, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
+import type { ChatStore, ControlCaller, LimeadeServerFor, Notice, NoticeLog, OneShot, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
 
 /** A server with its own fleet scripts, as the homelab hub is set up. */
 const SCRIPTS: FleetNotes = { kind: 'scripts', fleet: '~/bin/fleet', fleetDir: '~/.claude/fleet', handoff: '~/.claude/handoffs/assistant.md' }
@@ -55,7 +55,7 @@ const fakeFolders = {
   search: async () => [],
 }
 
-function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null; workersNotify?: boolean } = {}) {
+function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null; workersNotify?: boolean; limeadeServer?: LimeadeServerFor } = {}) {
   const store = new MemStore()
   const inbox = new MemInbox()
   const notices = new MemNotices()
@@ -81,6 +81,7 @@ function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngi
     ...(opts.titler ? { titler: opts.titler } : {}),
     fleetNotes: opts.fleetNotes === undefined ? SCRIPTS : opts.fleetNotes,
     ...(opts.workersNotify ? { workersNotify: true } : {}),
+    ...(opts.limeadeServer ? { limeadeServer: opts.limeadeServer } : {}),
   })
   return { c, store, notices, claude, local, fleetState, inbox }
 }
@@ -909,9 +910,13 @@ test('finished work leads with what was made, and says so when it cannot point t
     assert.match(note, /If you can't point to it .* say that plainly .* never just that it's ready/)
   }
   // Workers hand the Assistant where the result is, so it has something to lead with.
-  assert.match(WORKER_NOTE, /your done line says where it is: its link or full path/)
+  assert.match(WORKER_CLI_NOTE, /your done line says where it is: its link or full path/)
+  assert.match(WORKER_NOTE, /`links` saying where it is: its link or full path/)
   const defaults = readFileSync(new URL('../defaults/assistant.md', import.meta.url), 'utf8')
   assert.match(defaults, /When a job made something .* put it first/)
+  // A job with independent parts is split by the Assistant itself, one worker per part (any runtime or model).
+  assert.match(defaults, /Split a job with independent parts yourself: one worker per part \(own worktree and branch\), all started at once with `worker_start`, plus one worker to merge them/)
+  assert.match(defaults, /Keep a truly small change in one worker\. Never hand the splitting to a worker\. Stay within any limit on running workers\./)
   // He never has to open a terminal: the Assistant runs it, or has a helper do it.
   assert.match(defaults, /Never ask the user to run a command or open a terminal; run it yourself or have a helper do it\./)
 })
@@ -927,7 +932,8 @@ test('a worker chat runs as its persona in its folder, told how to report, with 
   assert.equal(call.mode, 'auto')
   assert.equal(call.cwd, '/h/dev/app')
   assert.equal(call.prompt, 'Add a dark theme')
-  assert.equal(call.appendSystemPrompt, WORKER_NOTE)
+  assert.equal(call.appendSystemPrompt, WORKER_CLI_NOTE)
+  assert.equal(call.controlPlane, undefined)
   assert.deepEqual(call.env, { FLEET_SLUG: 'dark-theme' })
   assert.equal(call.noSubagents, undefined) // workers keep their own subagents
   assert.equal(c.get(w.id).title, 'Dark theme')
@@ -1338,4 +1344,47 @@ test('a failed handoff still starts a fresh session', async () => {
   await c.send('assistant', 'two')
   await idle(c, 'assistant')
   assert.equal(codex.calls[2]!.sessionId, null)
+})
+
+const SERVER = (c: ControlCaller) => ({ name: 'limeade', command: '/usr/bin/node', args: ['limeade.mjs', 'mcp'], env: [{ name: 'LIMEADE_MCP_TOKEN', value: `tok-${c.kind}-${c.slug}` }] })
+
+test("with the control plane, a worker's session gets its own limeade server and is told the tools", async () => {
+  const asked: ControlCaller[] = []
+  const { c, claude } = setup({ fleetNotes: { kind: 'builtin' }, limeadeServer: (who) => (asked.push(who), SERVER(who)) })
+  const w = await c.createWorker({ title: 'Dark theme', worker: { slug: 'dark-theme', persona: 'developer' }, folder: '/h/dev/app', brief: 'Add a dark theme' })
+  await idle(c, w.id)
+  const call = claude.calls[0]!
+  assert.deepEqual(asked, [{ kind: 'worker', slug: 'dark-theme' }])
+  assert.deepEqual(call.controlPlane, SERVER({ kind: 'worker', slug: 'dark-theme' }))
+  assert.equal(call.appendSystemPrompt, WORKER_NOTE)
+  for (const tool of ['report', 'ask', 'done', 'brief']) assert.match(WORKER_NOTE, new RegExp(`\`${tool}\``))
+  assert.match(WORKER_NOTE, /`left_open`/)
+  // The fleet command stays only as the fallback, and nothing tells a worker to start workers.
+  assert.match(WORKER_NOTE, /Only if you have no limeade tools, report with `fleet status/)
+  assert.doesNotMatch(WORKER_NOTE + WORKER_CLI_NOTE, /fleet (start|wait|show|stop)/)
+  assert.match(WORKER_NOTE, /You can't start, steer or stop other workers/)
+  // The token is in the server entry only: never in the brief, the note or the environment.
+  assert.doesNotMatch(call.prompt + call.appendSystemPrompt + JSON.stringify(call.env), /tok-/)
+})
+
+test("with the control plane, the Assistant's session gets its server and is told its tools, not the fleet command", async () => {
+  const { c, claude } = setup({ fleetNotes: { kind: 'builtin', handoff: '~/h.md' }, limeadeServer: SERVER })
+  await c.send('assistant', 'hi')
+  await idle(c, 'assistant')
+  const call = claude.calls[0]!
+  assert.deepEqual(call.controlPlane, SERVER({ kind: 'assistant', slug: 'assistant' }))
+  for (const tool of ['worker_start', 'worker_send', 'worker_restart', 'worker_stop', 'workers', 'inbox', 'ack', 'tasks', 'task_set']) {
+    assert.match(call.appendSystemPrompt!, new RegExp(`\`${tool}\``))
+  }
+  assert.match(call.appendSystemPrompt!, /a role \+ a runtime \+ a model/)
+  assert.match(call.appendSystemPrompt!, /only after `worker_start` succeeded/)
+  assert.doesNotMatch(call.appendSystemPrompt!, /fleet start <role>/)
+  assert.match(call.prompt, /^\(New assistant conversation[^)]*call `workers`, `inbox` and `tasks` and read ~\/h.md/)
+  // A hub without the control plane tells it the fleet command, as before.
+  assert.match(assistantNote({ kind: 'builtin' }), /fleet start <role>/)
+  // A plain chat gets no server.
+  const chat = await c.create({ model: 'claude:sonnet' })
+  await c.send(chat.id, 'hello')
+  await idle(c, chat.id)
+  assert.equal(claude.calls.at(-1)!.controlPlane, undefined)
 })

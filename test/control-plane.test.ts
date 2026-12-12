@@ -1,0 +1,289 @@
+// The control-plane MCP: which tools each caller gets, tokens that can't be forged, what each tool does in
+// the hub, and the whole path a runtime takes (the stdio relay -> POST /mcp -> the hub's workers).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AddressInfo } from 'node:net'
+import { ASSISTANT_TOOLS, WORKER_TOOLS, argProblem, askLine, doneLine, handleRpc, mayCall, toolsFor } from '../src/domain/control-tools.ts'
+import { addTask, parseBacklog, setTask, backlogText } from '../src/domain/backlog.ts'
+import { ControlPlane, ControlTokens, type ControlMonitors } from '../src/app/control-plane.ts'
+import { Conversations } from '../src/app/conversations.ts'
+import { HubWorkers } from '../src/app/workers.ts'
+import { FleetDir, HubFleetMode } from '../src/adapters/files.ts'
+import { createHub } from '../src/adapters/http.ts'
+import type { Chat } from '../src/domain/chat.ts'
+import type { ControlCaller, TurnRequest, TurnResult } from '../src/ports.ts'
+
+const W: ControlCaller = { kind: 'worker', slug: 'dark-theme' }
+const A: ControlCaller = { kind: 'assistant', slug: 'assistant' }
+const RELAY = new URL('../bin/limeade-mcp.mjs', import.meta.url).pathname
+
+// ---------- toolsets ----------
+
+test('a worker sees four tools and none that touch other workers; the Assistant sees its own', () => {
+  assert.deepEqual(toolsFor(W).map((t) => t.name), ['report', 'ask', 'done', 'brief'])
+  for (const t of ['worker_start', 'worker_stop', 'worker_send', 'worker_restart', 'ack', 'monitor_set']) assert.equal(mayCall(W, t), false, t)
+  assert.equal(mayCall(A, 'worker_start'), true)
+  assert.equal(mayCall(A, 'done'), false)
+  assert.equal(ASSISTANT_TOOLS.length, 11)
+  assert.ok('picked_by' in ASSISTANT_TOOLS.find((t) => t.name === 'worker_start')!.inputSchema.properties)
+  // Short on purpose: every description is one line.
+  for (const t of [...WORKER_TOOLS, ...ASSISTANT_TOOLS]) assert.ok(t.description.length <= 140, t.name)
+  const worker = JSON.stringify(WORKER_TOOLS)
+  assert.ok(worker.length < 2000, `worker toolset is ${worker.length} chars`)
+})
+
+test('arguments are checked against the tool schema', () => {
+  const done = WORKER_TOOLS.find((t) => t.name === 'done')!
+  assert.equal(argProblem(done, { outcome: 'x' }), 'left_open is required')
+  assert.equal(argProblem(done, { outcome: 'x', left_open: 'none' }), 'left_open must be a list of text')
+  assert.equal(argProblem(done, { outcome: 'x', left_open: [], who: 'assistant' }), 'unknown argument who')
+  assert.equal(argProblem(done, { outcome: 'x', left_open: [] }), null)
+  const report = WORKER_TOOLS.find((t) => t.name === 'report')!
+  assert.match(argProblem(report, { state: 'done', text: 'x' })!, /state must be one of/)
+  const ack = ASSISTANT_TOOLS.find((t) => t.name === 'ack')!
+  assert.equal(argProblem(ack, { through: 1.5 }), 'through must be a whole number')
+})
+
+test('done and ask lines: the hub writes Left open itself', () => {
+  assert.equal(doneLine('Dark theme added.', [], ['/h/a.png']), 'Dark theme added (/h/a.png). Left open: none')
+  assert.equal(doneLine('Shipped', ['store review (Apple)', ' copy (Sam) ']), 'Shipped. Left open: store review (Apple); copy (Sam)')
+  assert.equal(askLine('Blue or green?', ['blue', 'green']), 'Blue or green? Options: blue | green')
+})
+
+test('MCP messages: initialize, tools/list per caller, a refused call, notifications get no answer', async () => {
+  const calls: string[] = []
+  const call = async (_c: ControlCaller, name: string) => { calls.push(name); return { text: 'ok' } }
+  const init: any = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, W, call)
+  assert.equal(init.result.protocolVersion, '2025-03-26')
+  assert.equal(init.result.serverInfo.name, 'limeade')
+  assert.equal(await handleRpc({ jsonrpc: '2.0', method: 'notifications/initialized' }, W, call), null)
+  const list: any = await handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, W, call)
+  assert.equal(list.result.tools.length, 4)
+  const refused: any = await handleRpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'worker_start', arguments: {} } }, W, call)
+  assert.equal(refused.result.isError, true)
+  assert.match(refused.result.content[0].text, /No tool worker_start for a worker/)
+  assert.deepEqual(calls, [])
+  const bad: any = await handleRpc({ jsonrpc: '2.0', id: 4, method: 'resources/list' }, W, call)
+  assert.equal(bad.error.code, -32601)
+})
+
+// ---------- tokens ----------
+
+test('tokens: the same caller always gets the same token, and a changed one is refused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-'))
+  try {
+    const t = new ControlTokens(join(dir, 'secret'))
+    const tok = t.mint(W, 'chat-1')
+    assert.equal(t.mint(W, 'chat-1'), tok)
+    assert.deepEqual(t.read(tok), { kind: 'worker', slug: 'dark-theme', chatId: 'chat-1' })
+    // Same secret after a restart.
+    assert.deepEqual(new ControlTokens(join(dir, 'secret')).read(tok), { kind: 'worker', slug: 'dark-theme', chatId: 'chat-1' })
+    // A worker can't turn its token into the Assistant's: the payload is under the mac.
+    const [, , mac] = tok.split('.')
+    const forged = `lm1.${Buffer.from(JSON.stringify({ k: 'assistant', s: 'assistant', c: 'assistant' })).toString('base64url')}.${mac}`
+    assert.equal(t.read(forged), null)
+    assert.equal(t.read('the-app-key'), null)
+    assert.equal(new ControlTokens(join(dir, 'other')).read(tok), null)
+    assert.equal((readFileSync(join(dir, 'secret'), 'utf8').trim()).length, 64)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('backlog: add, change, and only the 20 newest done are kept', () => {
+  let tasks = parseBacklog('')
+  for (let i = 0; i < 22; i++) tasks = addTask(tasks, { title: `job ${i}` }, `2026-12-12T00:00:${String(i).padStart(2, '0')}Z`).tasks
+  for (let i = 1; i <= 22; i++) tasks = setTask(tasks, String(i), { state: 'done' }, `2026-12-12T01:00:${String(i).padStart(2, '0')}Z`)
+  assert.equal(tasks.length, 20)
+  assert.equal(tasks[0]!.id, '3')
+  const t = addTask(tasks, { title: 'tab\there', worker: 'w-1' }, 'now')
+  assert.equal(t.id, '23')
+  assert.match(backlogText(t.tasks), /\n23\tqueued\tw-1\ttab here\t-\tnow\n$/)
+  assert.throws(() => setTask(tasks, '99', { state: 'done' }, 'now'), /no task #99/)
+})
+
+// ---------- the hub side, end to end ----------
+
+function setup(reply: (req: TurnRequest) => Promise<TurnResult>) {
+  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-'))
+  const records = new FleetDir(dir)
+  const calls: TurnRequest[] = []
+  const engine = { run: async (req: TurnRequest) => { calls.push(req); return reply(req) } }
+  const chats = new Map<string, Chat>()
+  const c = new Conversations({
+    store: { list: () => [...chats.values()], get: (id) => chats.get(id) ?? null, save: async (x) => { chats.set(x.id, structuredClone(x)) }, remove: async (id) => { chats.delete(id) } },
+    notices: { since: () => [], append: async (n) => ({ ...n, seq: 1, at: 'now' }) },
+    engines: { claude: engine, local: engine },
+    fleet: records,
+    fleetMode: new HubFleetMode(),
+    claudeVersions: { get: () => ({}), set: async () => {} },
+    defaultChatModel: 'claude:opus',
+    folders: { home: '/h', resolve: async (p: string) => (p.startsWith('/h/') ? p : null), list: async () => [], search: async () => [] },
+    defaultFolder: '/h/dev',
+    fleetNotes: { kind: 'builtin' },
+  })
+  const workers = new HubWorkers({ conversations: c, records, machine: 'This computer', hasPersona: async (id) => id === 'developer' })
+  const mons: { id: string; name: string; enabled: boolean; b: Record<string, unknown> }[] = []
+  const monitors: ControlMonitors = {
+    list: () => mons.map((m) => ({ id: m.id, name: m.name, description: '', agent: null, trigger: { text: String((m.b.trigger as any)?.text ?? '') }, enabled: m.enabled, nextRunAt: null, lastRun: null })),
+    get: (id) => { const m = mons.find((x) => x.id === id)!; return { id, name: m.name, description: '', agent: null, trigger: { text: 'x' }, enabled: m.enabled, instructions: String(m.b.instructions), cwd: '/h', nextRunAt: null, runs: [] } },
+    create: async (b) => {
+      if (!b.trigger) throw new Error('Give it a schedule or a check')
+      const m = { id: `m${mons.length + 1}`, name: String(b.name), enabled: b.enabled !== false, b }
+      mons.push(m)
+      return m
+    },
+    update: async (id, b) => { const m = mons.find((x) => x.id === id)!; if (b.enabled !== undefined) m.enabled = !!b.enabled; Object.assign(m.b, b); return m },
+    remove: async (id) => { mons.splice(mons.findIndex((x) => x.id === id), 1) },
+    runNow: async () => ({ id: 'r1' }),
+  }
+  const verdicts: string[] = []
+  const cp = new ControlPlane({
+    tokens: new ControlTokens(join(dir, 'secret')), workers, records, monitors, verdict: (w, o) => { verdicts.push(`${w}:${o}`) },
+    relay: { node: process.execPath, script: RELAY, hub: 'http://127.0.0.1:1' }, assistantChat: 'assistant',
+  })
+  // Reports only: a fake turn that ends without one is a "stopped without reporting" event, which isn't what these tests look at.
+  const events = () => { try { return readFileSync(join(dir, 'events.log'), 'utf8').trim().split('\n').filter((l) => / reported: /.test(l)) } catch { return [] } }
+  return { c, workers, records, cp, dir, calls, mons, verdicts, events, done: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+const idle = (c: Conversations, id: string) => new Promise<void>((r) => { const check = () => (c.get(id).busy ? setTimeout(check, 5) : r()); check() })
+const text = (r: { text: string }) => r.text
+
+test('worker tools: a done report is an event at once, with Left open; a stopped worker is told no', async () => {
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }))
+  try {
+    const a = (name: string, args: Record<string, unknown> = {}) => t.cp.call(A, name, args)
+    assert.match(text(await a('worker_start', { role: 'developer', title: 'Dark theme', folder: '/h/dev/app', brief: 'Add a dark theme' })), /^Started dark-theme \(developer · /)
+    await idle(t.c, t.c.workerChats()[0]!.id)
+    const w = (name: string, args: Record<string, unknown> = {}) => t.cp.call(W, name, args)
+    assert.equal(text(await w('report', { state: 'working', text: 'on it' })), 'Recorded. Carry on.')
+    assert.deepEqual(t.events(), []) // working is no news
+    assert.match(text(await w('done', { outcome: 'Dark theme added', left_open: [], links: ['/h/dev/app/shot.png'] })), /End your turn/)
+    // No fleet tick needed.
+    assert.match(t.events()[0]!, / dark-theme reported: done: Dark theme added \(\/h\/dev\/app\/shot\.png\)\. Left open: none \[developer started by assistant\]$/)
+    await t.workers.watch()
+    assert.equal(t.events().length, 1) // the tick doesn't tell it again
+    assert.match(text(await w('brief')), /^# Dark theme\n\nAdd a dark theme\n\n## Your last report: done: Dark theme added/)
+    assert.match(text(await w('ask', { question: 'Blue or green?', options: ['blue', 'green'] })), /End your turn now/)
+    assert.match(t.events()[1]!, /reported: needs-decision: Blue or green\? Options: blue \| green/)
+    // The Assistant's side of it.
+    assert.match(text(await a('workers')), /^dark-theme {2}needs {2}Dark theme: Blue or green\?/)
+    assert.match(text(await a('workers', { worker: 'dark-theme' })), /done: Dark theme added[\s\S]*Last reply:\nok/)
+    const inbox = text(await a('inbox'))
+    assert.match(inbox, /Unhandled events \(handle each, then ack through 3\):\n1 .* stopped without reporting: .*\n2 .*\n3 /)
+    assert.match(inbox, /Owed: 1 worker waiting on you/)
+    assert.equal(text(await a('ack', { through: 2 })), 'Acked through 2; 1 newer event still unhandled.')
+    assert.equal(text(await a('ack', { through: 99 })), 'Acked through 3.')
+    assert.match(text(await a('inbox')), /^No unhandled events\./)
+    assert.equal(text(await a('worker_send', { worker: 'dark-theme', text: 'blue' })), 'Sent to dark-theme.')
+    await idle(t.c, t.c.workerChats()[0]!.id)
+    assert.equal(text(await a('worker_stop', { worker: 'dark-theme', outcome: 'failed' })), 'Stopped dark-theme; its run is marked failed.')
+    assert.deepEqual(t.verdicts, ['dark-theme:failed'])
+    const late = await w('report', { state: 'working', text: 'still here' })
+    assert.equal(late.isError, true)
+    assert.match(late.text, /stopped/)
+    assert.equal((await a('worker_send', { worker: 'nobody', text: 'hi' })).isError, true)
+  } finally {
+    t.done()
+  }
+})
+
+test('the Assistant keeps the backlog and monitors through its tools, with the hub checking them', async () => {
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }))
+  try {
+    const a = (name: string, args: Record<string, unknown> = {}) => t.cp.call(A, name, args)
+    assert.equal(text(await a('tasks')), 'The backlog is empty.')
+    assert.equal(text(await a('task_set', { title: 'Dark theme' })), 'Task #1 added.')
+    assert.match(text(await a('worker_start', { role: '-', title: 'Dark theme', folder: '/h/dev/x', brief: 'go', task: '#1' })), /task #1 is running on it/)
+    assert.match(text(await a('tasks')), /^#1 running Dark theme \| session: dark-theme \| - \| /)
+    assert.equal(text(await a('task_set', { id: '1', state: 'done', note: 'shipped' })), 'Task #1 updated.')
+    assert.equal((await a('task_set', { id: '7', state: 'done' })).isError, true)
+    assert.equal((await a('worker_start', { role: '-', title: 'x', folder: 'relative/dir', brief: 'go' })).isError, true)
+    // Monitors: the hub's own checks answer (here: a missing schedule).
+    const noWhen = await a('monitor_set', { action: 'add', name: 'Morning', instructions: 'do it' })
+    assert.equal(noWhen.isError, true)
+    assert.match(noWhen.text, /schedule or a check/)
+    assert.equal(text(await a('monitor_set', { action: 'add', name: 'Morning', when: 'daily 07:00', instructions: 'do it' })), 'Monitor Morning (m1) added.')
+    assert.deepEqual(t.mons[0]!.b.trigger, { kind: 'schedule', text: 'daily 07:00' })
+    assert.equal((await a('monitor_set', { action: 'add', name: 'Both', when: 'daily 07:00', check: 'ls', instructions: 'x' })).isError, true)
+    assert.equal(text(await a('monitor_set', { action: 'pause', monitor: 'morning' })), 'Monitor m1 paused.')
+    assert.match(text(await a('monitors')), /^m1 {2}\[paused\] Morning · daily 07:00/)
+    assert.match(text(await a('monitors', { monitor: 'm1' })), /Instructions:\ndo it/)
+    assert.match(text(await a('monitor_set', { action: 'run', monitor: 'm1' })), /running \(run r1\)/)
+    assert.equal(text(await a('monitor_set', { action: 'remove', monitor: 'm1' })), 'Monitor m1 removed.')
+    assert.equal((await a('monitor_set', { action: 'pause', monitor: 'gone' })).isError, true)
+  } finally {
+    t.done()
+  }
+})
+
+test('the server entry carries a token naming the caller; a stopped worker gets none and its token stops working', async () => {
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }))
+  try {
+    await t.cp.call(A, 'worker_start', { role: '-', title: 'Dark theme', folder: '/h/dev', brief: 'go' })
+    await idle(t.c, t.c.workerChats()[0]!.id)
+    const entry = t.cp.serverFor(W) as { name: string; command: string; args: string[]; env: { name: string; value: string }[] }
+    assert.equal(entry.name, 'limeade')
+    assert.deepEqual(entry.args, [RELAY])
+    const token = entry.env.find((e) => e.name === 'LIMEADE_MCP_TOKEN')!.value
+    assert.deepEqual(t.cp.caller(token), W)
+    const asst = (t.cp.serverFor(A) as typeof entry).env[0]!.value
+    assert.deepEqual(t.cp.caller(asst), A)
+    assert.equal(t.cp.serverFor({ kind: 'worker', slug: 'nobody' }), null)
+    await t.workers.stop('dark-theme')
+    assert.equal(t.cp.caller(token), null)
+    assert.equal(t.cp.serverFor(W), null)
+  } finally {
+    t.done()
+  }
+})
+
+test('a runtime calls the tools through the stdio relay and POST /mcp; the app key and a bad token get nothing', async () => {
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }))
+  const hub = createHub({
+    key: 'app-key', control: t.cp, conversations: t.c,
+    notices: { since: () => [], append: async (n) => ({ ...n, seq: 1, at: 'now' }) },
+    fleetMode: new HubFleetMode(), localModels: { groups: async () => [] }, claudeVersions: { get: () => ({}), set: async () => {} },
+    toolbox: null, oneShot: { claude: { complete: async () => '' }, local: { complete: async () => '' } },
+    workers: t.workers, version: 'test', log: () => {},
+  })
+  await new Promise<void>((r) => hub.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`
+  try {
+    await t.cp.call(A, 'worker_start', { role: '-', title: 'Dark theme', folder: '/h/dev', brief: 'go' })
+    await idle(t.c, t.c.workerChats()[0]!.id)
+    const token = (t.cp.serverFor(W) as any).env[0].value
+    const post = (key: string, body: unknown) => fetch(`${base}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    assert.equal((await post('app-key', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status, 401)
+    assert.equal((await post(`${token}x`, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status, 401)
+
+    const relay = spawn(process.execPath, [RELAY], { env: { ...process.env, LIMEADE_MCP_TOKEN: token, LIMEADE_HUB: base }, stdio: ['pipe', 'pipe', 'inherit'] })
+    const answers: any[] = []
+    let buf = ''
+    relay.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { answers.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1) } })
+    const send = (m: unknown) => relay.stdin.write(`${JSON.stringify(m)}\n`)
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } })
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'done', arguments: { outcome: 'All set', left_open: ['review (Sam)'] } } })
+    send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'worker_stop', arguments: { worker: 'dark-theme' } } })
+    for (let i = 0; i < 200 && answers.length < 4; i++) await new Promise((r) => setTimeout(r, 10))
+    relay.stdin.end()
+    assert.deepEqual(answers.map((x) => x.id), [1, 2, 3, 4])
+    assert.equal(answers[0].result.serverInfo.name, 'limeade')
+    assert.deepEqual(answers[1].result.tools.map((x: any) => x.name), ['report', 'ask', 'done', 'brief'])
+    assert.equal(answers[2].result.content[0].text, 'Recorded and told the Assistant. End your turn.')
+    assert.equal(answers[3].result.isError, true)
+    assert.match(t.events()[0]!, /dark-theme reported: done: All set\. Left open: review \(Sam\)/)
+    assert.equal((await t.workers.list()).length, 1) // the worker couldn't stop itself
+  } finally {
+    hub.close()
+    hub.closeAllConnections()
+    t.done()
+  }
+})

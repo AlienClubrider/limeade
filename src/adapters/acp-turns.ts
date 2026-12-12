@@ -12,6 +12,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { errorIsReply, stepFor, type Step } from '../domain/chat.ts'
 import type { AgentInputId } from '../domain/steering.ts'
+import { tokenAside } from '../domain/agent-mcp.ts'
 import type { ApprovalDecision, ApprovalRequest, CallTokens, EngineEvent, SteerMessage, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { userContent } from './claude-cli.ts'
@@ -330,7 +331,9 @@ export class AcpTurns implements TurnEngine {
     }
     const handle = this.agent.handlePrefix + randomUUID()
     const dir = join(this.o.turnsDir, handle)
-    const spec: AcpTurnSpec = { sessionId: req.sessionId, ...turn.spec, prompt }
+    // The control plane's token goes to the keeper as env, never into the turn file.
+    const aside = tokenAside(turn.spec.session.mcpServers ?? [])
+    const spec: AcpTurnSpec = { sessionId: req.sessionId, ...turn.spec, session: { ...turn.spec.session, mcpServers: aside.servers }, prompt }
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       writeFileSync(join(dir, KEEPER_FILES.first), JSON.stringify(spec), { mode: 0o600 })
@@ -342,7 +345,7 @@ export class AcpTurns implements TurnEngine {
     }
     const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.adapter.bin, ...this.o.adapter.args], {
       cwd: req.cwd ?? this.o.cwd,
-      env: this.o.bareEnv ?? { ...process.env, ...this.o.keys?.(), ...this.o.env, ...turn.env, ...req.env },
+      env: { ...(this.o.bareEnv ?? { ...process.env, ...this.o.keys?.(), ...this.o.env, ...turn.env, ...req.env }), ...aside.env },
       stdio: 'ignore',
       // Its own process, not tied to the hub: a hub restart leaves it (and the adapter) running.
       detached: true,

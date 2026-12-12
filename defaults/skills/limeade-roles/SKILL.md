@@ -39,21 +39,19 @@ Only use runtimes and models `{{limeade}} runtimes` lists. Never download or pul
 
 ## Starting a worker on a combo
 
-```
-fleet start <role> "<Title>" <folder> <brief-file> [--runtime <id>] [--model <id>] [--picked-by <who>] [--escalates <worker>]
-```
+Start workers with your `worker_start` tool (on the `limeade` MCP server): `role`, `title`, `folder`, `brief`, and optionally `runtime` and `model`.
 
-- No `--runtime`/`--model`: the role's first combo. Name one to pick another; it must be on the role's list.
-- If the combo can't run now (machine asleep, runtime not signed in), `fleet start` fails and says why. Don't quietly switch: pick another of the role's combos on purpose, or tell the user.
+- No `runtime`/`model`: the role's first combo. Name one to pick another; it must be on the role's list.
+- If the combo can't run now (machine asleep, runtime not signed in), `worker_start` fails and says why. Don't quietly switch: pick another of the role's combos on purpose, or tell the user.
 - One worker, one combo. If a job needs different models (say a local model for the summary and a big one for the code), split it into separate workers.
-- `--picked-by user` when the user chose the combo; the default is `assistant`.
+- Only if you have no limeade tools: `fleet start <role> "<Title>" <folder> <brief-file> [--runtime <id>] [--model <id>] [--escalates <worker>]` does the same.
 
 ## Escalating
 
 When a worker on a cheap combo finishes but its result fails your check:
 
-1. `{{limeade}} runs set <worker> failed` (or skip this; escalating marks it).
-2. Start the same job again on a bigger combo from the role's list with `--escalates <worker>`. The first worker stops and its run is marked escalated.
+1. `worker_stop` it with outcome `failed` (or skip this; escalating marks it).
+2. Start the same job again with `worker_start` on a bigger combo from the role's list, with `escalates` set to the first worker. The first worker stops and its run is marked escalated.
 
 ## Which combos work
 

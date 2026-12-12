@@ -10,7 +10,8 @@ import { promisify } from 'node:util'
 import { Conversations } from '../src/app/conversations.ts'
 import { HubWorkers } from '../src/app/workers.ts'
 import { FleetDir, HubFleetMode } from '../src/adapters/files.ts'
-import { workerSlug } from '../src/domain/fleet.ts'
+import { ackWorker, endReason, noReportText, workerSlug } from '../src/domain/fleet.ts'
+import { REPORT_NUDGE } from '../src/domain/owed.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, Notice, NoticeLog, TurnRequest, TurnResult } from '../src/ports.ts'
 
@@ -43,7 +44,9 @@ const folders = {
 }
 
 /** The worker's agent: runs the bundled `fleet` the way a real agent's shell would, with the turn's env. */
-function setup(reply: (req: TurnRequest, fleet: (...args: string[]) => Promise<string>) => Promise<TurnResult>, now?: () => number) {
+function setup(
+  reply: (req: TurnRequest, fleet: (...args: string[]) => Promise<string>) => Promise<TurnResult>, now?: () => number, more: Partial<ConstructorParameters<typeof HubWorkers>[0]> = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'limeade-test-fleet-'))
   const records = new FleetDir(dir)
   const calls: TurnRequest[] = []
@@ -66,7 +69,7 @@ function setup(reply: (req: TurnRequest, fleet: (...args: string[]) => Promise<s
     defaultFolder: '/h/dev',
     fleetNotes: { kind: 'builtin' },
   })
-  const workers = new HubWorkers({ conversations: c, records, machine: 'This computer', hasPersona: async (id) => id === 'developer', ...(now ? { now } : {}) })
+  const workers = new HubWorkers({ conversations: c, records, machine: 'This computer', hasPersona: async (id) => id === 'developer', ...(now ? { now } : {}), ...more })
   return { c, workers, records, dir, calls, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -109,7 +112,7 @@ test('a worker reports done with fleet status; the Assistant is woken with the e
   }
 })
 
-test('a worker turn that ends without a report, or fails, is an event too; a stopped worker leaves the list', async () => {
+test('a worker turn that ends without a report is nudged once, then an event; a failed one is an event at once; a stopped worker leaves the list', async () => {
   let fail = false
   const t = setup(async (req) => (req.env?.FLEET_SLUG ? (fail ? { text: '', sessionId: 'w', error: 'model went away' } : { text: 'hmm', sessionId: 'w' }) : { text: 'ok', sessionId: 'a' }))
   try {
@@ -122,8 +125,11 @@ test('a worker turn that ends without a report, or fails, is an event too; a sto
     await idle(t.c, w.chatId)
     await settle()
     const events = readFileSync(join(t.dir, 'events.log'), 'utf8').trim().split('\n')
-    assert.match(events[0]!, / quiet-one idle: finished a turn without a status line \[worker started by assistant\]$/)
-    assert.match(events[1]!, / quiet-one stopped: the turn failed: .*model went away/)
+    assert.equal(events.length, 2)
+    assert.match(events[0]!, / quiet-one stopped without reporting: ended normally\. Last reply: "hmm hmm" \[worker started by assistant\]$/)
+    assert.match(events[1]!, / quiet-one stopped without reporting: failed: model went away\. Last reply: "" \[worker started by assistant\]$/)
+    // One nudge, for the first turn only: never after a failure.
+    assert.deepEqual(t.c.get(w.chatId).messages.filter((m) => m.role === 'user').map((m) => m.text), ['go', REPORT_NUDGE, 'try again'])
     await t.workers.stop('quiet-one')
     assert.deepEqual(await t.workers.list(), [])
     await assert.rejects(t.workers.send('quiet-one', 'more'), /No such worker/)
@@ -182,90 +188,13 @@ test("a worker the Assistant starts shows on Workers, not in the Chat list; his 
     // Its conversation stays reachable from the worker.
     const detail = await t.workers.get('explain-the-timeline')
     assert.equal(detail?.chatId, w.chatId)
-    assert.deepEqual(t.c.get(w.chatId).messages.map((m) => [m.role, m.text]), [['user', 'explain it'], ['assistant', 'on it']])
+    assert.deepEqual(t.c.get(w.chatId).messages.slice(0, 2).map((m) => [m.role, m.text]), [['user', 'explain it'], ['assistant', 'on it']])
   } finally {
     t.done()
   }
 })
 
-test('a worker started by another worker reports to it (woken when idle), not to the Assistant', async () => {
-  let later = 0
-  const t = setup(async (req, fleet) => {
-    if (req.env?.FLEET_SLUG === 'fmt-tests') {
-      await fleet('status', 'done', 'all 4 items, tests pass')
-      return { text: 'Done.', sessionId: 'c' }
-    }
-    if (req.env?.FLEET_SLUG === 'manager') {
-      if (req.prompt.startsWith('[fleet event]')) await fleet('status', 'done', 'checked the developer\'s work')
-      else await fleet('status', 'paused', 'waiting for fmt-tests')
-      return { text: 'ok', sessionId: 'm' }
-    }
-    return { text: '[quiet] ok', sessionId: 'a' }
-  }, () => Date.now() + later)
-  try {
-    const m = await t.workers.start({ persona: '-', title: 'Manager', folder: '/h/dev', brief: 'plan it' })
-    await idle(t.c, m.chatId)
-    const d = await t.workers.start({ persona: 'developer', title: 'Fmt tests', folder: '/h/dev', brief: 'do it', parent: 'manager' })
-    assert.equal(d.parent, 'manager')
-    await idle(t.c, d.chatId)
-    await t.workers.watch()
-    await settle()
-    await idle(t.c, m.chatId)
-    // The manager was woken with its developer's report, named with its role and parent.
-    const woke = t.calls.filter((c) => c.env?.FLEET_SLUG === 'manager').at(-1)!
-    assert.match(woke.prompt, /^\[fleet event\] News from workers you started.*\n1 \S+ fmt-tests reported: done: all 4 items, tests pass \[developer started by manager\]$/)
-    assert.ok(t.c.get(m.chatId).messages.some((x) => x.role === 'event' && x.text === 'Fmt tests · developer started by manager: done'))
-    await t.workers.watch()
-    // The Assistant hears only from the manager.
-    const events = readFileSync(join(t.dir, 'events.log'), 'utf8').trim().split('\n')
-    assert.ok(events.every((l) => !/^\d+ \S+ fmt-tests /.test(l)), events.join('\n'))
-    assert.match(events.at(-1)!, / manager reported: done: checked the developer's work \[worker started by assistant\]$/)
-    assert.deepEqual((await t.workers.list()).map((w) => [w.id, w.parent]).sort(), [['fmt-tests', 'manager'], ['manager', null]])
-    // A done worker the manager hasn't stopped is the manager's to clear, not the Assistant's.
-    later = 2 * 60 * 60_000
-    assert.deepEqual((await t.workers.owed()).map((o) => o.slug), ['manager'])
-  } finally {
-    t.done()
-  }
-})
-
-test('fleet wait returns a child\'s report to its parent, which is then not woken with it again', async () => {
-  process.env.FLEET_WAIT_POLL_MS = '40'
-  let waited = ''
-  const t = setup(async (req, fleet) => {
-    if (req.env?.FLEET_SLUG === 'fmt-tests') {
-      await new Promise((r) => setTimeout(r, 150))
-      await fleet('status', 'done', 'all 4 items')
-      return { text: 'Done.', sessionId: 'c' }
-    }
-    if (req.env?.FLEET_SLUG === 'manager') {
-      await t.workers.start({ persona: 'developer', title: 'Fmt tests', folder: '/h/dev', brief: 'do it', parent: 'manager' })
-      waited = await fleet('wait', 'fmt-tests', '--timeout', '20')
-      await fleet('status', 'done', 'checked it')
-      return { text: 'ok', sessionId: 'm' }
-    }
-    return { text: '[quiet] ok', sessionId: 'a' }
-  })
-  const tick = setInterval(() => void t.workers.watch().catch(() => undefined), 25)
-  try {
-    const m = await t.workers.start({ persona: '-', title: 'Manager', folder: '/h/dev', brief: 'plan it' })
-    await idle(t.c, m.chatId)
-    await settle()
-    await idle(t.c, m.chatId)
-    assert.match(waited, /^1 \S+ fmt-tests reported: done: all 4 items \[developer started by manager\]\n$/)
-    assert.equal(t.calls.filter((c) => c.env?.FLEET_SLUG === 'manager').length, 1, 'had it from fleet wait: no second wake')
-    // Nothing new: wait says so and how the worker is doing, then can be run again.
-    const again = (await run(FLEET, ['wait', 'fmt-tests', '--timeout', '0'], { env: { ...process.env, FLEET_HOME: t.dir, FLEET_SLUG: 'manager', LIMEADE_NODE: process.execPath, LIMEADE_HUB: 'http://127.0.0.1:9', LIMEADE_CONFIG: t.dir } })).stdout
-    assert.match(again, /^no news from fmt-tests \(Limeade isn't answering/)
-    await assert.rejects(run(FLEET, ['wait', 'fmt-tests'], { env: { ...process.env, FLEET_HOME: t.dir, FLEET_SLUG: '', LIMEADE_NODE: process.execPath } }), /fleet wait is for a worker/)
-  } finally {
-    clearInterval(tick)
-    delete process.env.FLEET_WAIT_POLL_MS
-    t.done()
-  }
-})
-
-test("a child whose parent stopped reports to the Assistant, still naming who started it", async () => {
+test("a worker's news goes to the Assistant, naming its role; a parent in the request is ignored (workers don't start workers)", async () => {
   const t = setup(async (req, fleet) => {
     if (req.env?.FLEET_SLUG === 'fmt-tests') await fleet('status', 'done', 'all 4 items')
     return { text: 'ok', sessionId: 's' }
@@ -273,20 +202,20 @@ test("a child whose parent stopped reports to the Assistant, still naming who st
   try {
     const m = await t.workers.start({ persona: '-', title: 'Manager', folder: '/h/dev', brief: 'plan it' })
     await idle(t.c, m.chatId)
-    const d = await t.workers.start({ persona: 'developer', title: 'Fmt tests', folder: '/h/dev', brief: 'do it', parent: 'manager' })
-    await t.workers.stop('manager')
+    const d = await t.workers.start({ persona: 'developer', title: 'Fmt tests', folder: '/h/dev', brief: 'do it', parent: 'manager' } as any)
+    assert.equal((d as any).parent, undefined)
+    assert.equal(t.c.get(d.chatId).worker!.slug, 'fmt-tests')
+    assert.equal((t.c.get(d.chatId).worker as any).parent, undefined)
     await idle(t.c, d.chatId)
     await t.workers.watch()
-    assert.match(readFileSync(join(t.dir, 'events.log'), 'utf8'), / fmt-tests reported: done: all 4 items \[developer started by manager\]\n$/)
-    // A parent that isn't an open worker isn't recorded.
-    const e = await t.workers.start({ persona: 'developer', title: 'Orphan', folder: '/h/dev', brief: 'x', parent: 'manager' })
-    assert.equal(e.parent, null)
+    assert.match(readFileSync(join(t.dir, 'events.log'), 'utf8'), / fmt-tests reported: done: all 4 items \[developer started by assistant\]\n$/)
+    assert.ok(t.calls.every((c) => !c.prompt.startsWith('[fleet event]') || !c.env?.FLEET_SLUG), 'no worker is woken with another worker\'s news')
   } finally {
     t.done()
   }
 })
 
-test('fleet start from inside a worker names it as the new worker\'s parent; the Assistant\'s names none', async () => {
+test('inside a worker, fleet start, send, restart and stop are refused; the Assistant\'s start sends no parent; fleet wait is gone', async () => {
   const { createServer } = await import('node:http')
   const { writeFileSync } = await import('node:fs')
   const bodies: any[] = []
@@ -294,7 +223,7 @@ test('fleet start from inside a worker names it as the new worker\'s parent; the
     let data = ''
     req.on('data', (c) => (data += c))
     req.on('end', () => {
-      bodies.push(JSON.parse(data))
+      bodies.push(JSON.parse(data || '{}'))
       res.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id: 'fmt-tests', role: 'developer', model: 'Sonnet 5.5', dir: '/h/dev' }))
     })
   })
@@ -304,12 +233,151 @@ test('fleet start from inside a worker names it as the new worker\'s parent; the
     writeFileSync(join(dir, 'key'), 'k\n')
     writeFileSync(join(dir, 'brief.md'), 'do it')
     const env = { ...process.env, FLEET_HOME: dir, LIMEADE_NODE: process.execPath, LIMEADE_HUB: `http://127.0.0.1:${(server.address() as any).port}`, LIMEADE_CONFIG: dir }
-    await run(FLEET, ['start', 'developer', 'Fmt tests', dir, join(dir, 'brief.md')], { env: { ...env, FLEET_SLUG: 'manager' } })
+    const inWorker = { env: { ...env, FLEET_SLUG: 'manager' } }
+    for (const args of [['start', 'developer', 'Fmt tests', dir, join(dir, 'brief.md')], ['send', 'fmt-tests', 'hi'], ['restart', 'fmt-tests'], ['stop', 'fmt-tests']]) {
+      await assert.rejects(run(FLEET, args, inWorker), new RegExp(`fleet ${args[0]} is for the Assistant: a worker can't start, steer or stop workers`))
+    }
+    assert.equal(bodies.length, 0, 'nothing reached the hub')
     await run(FLEET, ['start', 'developer', 'Fmt tests', dir, join(dir, 'brief.md')], { env: { ...env, FLEET_SLUG: '' } })
-    assert.equal(bodies[0].parent, 'manager')
-    assert.equal(bodies[1].parent, undefined)
+    assert.equal(bodies.length, 1)
+    assert.equal(bodies[0].parent, undefined)
+    // A worker still reports with fleet status (the fallback when it has no limeade tools).
+    assert.match((await run(FLEET, ['status', 'working', 'on it'], inWorker)).stdout, /recorded for manager/)
+    assert.doesNotMatch((await run(FLEET, ['wait', 'fmt-tests'], inWorker)).stdout, /no news/)
+    assert.doesNotMatch((await run(FLEET, ['help'], { env })).stdout, /fleet wait/)
   } finally {
     server.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------- the no-report fallbacks (control-plane design §6) ----------
+
+const events = (dir: string) => readFileSync(join(dir, 'events.log'), 'utf8').trim().split('\n').filter(Boolean)
+
+test('why a turn ended, and the last 400 characters of what it said', () => {
+  assert.equal(endReason(null), 'ended normally')
+  assert.equal(endReason("That didn't finish: it ran for more than 30 min, so it was stopped"), 'failed: it ran for more than 30 min, so it was stopped')
+  assert.equal(endReason('timed out after 480 min'), 'timed out')
+  assert.equal(endReason("That didn't work: Claude Code exited with code 1"), 'runtime exited')
+  assert.equal(endReason("That didn't finish: You've hit your limit · resets 5pm"), "failed: You've hit your limit · resets 5pm")
+  assert.equal(noReportText('ended normally', 'all\n  done'), 'ended normally. Last reply: "all done"')
+  const long = `${'a'.repeat(500)}END`
+  assert.equal(noReportText('timed out', long), `timed out. Last reply: "…${long.slice(-400)}"`)
+})
+
+test('the implicit ack handles only that worker\'s handed events; the cursor moves over every handled one in a row', () => {
+  const lines = ['1 t a reported: done: x', '2 t b reported: blocked: y', '3 t a stuck: z', '4 t a reported: done: later']
+  // Handed through 3: a's 1 and 3 are handled, b's 2 holds the cursor at 1, a's 4 isn't handed yet.
+  const first = ackWorker(lines, 'a', 0, 3, new Set())
+  assert.deepEqual(first, { cursor: 1, handled: [3] })
+  // Then b: the cursor runs on over 3 to 3.
+  assert.deepEqual(ackWorker(lines, 'b', first.cursor, 3, new Set(first.handled)), { cursor: 3, handled: [] })
+})
+
+test('a nudged worker that then reports is no "stopped without reporting" event', async () => {
+  const t = setup(async (req, fleet) => {
+    if (!req.env?.FLEET_SLUG) return { text: 'ok', sessionId: 'a' }
+    if (req.prompt === REPORT_NUDGE) await fleet('status', 'done', 'wrote it')
+    return { text: 'wrote it', sessionId: 'w' }
+  })
+  try {
+    const w = await t.workers.start({ persona: '-', title: 'Forgetful', folder: '/h/dev', brief: 'go' })
+    await idle(t.c, w.chatId)
+    await settle()
+    await idle(t.c, w.chatId)
+    await settle()
+    await t.workers.watch()
+    const got = events(t.dir)
+    assert.equal(got.length, 1)
+    assert.match(got[0]!, / forgetful reported: done: wrote it/)
+  } finally {
+    t.done()
+  }
+})
+
+test('a quiet turn is nudged once; when that gets no report either, the Assistant hears its last report still said working', async () => {
+  const t = setup(async (req, fleet) => {
+    if (!req.env?.FLEET_SLUG) return { text: 'ok', sessionId: 'a' }
+    await fleet('status', 'working', 'starting')
+    return { text: 'I will now wait for CI', sessionId: 'w' }
+  })
+  try {
+    const w = await t.workers.start({ persona: '-', title: 'Waiter', folder: '/h/dev', brief: 'go' })
+    await idle(t.c, w.chatId)
+    await settle()
+    assert.equal(t.calls.filter((r) => r.prompt === REPORT_NUDGE).length, 1)
+    assert.match(events(t.dir)[0]!, / waiter stopped without reporting: ended normally with its last report still saying working\. Last reply: "I will now wait for CI I will now wait for CI"/)
+  } finally {
+    t.done()
+  }
+})
+
+test('a tool report is an event at once, and a fleet status report made just before a stop is never lost', async () => {
+  const t = setup(async (req) => ({ text: 'ok', sessionId: req.env?.FLEET_SLUG ? 'w' : 'a' }))
+  const status = (slug: string, line: string) => run(FLEET, ['status', ...line.split('|')], { env: { ...process.env, FLEET_HOME: t.dir, LIMEADE_NODE: process.execPath, FLEET_SLUG: slug } })
+  try {
+    const a = await t.workers.start({ persona: '-', title: 'Alpha', folder: '/h/dev', brief: 'go' })
+    const b = await t.workers.start({ persona: '-', title: 'Beta', folder: '/h/dev', brief: 'go' })
+    await idle(t.c, a.chatId)
+    await idle(t.c, b.chatId)
+    await settle()
+    const before = events(t.dir).length
+    // The report tool's line is told now: no fleet tick needed.
+    await t.workers.report('alpha', { state: 'blocked', text: 'no key' })
+    assert.match(events(t.dir).at(-1)!, / alpha reported: blocked: no key/)
+    // `fleet status done` then a stop 2 s later, before any tick: still told.
+    await status('beta', 'done|hello.txt written')
+    await t.workers.stop('beta')
+    assert.match(events(t.dir).at(-1)!, / beta reported: done: hello.txt written/)
+    assert.equal(events(t.dir).length, before + 2)
+    await t.workers.watch()
+    assert.equal(events(t.dir).length, before + 2) // told once
+  } finally {
+    t.done()
+  }
+})
+
+test("answering a worker acks its handed events; what's left unhandled is put to the Assistant once more, then not again", async () => {
+  const t = setup(async (req, fleet) => {
+    if (!req.env?.FLEET_SLUG) return { text: '**TL;DR:** noted', sessionId: 'a' }
+    if (!/answer/.test(req.prompt)) await fleet('status', 'needs-decision', `${req.env.FLEET_SLUG}: blue or green?`)
+    return { text: 'asked', sessionId: 'w' }
+  })
+  try {
+    const a = await t.workers.start({ persona: '-', title: 'Alpha', folder: '/h/dev', brief: 'go' })
+    const b = await t.workers.start({ persona: '-', title: 'Beta', folder: '/h/dev', brief: 'go' })
+    await idle(t.c, a.chatId)
+    await idle(t.c, b.chatId)
+    await t.workers.watch()
+    assert.equal(events(t.dir).length, 2)
+    assert.equal(await t.c.checkFleet(), true)
+    await idle(t.c, 'assistant')
+    await settle()
+    // The Assistant answers alpha (but forgets the ack): alpha's event is handled, beta's isn't.
+    await t.workers.send('alpha', 'answer: blue')
+    const fleet = (...args: string[]) => run(FLEET, args, { env: { ...process.env, FLEET_HOME: t.dir, LIMEADE_NODE: process.execPath, FLEET_SLUG: '' } })
+    // (Its answer turn's own news comes after, as event 3.)
+    const open = (await fleet('events')).stdout.trim().split('\n').filter((l) => Number.parseInt(l, 10) <= 2)
+    assert.equal(open.length, 1)
+    assert.match(open[0]!, /^2 .* beta reported: needs-decision/)
+    // The turn that was handed them ended before that send, so both were left unhandled then; alpha's is handled now.
+    // An Assistant turn the hub has run (its prompt reads a file or two first, so it may not look busy at once).
+    const ask = async (text: string) => {
+      await t.c.send('assistant', text)
+      while (!t.calls.some((r) => !r.env?.FLEET_SLUG && r.prompt.endsWith(text))) await settle()
+      await idle(t.c, 'assistant')
+    }
+    await ask('anything new?')
+    const said = () => t.calls.filter((r) => !r.env?.FLEET_SLUG).at(-1)!.prompt
+    const next = said()
+    assert.match(next, /Still unhandled from your last turn[^\n]*\n\d+ \S+ beta reported: needs-decision/)
+    assert.doesNotMatch(next, /alpha reported/)
+    // Once only: after that, the owed list's reminders take over.
+    await ask('and now?')
+    assert.match(said(), /and now\?/)
+    assert.doesNotMatch(said(), /Still unhandled/)
+  } finally {
+    t.done()
   }
 })

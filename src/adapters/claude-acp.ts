@@ -4,6 +4,7 @@
 // turn itself runs in acp-turns.ts; this file is what's Claude's own.
 
 import { localMode, type Mode } from '../domain/chat.ts'
+import { withControlPlane } from '../domain/agent-mcp.ts'
 import type { TraceSignal, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { AcpReplyReader as Reader, AcpTurns, approvalFor as approvalWith, packageEntry, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
@@ -33,12 +34,13 @@ export function acpMode(mode: Mode): string {
 
 /** The session/new (and session/resume) params for a turn. Options go to Claude Code as the CLI's flags would. */
 export function sessionParams(
-  req: Pick<TurnRequest, 'model' | 'effort' | 'agent' | 'appendSystemPrompt' | 'cwd' | 'noSubagents'>,
+  req: Pick<TurnRequest, 'model' | 'effort' | 'agent' | 'appendSystemPrompt' | 'cwd' | 'noSubagents' | 'controlPlane'>,
   o: { cwd: string; addDirs?: readonly string[]; endpoint?: LocalEndpoint },
 ): AcpTurnSpec['session'] {
   return {
     cwd: req.cwd ?? o.cwd,
-    mcpServers: [],
+    // Limeade's own tools (report, done… or the Assistant's): the only server the hub adds; Claude Code loads the user's own.
+    mcpServers: withControlPlane([], req.controlPlane),
     ...(o.addDirs?.length ? { additionalDirectories: [...o.addDirs] } : {}),
     _meta: {
       claudeCode: {
@@ -51,6 +53,8 @@ export function sessionParams(
           promptSuggestions: false,
           ...(req.agent ? { agent: req.agent } : {}),
           ...(req.noSubagents ? { disallowedTools: [...SUBAGENT_TOOLS] } : {}),
+          // Reporting never waits on an approval.
+          ...(req.controlPlane ? { allowedTools: [`mcp__${req.controlPlane.name}`] } : {}),
         },
       },
       ...(req.appendSystemPrompt ? { systemPrompt: { append: req.appendSystemPrompt } } : {}),

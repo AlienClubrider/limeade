@@ -33,7 +33,7 @@ import { join } from 'node:path'
 import { KEEPER_FILES } from './turn-files.ts'
 import { configOptionsOf, currentValues, discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
 import { configProblem } from '../domain/agent-registry.ts'
-import { fillKeys, unsupportedFor } from '../domain/agent-mcp.ts'
+import { CONTROL_TOKEN, fillKeys, unsupportedFor } from '../domain/agent-mcp.ts'
 import {
   agentIdsAt, agentOwns, canMove, conditionsProblem, fillTemplate, idKey, idsAt, initializeParams, isFinal, negotiate, readState, valueAt, waitingIds,
   type AgentInputId, type SteerState, type SteerValues, type SteeringProtocol,
@@ -96,6 +96,9 @@ const note = (o: Record<string, unknown>) => {
 let stderr = ''
 let exited = false
 
+// The control plane's token is for its MCP server's entry only: the agent (and the shell it gives its tools) never sees it.
+const controlToken = process.env[CONTROL_TOKEN]
+delete process.env[CONTROL_TOKEN]
 const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true })
 const killAll = () => {
   try {
@@ -392,7 +395,7 @@ async function runTurn(spec: AcpTurnSpec) {
       stage = 'mcp'
       const why = g ? unsupportedFor(g.name ?? 'The agent', spec.session.mcpServers, caps) : null
       if (why) throw { message: why }
-      const filled = fillKeys(spec.session.mcpServers, process.env)
+      const filled = fillKeys(spec.session.mcpServers, { ...process.env, ...(controlToken ? { [CONTROL_TOKEN]: controlToken } : {}) })
       if (filled.missing.length) throw { message: `the key${filled.missing.length > 1 ? 's' : ''} ${filled.missing.join(', ')} for its MCP servers ${filled.missing.length > 1 ? "aren't" : "isn't"} saved: save on the MCP page (keys)` }
       session = { ...spec.session, mcpServers: filled.servers }
     }
