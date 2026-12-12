@@ -405,3 +405,35 @@ test('an Assistant turn lands in the store with its model calls and tools; plain
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a model call keeps its first words (masked, one line, cut) as its gist; text that came before the call's signal lands on it", () => {
+  const sink = new MemSink()
+  const t = new TurnTrace({ traceId: 'tr', spanId: 'turn', parentId: null }, (s) => sink.span(s))
+  t.begin(0)
+  // Claude: the words come a moment before the call's output signal.
+  t.event({ type: 'text', text: '\n\nFound it, the terms page ' }, 10)
+  t.signal({ type: 'output', at: 11, call: 'm1' })
+  t.event({ type: 'text', text: `lives in app/terms.tsx. Token ${'sk-ant-' + FAKE_TOKEN}${FAKE_TOKEN} and a lot more words after that to go past the cut` }, 12)
+  t.signal({ type: 'tool', at: 20, id: 'b1', name: 'Bash', input: { command: 'git status' } })
+  t.signal({ type: 'tool_end', at: 30, id: 'b1', ok: true })
+  t.signal({ type: 'output', at: 31, call: 'm2' })
+  t.event({ type: 'text', text: 'Done.' }, 32)
+  t.end(40, 'ok')
+  const [one, two] = sink.of('tr', 'llm')
+  const says = String(one!.attrs!.says)
+  assert.ok(says.startsWith('Found it, the terms page lives in app/terms.tsx.'), says)
+  assert.ok(!says.includes(FAKE_TOKEN), 'masked')
+  assert.ok(says.length <= 80 && says.endsWith('…'))
+  assert.equal(one!.attrs!.call, 'm1')
+  assert.deepEqual(two!.attrs, { call: 'm2', says: 'Done.' })
+})
+
+test("a model call's gist is text: the store returns it only with text=1", () => {
+  const store = new TraceStore({ file: ':memory:', log: () => {} })
+  store.trace({ traceId: 'job:s', kind: 'job', start: 1, title: 'S' })
+  store.span({ traceId: 'job:s', spanId: 'l', parentId: null, kind: 'LLM', op: 'llm', name: 'Model call', start: 1, end: 2, attrs: { call: 'm', says: 'Hello there' } })
+  store.flush()
+  assert.deepEqual(store.traceDetail('job:s')!.spans[0]!.attrs, { call: 'm' })
+  assert.deepEqual(store.traceDetail('job:s', { text: true })!.spans[0]!.attrs, { call: 'm', says: 'Hello there' })
+  store.close()
+})

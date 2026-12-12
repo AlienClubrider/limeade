@@ -695,6 +695,8 @@ function spanFrom(r: Row, text: boolean): Span {
   if (r.attrs != null) {
     try {
       s.attrs = JSON.parse(String(r.attrs))
+      // A model call's first words are text: only with text=1, like commands.
+      if (!text && s.attrs && 'says' in s.attrs) delete s.attrs.says
     } catch {}
   }
   return s

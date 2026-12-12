@@ -78,6 +78,167 @@
   const sameRun = (a, b) => a.op === b.op && a.kind === b.kind && (a.kind !== 'TOOL' || a.op === 'skill' || (a.category || 'other') === (b.category || 'other')) &&
     a.status !== 'error' && b.status !== 'error' && a.op !== 'turn' && a.op !== 'spawn' && a.op !== 'handoff'
 
+  // ---- Row names: who did it and what, in plain words, from what the spans already hold ----
+
+  const base = (p) => String(p).replace(/[\/]+$/, '').split('/').pop() || String(p)
+  const cut = (x, n) => (x.length > n ? `${x.slice(0, n - 1).trimEnd()}…` : x)
+  /** Programs whose next word is what they do ("git commit", "npm test"). */
+  const SUBCOMMANDS = new Set(['git', 'npm', 'pnpm', 'yarn', 'bun', 'npx', 'gh', 'docker', 'systemctl', 'journalctl', 'fleet', 'limeade', 'eas', 'expo', 'kubectl',
+    'cargo', 'go', 'pip', 'pip3', 'brew', 'apt', 'apt-get', 'tailscale', 'make', 'gitleaks', 'ollama', 'railway', 'wrangler'])
+  /** Words before the real program that say nothing ("sudo", "timeout 30"). */
+  const WRAPPERS = /^(?:sudo(?:\s+-\S+)*|timeout\s+\S+|env|nice|time|nohup|exec|command)\s+/
+  const SETUP = /^(?:cd|export|set|source|\.|unset|local|shopt|trap|umask|true|:)(?:\s|$)|^[A-Za-z_][A-Za-z0-9_]*=\S*$/
+
+  /** A command's words, quotes kept together and stripped. */
+  const words = (part) => (part.match(/'[^']*'|"(?:\\.|[^"\\])*"|\S+/g) || []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2').replace(/\\(.)/g, '$1'))
+
+  /** The argument worth showing: a URL's last part ("…/terms") or a file's name. */
+  function keyArg(args) {
+    const plain = args.filter((a) => a && !a.startsWith('-') && !/^\d*[<>|&]/.test(a) && a !== '/dev/null')
+    const url = plain.find((a) => /^https?:\/\//.test(a))
+    if (url) {
+      const path = url.replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '').replace(/\/+$/, '')
+      const last = path.split('/').pop()
+      return last ? `…/${cut(last, 24)}` : url.replace(/^https?:\/\//, '').split('/')[0]
+    }
+    const file = [...plain].reverse().find((a) => /[/.]/.test(a) && !/^[\d.,]+p?$/.test(a) && !/^s\//.test(a) && !/[*?{}\[\]$`\s()'"=;,]/.test(a))
+    return file ? cut(base(file), 28) : null
+  }
+
+  /** One simple command: "git commit", "curl …/terms", "sed app.ts", "node script.mjs". */
+  function simpleCommand(part) {
+    let w = part.replace(/^\s*(?:\(|\{|!)\s*/, '')
+    // "out=$(git log …)": the command inside.
+    const sub = /^[A-Za-z_][A-Za-z0-9_]*=["']?\$\((.+?)\)?["']?$/.exec(w)
+    if (sub) w = sub[1]
+    while (WRAPPERS.test(w)) w = w.replace(WRAPPERS, '')
+    const ws = words(w)
+    while (ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[0])) ws.shift()
+    if (!ws.length) return null
+    const prog = base(ws[0])
+    if (!prog || /^[^\w.~]/.test(prog)) return null
+    const rest = ws.slice(1)
+    if (['grep', 'rg', 'ag', 'egrep'].includes(prog)) {
+      const pat = rest.filter((a, i) => !a.startsWith('-') && !(i > 0 && /^-[efm]$/.test(rest[i - 1])))[0]
+      const clean = pat && pat.replace(/^["']+|["']+$/g, '')
+      return clean ? `${prog} “${cut(clean, 20)}”` : prog
+    }
+    if (SUBCOMMANDS.has(prog)) {
+      const flagsOff = rest.filter((a, i) => !(a.startsWith('-') || (i > 0 && /^-[Cc]$/.test(rest[i - 1]))))
+      const sub = flagsOff[0] && /^[a-z][\w:.-]*$/.test(flagsOff[0]) ? flagsOff[0] : null
+      // "npm run check": the script is what matters.
+      const third = sub === 'run' && flagsOff[1] && /^[\w:.-]+$/.test(flagsOff[1]) ? ` ${flagsOff[1]}` : ''
+      return `${prog}${sub ? ` ${sub}${third}` : ''}`
+    }
+    const arg = keyArg(rest)
+    return arg ? `${prog} ${arg}` : prog
+  }
+
+  /**
+   * A shell command in a few words: its first real command and its key argument, skipping `cd`, variables
+   * and other set-up. "cd x && git commit -m …" → "git commit"; "for d in a b; do curl …; done" → "for loop: curl".
+   */
+  function commandSummary(cmd) {
+    if (!cmd) return null
+    const text = String(cmd).replace(/<<-?\s*['"]?\w+['"]?[\s\S]*$/, '').trim()
+    const parts = text.split(/\s*(?:&&|\|\||;|\n|\|(?!\|))\s*/).map((p) => p.trim()).filter(Boolean)
+    let loop = null
+    for (const p of parts) {
+      const kw = /^(for|while|until)\b/.exec(p)
+      if (kw) { loop = kw[1]; continue }
+      if (SETUP.test(p) || /^(?:then|else|fi|do|done|esac|\{|\})$/.test(p)) continue
+      const one = simpleCommand(p.replace(/^(?:if|then|else|elif|while|until|do)\s+/, ''))
+      if (!one) continue
+      if (loop) return `${loop} loop: ${one.split(' ')[0]}`
+      return cut(one, 40)
+    }
+    return loop ? `${loop} loop` : null
+  }
+
+  const FILE_VERB = { Read: 'Read', Edit: 'Edit', MultiEdit: 'Edit', Write: 'Write', NotebookEdit: 'Edit', NotebookRead: 'Read' }
+
+  /** A tool row's words: "git commit", "Edit Terms.tsx", "Search “stepFor”", "Skill impeccable". Null: keep its name. */
+  function toolName(s) {
+    if (s.op === 'skill') return `Skill ${s.skill || s.name}`
+    const tool = s.tool || ''
+    const d = s.detail || null
+    if (/^mcp__/.test(tool)) return `MCP ${s.name}`
+    if (tool === 'Bash' || tool === 'bash' || tool === 'shell') return (d && commandSummary(d)) || null
+    if (FILE_VERB[tool]) return d ? `${FILE_VERB[tool]} ${cut(base(d.split(/\s/)[0]), 32)}` : null
+    if (tool === 'Grep' || tool === 'Glob') return d ? `Search “${cut(d, 28)}”` : null
+    if (tool === 'WebFetch') return d ? `Fetch ${keyArg([d]) || cut(d, 30)}` : null
+    if (tool === 'WebSearch') return d ? `Web search “${cut(d, 28)}”` : null
+    if (tool === 'Agent' || tool === 'Task') return `Subagent${s.attrs?.subagent ? ` ${s.attrs.subagent}` : ''}${d ? `: ${cut(d, 30)}` : ''}`
+    return null
+  }
+
+  /** What a tool row says after "decided to": "run git commit", "edit Terms.tsx", "use the impeccable skill". */
+  function intent(s, name) {
+    if (s.op === 'skill') return `use the ${s.skill || s.name} skill`
+    if (/^mcp__/.test(s.tool || '')) return `use ${s.name}`
+    const verb = { Read: 'read', Edit: 'edit', MultiEdit: 'edit', Write: 'write', NotebookEdit: 'edit' }[s.tool]
+    if (verb) return name !== s.name ? `${verb} ${name.replace(/^\S+\s/, '')}` : `${verb} a file`
+    if (s.tool === 'Grep' || s.tool === 'Glob') return 'search the code'
+    if (s.tool === 'WebFetch' || s.tool === 'WebSearch') return 'look on the web'
+    if (s.tool === 'Agent' || s.tool === 'Task') return 'hand work to a subagent'
+    return `run ${/^(?:for|while|until) loop/.test(name) ? 'a ' : ''}${name}`
+  }
+
+  /** "developer" → "Developer"; none → the trace's own kind of doer. */
+  function who(trace) {
+    const r = trace && trace.role
+    if (r && r !== 'assistant') return r.charAt(0).toUpperCase() + r.slice(1)
+    if (trace && trace.kind === 'turn') return trace.startedBy === 'monitor' ? 'Monitor' : 'Assistant'
+    return r === 'assistant' ? 'Assistant' : 'Worker'
+  }
+
+  /**
+   * Each span's row name: who did it and what. The Assistant's part of a spawn is the Assistant's; the rest
+   * is the worker's, by its role (its model calls and tools sit under "Developer's job", which says who). Model calls say the tool they chose next, or their first words. Spans
+   * without what's needed keep the name they were written with, so old traces still read as before.
+   * Returns Map spanId → name.
+   */
+  function names(trace, spans) {
+    const out = new Map()
+    const me = who(trace)
+    const byParent = new Map()
+    for (const s of spans) {
+      const k = s.parentId ?? null
+      if (!byParent.has(k)) byParent.set(k, [])
+      byParent.get(k).push(s)
+    }
+    for (const list of byParent.values()) list.sort((a, b) => a.start - b.start)
+    const turns = spans.filter((s) => s.op === 'turn' && s.name === 'Turn' && (trace.kind !== 'job' || s.parentId === 'job')).sort((a, b) => a.start - b.start)
+    const tools = new Map()
+    for (const s of spans) if (s.kind === 'TOOL') tools.set(s.spanId, toolName(s))
+    for (const s of spans) {
+      const inSpawn = s.parentId === 'spawn' || (s.spanId || '').startsWith('spawn/')
+      let n = null
+      // Only the names the collectors write are replaced; any other name is kept as it is.
+      if (s.op === 'spawn' && s.name === 'Spawn') n = `Assistant starts ${me === 'Worker' ? 'a worker' : `the ${me}`}`
+      else if (inSpawn && s.kind === 'LLM' && s.name === 'Brief') n = 'Assistant: wrote the brief'
+      else if (inSpawn && s.kind === 'TOOL' && /fleet start|agent-session/.test(s.tool || s.name)) n = 'Assistant: started the worker'
+      else if (inSpawn && s.name === 'Engine up') n = `${me} starting`
+      else if (inSpawn && s.name === 'First words') n = `${me}'s first reply`
+      else if (s.op === 'turn' && s.name === 'Turn') {
+        const i = turns.indexOf(s)
+        n = trace.kind === 'job' ? `${me}'s job${i > 0 ? ` (part ${i + 1})` : ''}` : `${me}'s turn`
+      } else if (s.op === 'handoff' && s.report) n = `${me} reported ${s.report}`
+      else if (s.kind === 'TOOL') n = tools.get(s.spanId) || null
+      else if (s.kind === 'LLM' && s.op === 'llm' && s.name === 'Model call') {
+        const sibs = byParent.get(s.parentId ?? null) || []
+        const next = sibs[sibs.indexOf(s) + 1]
+        const says = s.attrs && typeof s.attrs.says === 'string' && s.attrs.says.trim() ? s.attrs.says.trim() : null
+        // Under its turn's row ("Developer's job"), which already says who.
+        if (next && next.kind === 'TOOL' && next.start >= (s.end ?? s.start) - 1) n = `Decided to ${intent(next, tools.get(next.spanId) || next.name)}`
+        else if (says) n = `“${says}”`
+        else if (s.ref) n = 'Wrote the reply'
+      }
+      out.set(s.spanId, n || s.name)
+    }
+    return out
+  }
+
   /**
    * The timeline's rows. A worker job's root is the page itself, so its children are the top rows; an
    * Assistant turn's root is a row. Each top row is followed by its children, one level in, with runs of
@@ -85,6 +246,8 @@
    * Rows: { depth, spans (one, or the run), name, start, end, tone, kind, children (of a single span) }.
    */
   function rows(trace, spans) {
+    const named = names(trace, spans)
+    spans = spans.map((s) => ({ ...s, name: named.get(s.spanId) || s.name }))
     const kids = new Map()
     for (const s of spans) {
       const k = s.parentId ?? null
@@ -229,7 +392,7 @@
     return used.length === 1 ? tokens(used[0]) : `${tokens(used[0])} → ${tokens(used[used.length - 1])}`
   }
 
-  const api = { short, long, tokens, length, split, tone, rows, ticks, tickLabel, wentWhere, when, listQuery, keep, slowCut, contextMove }
+  const api = { names, commandSummary, short, long, tokens, length, split, tone, rows, ticks, tickLabel, wentWhere, when, listQuery, keep, slowCut, contextMove }
   if (typeof window !== 'undefined') window.traceView = api
   if (typeof module !== 'undefined') module.exports = api
 })()

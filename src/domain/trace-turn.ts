@@ -11,6 +11,8 @@ import type { SpanInput, SpanStatus, TextRef, ToolCategory } from './traces.ts'
 import type { CallTokens, EngineEvent, TraceSignal } from '../ports.ts'
 
 const DETAIL_MAX = 200
+/** How much of a model call's words is kept, for its row's gist ("Developer: “Found it, the …”"). */
+const SAYS_MAX = 80
 
 /** Who and where: copied onto the turn span and its model calls. */
 export interface TurnContext {
@@ -42,6 +44,9 @@ interface Llm {
   end: number | null
   call?: string
   ttft?: boolean
+  /** Its first words so far (raw), and whether the gist has been written. */
+  says?: string
+  said?: boolean
 }
 
 export class TurnTrace {
@@ -57,6 +62,8 @@ export class TurnTrace {
   private signals = false
   private fallbackTool: string | null = null
   private steps = 0
+  /** Words that came before their call showed (the engine's signal comes a moment later). */
+  private saysPending = ''
   private model: string | null
   private ended = false
 
@@ -107,10 +114,12 @@ export class TurnTrace {
 
   /** The reply's own events, for an engine that sends no signals: output, and each step as a tool until the next thing. */
   event(e: EngineEvent, at: number): void {
-    if (this.signals || this.ended) return
+    if (this.ended) return
+    if (this.signals) return e.type === 'text' ? this.say(e.text) : undefined
     if (e.type === 'text') {
       this.endFallbackTool(at)
       this.output(at)
+      this.say(e.text)
     } else if (e.type === 'step') {
       this.endFallbackTool(at)
       const id = `s${++this.steps}`
@@ -134,7 +143,7 @@ export class TurnTrace {
     const llm = this.llm!
     if (call && !llm.call) {
       llm.call = call
-      this.write({ traceId: this.ctx.traceId, spanId: llm.spanId, attrs: { call } })
+      this.write({ traceId: this.ctx.traceId, spanId: llm.spanId, attrs: this.llmAttrs(llm) })
     }
     if (!llm.ttft) {
       llm.ttft = true
@@ -142,8 +151,38 @@ export class TurnTrace {
     }
   }
 
+  /**
+   * The model's words: the first few are kept (masked) as its call's gist, so its row says what it said.
+   * Only that, never the reply: the gist is cut at SAYS_MAX and returned only with text=1, like commands.
+   */
+  private say(text: string) {
+    const llm = this.llm
+    if (!llm) {
+      if (this.saysPending.length < SAYS_MAX * 2) this.saysPending += text
+      return
+    }
+    if (llm.said) return
+    llm.says = (llm.says ?? '') + text
+    if (gist(llm.says).length >= SAYS_MAX) this.writeSays(llm)
+  }
+
+  private writeSays(llm: Llm) {
+    if (llm.said || !llm.says || !gist(llm.says)) return
+    llm.said = true
+    this.write({ traceId: this.ctx.traceId, spanId: llm.spanId, attrs: this.llmAttrs(llm) })
+  }
+
+  /** A model call's attrs, whole (they're written whole): its message id and its gist. */
+  private llmAttrs(llm: Llm, more?: SpanInput['attrs']): NonNullable<SpanInput['attrs']> {
+    return { ...(llm.call ? { call: llm.call } : {}), ...(llm.said && llm.says ? { says: gist(llm.says) } : {}), ...more }
+  }
+
   private openLlm(start: number, call?: string): Llm {
     const llm: Llm = { spanId: this.id(`llm:${this.llms.length + 1}`), start, end: null, ...(call ? { call } : {}) }
+    if (this.saysPending) {
+      llm.says = this.saysPending
+      this.saysPending = ''
+    }
     this.llm = llm
     this.llms.push(llm)
     this.owedFrom = null
@@ -161,6 +200,7 @@ export class TurnTrace {
     if (!llm) return
     llm.end = Math.max(at, llm.start)
     this.llm = null
+    this.writeSays(llm)
     this.write({ traceId: this.ctx.traceId, spanId: llm.spanId, end: llm.end, status: 'ok' })
   }
 
@@ -269,9 +309,15 @@ export class TurnTrace {
       traceId: this.ctx.traceId, spanId: llm.spanId, tokensIn: u.in, tokensOut: u.out, tokensCached: u.cached ?? null, tokensCacheWrite: u.cacheWrite ?? null,
       tokensThinking: u.thinking ?? null, ...(c.model ? { model: c.model } : {}), ...(c.contextWindow ? { contextWindow: c.contextWindow } : {}),
       ...(c.contextUsed ? { contextUsed: c.contextUsed } : {}),
-      ...(attrs ? { attrs: { ...(llm.call ? { call: llm.call } : {}), ...attrs } } : {}),
+      ...(attrs ? { attrs: this.llmAttrs(llm, attrs) } : {}),
     })
   }
+}
+
+/** A model call's first words as its gist: masked, on one line, cut to SAYS_MAX. */
+export function gist(text: string): string {
+  const line = maskSecrets(text.replace(/\s+/g, ' ').trim())
+  return line.length > SAYS_MAX ? `${line.slice(0, SAYS_MAX - 1).trimEnd()}…` : line
 }
 
 /** A step from the reply's events as the tool call it was (its text is already masked and cut). */

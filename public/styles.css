@@ -653,7 +653,7 @@ a.cardrow { color: inherit; text-decoration: none }
 .tr-span:active, .tr-span:focus-visible { background: var(--accentSoft) }
 .tr-name { display: flex; align-items: center; gap: 7px; min-width: 0 }
 .tr-span.depth-1 .tr-name { padding-left: 14px }
-.tr-name .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14.5px }
+.tr-name .n { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; line-height: 1.25; font-size: 14.5px }
 .tr-span.failed .n { color: var(--danger) }
 .tr-kind { flex: none; font: 600 10px/1 'IBM Plex Mono', ui-monospace, monospace; letter-spacing: .4px; color: #fff; padding: 3px 5px; border-radius: 5px }
 .k-AGENT { background: var(--t-agent) } .k-LLM { background: var(--t-model) } .k-TOOL { background: #0E9384 } .k-CHAIN { background: var(--t-chain) }

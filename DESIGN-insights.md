@@ -114,12 +114,20 @@ Which spans make a trace:
 | `job` | AGENT | root of a worker trace | title, role, engine, model, project, `ref` = the brief |
 | `spawn` | AGENT | `job` | from the user's message to the worker's first output; children: `llm` "Brief" (the Assistant writing the brief), `tool` "fleet start", `step` "Engine up", `step` "First words" |
 | `turn` | CHAIN | `job`, or root of an Assistant trace | who started it (`attrs.startedBy`: user, worker, monitor, assistant), engine, model, effort, `ref` = the prompt message |
-| `llm` | LLM | `turn` or `spawn` | tokens, time to first output, context, `ref` = the reply |
+| `llm` | LLM | `turn` or `spawn` | tokens, time to first output, context, `ref` = the reply, `attrs.says` = its first words (masked, ≤ 80 characters; returned only with `text=1`, like `detail`) |
 | `tool` | TOOL | `turn` | tool, category, masked detail, exit code |
 | `skill` | TOOL | `turn` | `skill` name |
 | `handoff` | AGENT | `job` | a worker status report (`report`), linked to the Assistant turn it caused |
 | `wait` | CHAIN | `job` or `turn` | time waiting on you / CI / another worker (`waitingOn`) |
 | `step` | CHAIN | any | anything else worth a bar (engine start, first words) |
+
+**Row names.** The stored names stay as above; the timeline names each row when it draws it
+(`trace-view.js` `names()`), from what the spans hold, so old traces read the same way: who did it and what.
+The spawn is the Assistant's ("Assistant: wrote the brief", "Assistant: started the worker"), the rest is the
+worker's by its role ("Developer starting", "Developer's first reply", "Developer's job", "Developer reported
+done"). A model call says the tool it chose next ("Developer: decided to run git commit") or its first words; a
+shell command says its first real command and key argument ("git commit", "curl …/terms", "for loop: curl"); a
+file tool its file ("Edit Terms.tsx"); a skill or MCP tool its name. Whatever isn't known keeps its stored name.
 
 Traces:
 
