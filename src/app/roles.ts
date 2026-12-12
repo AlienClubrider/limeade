@@ -5,6 +5,7 @@
 // them from drifting apart, and the agents never see a key they don't know. Runs stay in runs.json on this
 // computer; nothing is sent anywhere.
 
+import { EventEmitter } from 'node:events'
 import {
   catalogFrom, chooseCombo, comboProblem, engineLabel, engineViews, matchesRun, modelLabel, outcomeOf, parseCombos, runStats, RUNS_KEPT, VERDICTS,
   type Catalog, type Choice, type Combo, type ComboStats, type EngineView, type Outcome, type Run, type RunFilter,
@@ -45,9 +46,11 @@ interface Deps {
   now?: () => Date
 }
 
-export class Roles {
+/** Emits 'roles' when a menu changes (from the app or the Assistant's tools). */
+export class Roles extends EventEmitter {
   private d: Deps
   constructor(d: Deps) {
+    super()
     this.d = d
   }
 
@@ -98,6 +101,7 @@ export class Roles {
     if (parsed.length) all[id] = { combos: parsed }
     else delete all[id]
     this.d.menus.write({ roles: all })
+    this.emit('roles', {})
     return this.get(id)
   }
 

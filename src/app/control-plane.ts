@@ -1,6 +1,7 @@
 // The control-plane MCP's hub side: who a token belongs to, the
 // `limeade` server entry each session gets, and what each tool does. The tools only call what the hub
-// already does for `fleet` and `limeade monitor`, with the same checks.
+// already does for `fleet`, `limeade monitor`, `limeade roles` and `limeade agents`, with the same checks
+// (and print what those commands print).
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -13,7 +14,13 @@ import { parseEventLine, unhandledEvents } from '../domain/fleet.ts'
 import { owedLine, type OwedItem } from '../domain/owed.ts'
 import type { StatusLine, WorkerSummary } from '../domain/workers.ts'
 import type { ControlCaller, ControlRecords, FleetLog, FleetRecords, StartWorker, WorkerReport } from '../ports.ts'
+import type { EngineView } from '../domain/roles.ts'
+import { displayFolder } from '../domain/places.ts'
 import { HubError } from './conversations.ts'
+import type { RoleView } from './roles.ts'
+import type { AgentEntry, TestResult } from './agent-registry.ts'
+import { enginesText, roleText } from '../cli/roles.ts'
+import { entryLine, entryText, testText } from '../cli/agents.ts'
 
 // ---------- tokens ----------
 
@@ -88,11 +95,33 @@ export interface ControlMonitors {
   runNow(id: string): Promise<{ id: string }>
 }
 
+/** What the role tools need (app/roles.ts). */
+export interface ControlRoles {
+  list(): Promise<RoleView[]>
+  get(id: string): Promise<RoleView>
+  setCombos(id: string, combos: unknown): Promise<RoleView>
+  engines(): Promise<EngineView[]>
+}
+
+/** What the runtime tools need (the agent registry, app/agent-registry.ts). Removing stays CLI-only. */
+export interface ControlRuntimes {
+  list(): Promise<AgentEntry[]>
+  get(id: string): Promise<AgentEntry>
+  create(raw: unknown): Promise<AgentEntry>
+  replace(id: string, raw: unknown): Promise<AgentEntry>
+  setEnabled(id: string, enabled: boolean): Promise<AgentEntry>
+  test(id: string): Promise<TestResult>
+}
+
 export interface ControlPlaneDeps {
   tokens: ControlTokens
   workers: ControlWorkers
   records: FleetRecords & ControlRecords & Pick<FleetLog, 'handled'>
   monitors?: ControlMonitors | null
+  roles?: ControlRoles | null
+  runtimes?: ControlRuntimes | null
+  /** Home, to show definition files as ~/… */
+  home?: string
   /** The run log: a stopped worker's outcome (Roles.verdict). */
   verdict?: (worker: string, outcome: 'failed') => void
   /** The stdio relay the server entry starts (bin/limeade-mcp.mjs), the node that runs it and the hub's URL. */
@@ -279,6 +308,20 @@ export class ControlPlane {
         return this.monitorsTool(str(a.monitor))
       case 'monitor_set':
         return this.monitorSet(a)
+      case 'roles': {
+        const r = this.need(this.d.roles, 'roles')
+        if (str(a.role)) return ok(roleText(await r.get(str(a.role))))
+        const all = await r.list()
+        return ok(all.length ? all.map(roleText).join('\n') : 'No roles yet (add one on the Roles page).')
+      }
+      case 'role_set': {
+        const combos = (a.combos as Record<string, unknown>[]).map((c) => ({ engine: c.runtime, model: c.model, ...(c.note !== undefined ? { note: c.note } : {}) }))
+        return ok(roleText(await this.need(this.d.roles, 'roles').setCombos(str(a.role), combos)))
+      }
+      case 'runtimes':
+        return this.runtimesTool(str(a.runtime))
+      case 'runtime_set':
+        return this.runtimeSet(a)
     }
     return no(`No tool ${name}`)
   }
@@ -346,5 +389,48 @@ export class ControlPlane {
     }
     await m.remove(id)
     return ok(`Monitor ${id} removed.`)
+  }
+
+  private need<T>(x: T | null | undefined, what: string): T {
+    if (!x) throw new HubError(501, `This hub has no ${what}`)
+    return x
+  }
+
+  private shown(e: AgentEntry): AgentEntry {
+    return e.file && this.d.home ? { ...e, file: displayFolder(this.d.home, e.file) } : e
+  }
+
+  /** `limeade runtimes` (or `limeade agents show <id>`), and the added runtimes it leaves out because they're off or broken. */
+  private async runtimesTool(id: string): Promise<ToolResult> {
+    if (id) {
+      const e = await this.need(this.d.runtimes, 'runtime registry').get(id)
+      return ok(`${entryText(this.shown(e))}${e.definition ? `\nDefinition (change it and runtime_set replace):\n${JSON.stringify(e.definition)}` : ''}`)
+    }
+    const text = enginesText(await this.need(this.d.roles, 'roles').engines())
+    const idle = this.d.runtimes ? (await this.d.runtimes.list()).filter((e) => !e.builtIn && (!e.enabled || !e.usable)) : []
+    return ok(idle.length ? `${text}\n\nAdded runtimes that are off or not usable:\n${idle.map(entryLine).join('\n')}` : text)
+  }
+
+  /** `limeade agents enable|disable|test`, and `add --test` / `add --replace --test`. */
+  private async runtimeSet(a: Record<string, unknown>): Promise<ToolResult> {
+    const r = this.need(this.d.runtimes, 'runtime registry')
+    const action = String(a.action)
+    const id = str(a.runtime)
+    if (action === 'add' || action === 'replace') {
+      if (a.definition === undefined) return no(`${action} needs a definition`)
+      const defId = (a.definition as { id?: unknown }).id
+      if (action === 'replace' && id && defId !== undefined && defId !== id) return no(`The definition's id (${String(defId)}) isn't ${id}`)
+      const made = action === 'add' ? await r.create(a.definition) : await r.replace(id || String(defId ?? ''), a.definition)
+      const t = await r.test(made.id)
+      return { text: `${action === 'add' ? 'Added' : 'Changed'} ${made.id}.\n${testText(t)}\n${entryText(this.shown(t.entry))}`, ...(t.ok ? {} : { isError: true }) }
+    }
+    if (!id) return no(`Name the runtime to ${action}`)
+    if (action === 'test') {
+      const t = await r.test(id)
+      return { text: `${testText(t)}\n${entryText(this.shown(t.entry))}`, ...(t.ok ? {} : { isError: true }) }
+    }
+    const e = await r.setEnabled(id, action === 'enable')
+    const why = e.problems.filter((p) => p.level === 'error').map((p) => `${p.path ? `${p.path}: ` : ''}${p.message}`)
+    return ok(`${e.id} is ${e.enabled ? 'on' : 'off'}${e.enabled && !e.usable ? `, but not usable yet${why.length ? `: ${why.join('; ')}` : ''}` : ''}.`)
   }
 }

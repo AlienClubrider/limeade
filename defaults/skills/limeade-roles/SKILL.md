@@ -13,29 +13,17 @@ description: Pick which runtime and model each Limeade worker runs on. A worker 
 
 A worker's combo is fixed for the whole job. Each role may list the combos it may use, in order, each with a short "good for" note; the first is the default. A role with no list runs on the Assistant's own runtime and model.
 
-## The command
+## The tools
 
-Run every command below exactly like this. It works from any folder:
+Use your tools on the `limeade` MCP server (the Assistant has them):
 
-```
-{{limeade}} roles help
-```
+- `runtimes`: each runtime, whether it's ready, and every model it can run (offline ones marked).
+- `roles` (optionally `role`): each role and its combos; a combo that can't run now says why.
+- `role_set` with `role` and `combos`: the whole list, in order, each `{runtime, model, note}` (note: a short "good for"). To add or remove one, read the list with `roles`, change it, and set it all. `[]` clears it.
 
-If it says Limeade isn't answering, Limeade isn't running: tell the user.
+Only use runtimes and models `runtimes` lists. Never download or pull a model to make a combo work: if the model the user wants isn't there, say so (they add models on the Local models page).
 
-```
-{{limeade}} runtimes                      # each runtime, whether it's ready, and every model it can run (offline ones marked)
-{{limeade}} roles                         # each role and its combos; a combo that can't run now says why
-{{limeade}} roles show <role>
-{{limeade}} roles set <role> <runtime>/<model> [--note "good for…"] [<runtime>/<model> [--note …]]…   # the whole list, in order
-{{limeade}} roles add <role> <runtime>/<model> [--note "…"] [--first]
-{{limeade}} roles remove <role> <runtime>/<model>|<number>
-{{limeade}} roles clear <role>
-{{limeade}} runs [--role r] [--runtime r] [--model m] [--outcome o] [--limit n]
-{{limeade}} runs set <worker> done|failed|escalated
-```
-
-Only use runtimes and models `{{limeade}} runtimes` lists. Never download or pull a model to make a combo work: if the model the user wants isn't there, say so (they add models on the Local models page).
+No limeade tools (you're not the Assistant): the same through the command, from any folder: `{{limeade}} runtimes`, `{{limeade}} roles [show <role>]`, `{{limeade}} roles set <role> <runtime>/<model> [--note "…"]…` (`{{limeade}} roles help` for the rest). If it says Limeade isn't answering, Limeade isn't running: tell the user.
 
 ## Starting a worker on a combo
 
@@ -55,6 +43,6 @@ When a worker on a cheap combo finishes but its result fails your check:
 
 ## Which combos work
 
-`{{limeade}} runs` lists recent runs (role · runtime · model, outcome, who picked it) and totals per combo. Use it before choosing, and when the user asks how a local model is doing. Runs stay on this computer.
+`{{limeade}} runs [--role r] [--runtime r] [--model m] [--outcome o] [--limit n]` lists recent runs (role · runtime · model, outcome, who picked it) and totals per combo. Use it before choosing, and when the user asks how a local model is doing. `{{limeade}} runs set <worker> done|failed|escalated` records your verdict. Runs stay on this computer.
 
 Changing which combos the user's roles use is their call: suggest, then set it when they agree.

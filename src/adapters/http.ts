@@ -144,6 +144,7 @@ export function createHub(o: HttpOptions): Server {
   for (const ev of ['pull', 'local_models']) o.machineModels?.on(ev, (data) => broadcast(ev, data))
   o.agents?.on('agents', (data) => broadcast('agents', data))
   o.monitors?.on('monitors', (data) => broadcast('monitors', data))
+  o.roles?.on('roles', (data) => broadcast('roles', data))
   o.claudeHealth?.on('claude_health', (data) => broadcast('claude_health', data))
   o.insights?.on('insights', (data) => broadcast('insights', data))
   o.experiments?.on('experiment', (data) => broadcast('experiment', data))
@@ -224,9 +225,7 @@ export function createHub(o: HttpOptions): Server {
         const id = parts[1] ? pathPart(parts[1]) : ''
         if (parts.length === 2 && m === 'GET') return json(res, 200, await r.get(id))
         if (parts.length === 3 && parts[2] === 'combos' && m === 'PUT') {
-          const role = await r.setCombos(id, (await readJson(req, SMALL)).combos)
-          broadcast('roles', {})
-          return json(res, 200, role)
+          return json(res, 200, await r.setCombos(id, (await readJson(req, SMALL)).combos))
         }
       }
       // The run log: which combo did which job, and how it went.

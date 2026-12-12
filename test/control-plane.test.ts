@@ -9,7 +9,11 @@ import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { ASSISTANT_TOOLS, WORKER_TOOLS, argProblem, askLine, doneLine, handleRpc, mayCall, toolsFor } from '../src/domain/control-tools.ts'
 import { addTask, parseBacklog, setTask, backlogText } from '../src/domain/backlog.ts'
-import { ControlPlane, ControlTokens, type ControlMonitors } from '../src/app/control-plane.ts'
+import { ControlPlane, ControlTokens, type ControlMonitors, type ControlRuntimes } from '../src/app/control-plane.ts'
+import { Roles } from '../src/app/roles.ts'
+import { JsonDoc } from '../src/adapters/files.ts'
+import { HubError } from '../src/app/conversations.ts'
+import type { AgentEntry } from '../src/app/agent-registry.ts'
 import { Conversations } from '../src/app/conversations.ts'
 import { HubWorkers } from '../src/app/workers.ts'
 import { FleetDir, HubFleetMode } from '../src/adapters/files.ts'
@@ -28,7 +32,8 @@ test('a worker sees four tools and none that touch other workers; the Assistant 
   for (const t of ['worker_start', 'worker_stop', 'worker_send', 'worker_restart', 'ack', 'monitor_set']) assert.equal(mayCall(W, t), false, t)
   assert.equal(mayCall(A, 'worker_start'), true)
   assert.equal(mayCall(A, 'done'), false)
-  assert.equal(ASSISTANT_TOOLS.length, 11)
+  assert.equal(ASSISTANT_TOOLS.length, 15)
+  for (const t of ['roles', 'role_set', 'runtimes', 'runtime_set']) assert.equal(mayCall(W, t), false, t)
   assert.ok('picked_by' in ASSISTANT_TOOLS.find((t) => t.name === 'worker_start')!.inputSchema.properties)
   // Short on purpose: every description is one line.
   for (const t of [...WORKER_TOOLS, ...ASSISTANT_TOOLS]) assert.ok(t.description.length <= 140, t.name)
@@ -46,6 +51,14 @@ test('arguments are checked against the tool schema', () => {
   assert.match(argProblem(report, { state: 'done', text: 'x' })!, /state must be one of/)
   const ack = ASSISTANT_TOOLS.find((t) => t.name === 'ack')!
   assert.equal(argProblem(ack, { through: 1.5 }), 'through must be a whole number')
+  const roleSet = ASSISTANT_TOOLS.find((t) => t.name === 'role_set')!
+  assert.equal(argProblem(roleSet, { role: 'writer', combos: [] }), null)
+  assert.equal(argProblem(roleSet, { role: 'writer', combos: 'codex/x' }), 'combos must be a list')
+  assert.equal(argProblem(roleSet, { role: 'writer', combos: [{ runtime: 'codex' }] }), 'combos 1: model is required')
+  assert.equal(argProblem(roleSet, { role: 'writer', combos: [{ runtime: 'codex', model: 'm', engine: 'x' }] }), 'combos 1: unknown argument engine')
+  const runtimeSet = ASSISTANT_TOOLS.find((t) => t.name === 'runtime_set')!
+  assert.equal(argProblem(runtimeSet, { action: 'add', definition: '{"id":"x"}' }), 'definition must be an object')
+  assert.equal(argProblem(runtimeSet, { action: 'remove', runtime: 'x' }), 'action must be one of: enable, disable, test, add, replace')
 })
 
 test('done and ask lines: the hub writes Left open itself', () => {
@@ -285,5 +298,101 @@ test('a runtime calls the tools through the stdio relay and POST /mcp; the app k
     hub.close()
     hub.closeAllConnections()
     t.done()
+  }
+})
+
+// ---------- roles and runtimes ----------
+
+test('the Assistant reads and sets a role\'s combos with the same checks as limeade roles, and the app hears of it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-roles-'))
+  try {
+    const roles = new Roles({
+      models: async () => ({
+        groups: [
+          { title: 'Claude', engine: 'claude', online: true, models: [{ id: 'claude:opus', label: 'Opus', hint: '', efforts: true }] },
+          { title: 'Mac', engine: 'local', online: false, models: [{ id: 'local:llama3.1-8b', label: 'Llama 3.1 8B', hint: '', efforts: false }] },
+        ] as any,
+        agents: { claude: { installed: true, signedIn: true }, codex: { installed: true, signedIn: false } },
+      }),
+      roles: async () => [{ id: 'writer', name: 'Writer', description: 'Writes', has: 'both' }],
+      menus: new JsonDoc(join(dir, 'roles.json')),
+      runs: new JsonDoc(join(dir, 'runs.json')),
+    })
+    let heard = 0
+    roles.on('roles', () => heard++)
+    const cp = new ControlPlane({
+      tokens: new ControlTokens(join(dir, 'secret')), workers: {} as any, records: {} as any, roles,
+      relay: { node: process.execPath, script: RELAY, hub: 'http://127.0.0.1:1' }, assistantChat: 'assistant',
+    })
+    const a = (name: string, args: Record<string, unknown> = {}) => cp.call(A, name, args)
+    assert.match(text(await a('roles')), /^writer \(Writer\): no combos/)
+    const set = await a('role_set', { role: 'writer', combos: [{ runtime: 'codex', model: 'local:llama3.1-8b', note: 'small edits' }, { runtime: 'claude', model: 'claude:opus' }] })
+    assert.equal(set.isError, undefined)
+    assert.match(set.text, /1\. codex\/local:llama3\.1-8b {2}\(Codex · Llama 3\.1 8B\) \[default\] — small edits\n {5}! Llama 3\.1 8B is offline/)
+    assert.equal(heard, 1)
+    assert.match(text(await a('roles', { role: 'writer' })), /2\. claude\/claude:opus/)
+    const bad = await a('role_set', { role: 'writer', combos: [{ runtime: 'aider', model: 'claude:opus' }] })
+    assert.equal(bad.isError, true)
+    assert.match(bad.text, /no runtime 'aider'/)
+    assert.equal((await a('role_set', { role: 'nobody', combos: [] })).isError, true)
+    assert.match(text(await a('role_set', { role: 'writer', combos: [] })), /no combos/)
+    assert.match(text(await a('runtimes')), /^Claude Code \[claude\]: ready\n {2}claude\/claude:opus {2}Opus[\s\S]*Codex \[codex\]: installed, not signed in/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the Assistant turns runtimes on and off, tests them, and adds or replaces one (tested at once); it cannot remove one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-rt-'))
+  const home = '/h'
+  const entry = (id: string, o: Partial<AgentEntry> = {}): AgentEntry => ({
+    id, name: id, builtIn: false, enabled: true, transport: 'acp', definition: null, file: `${home}/.config/limeade/agents/${id}.json`, problems: [], usable: true,
+    capabilities: {} as any, discoveredAt: null, modes: null, models: null, configOptions: null, testFailed: null, steering: null, ...o,
+  })
+  const have = new Map<string, AgentEntry>([['gemini', entry('gemini', { enabled: false })]])
+  const log: string[] = []
+  const runtimes: ControlRuntimes = {
+    list: async () => [entry('claude', { builtIn: true, transport: 'builtin', file: null }), ...have.values()],
+    get: async (id) => { const e = have.get(id); if (!e) throw new HubError(404, `There's no agent '${id}'`); return e },
+    create: async (raw: any) => {
+      if (!raw?.command) throw new HubError(400, 'The definition has problems: command: required')
+      if (have.has(raw.id)) throw new HubError(409, `There's already an agent '${raw.id}'`)
+      have.set(raw.id, entry(raw.id)); log.push(`create ${raw.id}`); return have.get(raw.id)!
+    },
+    replace: async (id, raw: any) => { if (!have.has(id)) throw new HubError(404, `There's no agent '${id}'`); log.push(`replace ${id} ${raw.command}`); return have.get(id)! },
+    setEnabled: async (id, on) => { const e = have.get(id)!; e.enabled = on; e.usable = false; e.problems = [{ path: 'env.KEY', level: 'error', message: 'not set' } as any]; return e },
+    test: async (id) => { log.push(`test ${id}`); return { ok: id !== 'broken', steps: [{ step: 'start', ok: id !== 'broken', detail: 'started', ms: 3 }], entry: have.get(id)! } },
+  }
+  const roles = { engines: async () => [{ id: 'claude', label: 'Claude Code', installed: true, ready: true, models: [] }] } as any
+  const cp = new ControlPlane({
+    tokens: new ControlTokens(join(dir, 'secret')), workers: {} as any, records: {} as any, roles, runtimes, home,
+    relay: { node: process.execPath, script: RELAY, hub: 'http://127.0.0.1:1' }, assistantChat: 'assistant',
+  })
+  const a = (name: string, args: Record<string, unknown> = {}) => cp.call(A, name, args)
+  try {
+    assert.match(text(await a('runtimes')), /Added runtimes that are off or not usable:\ngemini +off +gemini/)
+    have.get('gemini')!.definition = { id: 'gemini', name: 'Gemini CLI', transport: 'acp', command: 'gemini', args: ['--acp'] } as any
+    assert.match(text(await a('runtimes', { runtime: 'gemini' })), /^gemini \(gemini\) · off · acp · ~\/\.config[\s\S]*Definition \(change it and runtime_set replace\):\n\{"id":"gemini",.*"args":\["--acp"\]\}$/)
+    assert.equal((await a('runtimes', { runtime: 'nope' })).isError, true)
+    assert.equal(text(await a('runtime_set', { action: 'enable', runtime: 'gemini' })), 'gemini is on, but not usable yet: env.KEY: not set.')
+    const added = await a('runtime_set', { action: 'add', definition: { id: 'opencode', command: 'opencode' } })
+    assert.match(added.text, /^Added opencode\.\nConnection test passed\.[\s\S]*~\/\.config\/limeade\/agents\/opencode\.json/)
+    assert.deepEqual(log, ['create opencode', 'test opencode'])
+    const again = await a('runtime_set', { action: 'add', definition: { id: 'opencode', command: 'opencode' } })
+    assert.equal(again.isError, true)
+    assert.match(again.text, /already an agent/)
+    assert.match((await a('runtime_set', { action: 'add', definition: { id: 'x' } })).text, /command: required/)
+    assert.match(text(await a('runtime_set', { action: 'replace', definition: { id: 'opencode', command: 'opencode2' } })), /^Changed opencode\./)
+    assert.equal((await a('runtime_set', { action: 'replace', runtime: 'gemini', definition: { id: 'opencode' } })).isError, true)
+    assert.equal((await a('runtime_set', { action: 'test' })).isError, true)
+    have.set('broken', entry('broken'))
+    const t = await a('runtime_set', { action: 'test', runtime: 'broken' })
+    assert.equal(t.isError, true)
+    assert.match(t.text, /^Connection test FAILED/)
+    // Removing stays with the CLI: the tool refuses the action before the hub sees it.
+    const rm = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'runtime_set', arguments: { action: 'remove', runtime: 'gemini' } } }, A, cp.call) as any
+    assert.equal(rm.result.isError, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -1,5 +1,5 @@
 // The control-plane MCP's tools and the MCP messages around them.
-// A worker gets four tools, the Assistant eleven; which set a caller sees and may call depends only on who
+// A worker gets four tools, the Assistant fifteen; which set a caller sees and may call depends only on who
 // it is (ControlCaller, from its token). Pure: the hub's handlers do the work (app/control-plane.ts).
 
 import type { ControlCaller } from '../ports.ts'
@@ -81,6 +81,27 @@ export const ASSISTANT_TOOLS: readonly ToolDef[] = [
       every: str('How often the check runs ("10 min").'), instructions: str('Full brief for each run.'), role: str('Role, or - for none.'), folder: str('Folder.'),
     }, ['action']),
   },
+  { name: 'roles', description: 'Roles and their runtime/model combos (first is the default); with a name, one role.', inputSchema: obj({ role: str('Role id.') }) },
+  {
+    name: 'role_set',
+    description: "Set a role's combos, in order (first is the default). [] clears it.",
+    inputSchema: obj({
+      role: str('Role id.'),
+      combos: {
+        type: 'array', description: 'Combos in order.',
+        items: obj({ runtime: str('Runtime id.'), model: str('Model id.'), note: str('Good for (short).') }, ['runtime', 'model']),
+      },
+    }, ['role', 'combos']),
+  },
+  { name: 'runtimes', description: 'Runtimes, their status and models; with an id, what it can do and its definition.', inputSchema: obj({ runtime: str('Runtime id.') }) },
+  {
+    name: 'runtime_set',
+    description: 'Enable, disable or test an added runtime, or add/replace one from a definition (checked, then tested).',
+    inputSchema: obj({
+      action: { type: 'string', enum: ['enable', 'disable', 'test', 'add', 'replace'] },
+      runtime: str('Runtime id (all but add).'), definition: { type: 'object', description: 'Agent definition (add, replace).' },
+    }, ['action']),
+  },
 ]
 
 export function toolsFor(c: ControlCaller): readonly ToolDef[] {
@@ -95,7 +116,7 @@ export function mayCall(c: ControlCaller, tool: string): boolean {
 export function argProblem(def: ToolDef, args: unknown): string | null {
   if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) return 'arguments must be an object'
   const a = (args ?? {}) as Record<string, unknown>
-  const props = def.inputSchema.properties as Record<string, { type: string; enum?: string[]; minimum?: number }>
+  const props = def.inputSchema.properties as Record<string, { type: string; enum?: string[]; minimum?: number; items?: { type: string } }>
   for (const k of def.inputSchema.required ?? []) if (a[k] === undefined || a[k] === null || a[k] === '') return `${k} is required`
   for (const [k, v] of Object.entries(a)) {
     const p = props[k]
@@ -103,7 +124,14 @@ export function argProblem(def: ToolDef, args: unknown): string | null {
     if (v === undefined || v === null) continue
     if (p.type === 'string' && typeof v !== 'string') return `${k} must be text`
     if (p.type === 'integer' && (!Number.isInteger(v) || (p.minimum !== undefined && (v as number) < p.minimum))) return `${k} must be a whole number`
-    if (p.type === 'array' && (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))) return `${k} must be a list of text`
+    if (p.type === 'array' && p.items?.type === 'object') {
+      if (!Array.isArray(v)) return `${k} must be a list`
+      for (const [i, x] of v.entries()) {
+        const inner = argProblem({ name: k, description: '', inputSchema: p.items as ToolDef['inputSchema'] }, x)
+        if (inner) return `${k} ${i + 1}: ${inner}`
+      }
+    } else if (p.type === 'array' && (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))) return `${k} must be a list of text`
+    if (p.type === 'object' && (typeof v !== 'object' || Array.isArray(v))) return `${k} must be an object`
     if (p.enum && !p.enum.includes(v as string)) return `${k} must be one of: ${p.enum.join(', ')}`
   }
   return null
@@ -121,7 +149,7 @@ type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; par
 
 const INSTRUCTIONS = {
   worker: "Limeade's worker tools: report progress with report, ask when you need an answer, done when the job is finished. Every turn that stops work ends with one of them.",
-  assistant: "Limeade's control plane: start, steer and stop workers, read and ack their events, keep the backlog and manage monitors.",
+  assistant: "Limeade's control plane: start, steer and stop workers, read and ack their events, keep the backlog, manage monitors, roles' combos and runtimes.",
 }
 
 /**

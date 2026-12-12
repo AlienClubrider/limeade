@@ -166,7 +166,9 @@ test('the Assistant adds, tests, turns off and removes an agent with `limeade ag
 
 test('the setup skill ships with Limeade and the example plugin matches the tested one', () => {
   const skill = readFileSync(new URL('../defaults/skills/limeade-agents/SKILL.md', import.meta.url), 'utf8')
-  for (const cmd of ['list', 'show', 'check', 'add', 'test', 'enable', 'remove']) assert.match(skill, new RegExp(`\\{\\{limeade\\}\\} agents ${cmd}`))
+  // The Assistant uses its tools; what only the command does stays in the skill.
+  for (const tool of ['`runtimes`', '`runtime_set`', '`add`', '`replace`', '`test`', '`enable`']) assert.ok(skill.includes(tool), tool)
+  for (const cmd of ['check', 'test', 'remove', 'mcp']) assert.match(skill, new RegExp(`\\{\\{limeade\\}\\} agents ${cmd}`))
   assert.match(skill, /never in the chat/)
   assert.equal(
     readFileSync(new URL('../defaults/agent-adapters/echo-cli/index.mjs', import.meta.url), 'utf8'),
