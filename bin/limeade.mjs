@@ -7,6 +7,7 @@
 //   limeade roles | engines | runs …         a role's engine+model combos and the run log (src/cli/roles.ts)
 //   limeade claude-sign-in [check | failed …] is Claude's sign-in working? (src/cli/claude-sign-in.ts)
 //   limeade insights …                       traces and boards behind Debug mode (src/cli/insights.ts)
+//   limeade check …                          check the web app in a headless browser, read-only (src/cli/check.ts)
 // Plain JavaScript on purpose: npx runs this from node_modules, where Node won't run TypeScript. The app
 // itself is copied out to its own folder and runs from there. Only Node 24 (with its npm) is needed.
 
@@ -342,14 +343,15 @@ switch (cmd) {
   case 'engines':
   case 'runs':
   case 'insights':
+  case 'check':
   case 'claude-sign-in': {
     // Node runs the TypeScript from the installed copy (or a checkout), not from npx's node_modules.
     const env = { ...process.env, LIMEADE_HUB: process.env.LIMEADE_HUB || `http://127.0.0.1:${port()}` }
     const roles = cmd === 'roles' || cmd === 'engines' || cmd === 'runs'
-    const file = cmd === 'claude-sign-in' ? 'claude-sign-in.ts' : cmd === 'insights' ? 'insights.ts' : cmd === 'agents' ? 'agents.ts' : roles ? 'roles.ts' : 'monitor.ts'
+    const file = cmd === 'claude-sign-in' ? 'claude-sign-in.ts' : cmd === 'insights' ? 'insights.ts' : cmd === 'check' ? 'check.ts' : cmd === 'agents' ? 'agents.ts' : roles ? 'roles.ts' : 'monitor.ts'
     const r = spawnSync(process.execPath, [join(HERE, 'src', 'cli', file), ...(roles ? [cmd] : []), ...rest], { stdio: 'inherit', env })
     process.exit(r.status ?? 1)
   }
   default:
-    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | monitor … | agents … | roles … | engines | runs … | insights … | claude-sign-in …')
+    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | monitor … | agents … | roles … | engines | runs … | insights … | check … | claude-sign-in …')
 }
