@@ -50,15 +50,18 @@ The run starts from nothing, so the brief must stand alone:
 - **What counts as worth telling**: the condition that means the user must know or act. Everything else is a quiet run.
 - **What it must not do**: anything destructive or outward-facing (sending, posting, buying, deleting) unless the user asked for exactly that.
 - **Where results go** if it makes something (a file path), so the user can find it.
-- **How to end**: Limeade asks every run to finish with one last line, and the brief should say which to use when:
-  - `SUMMARY: <one line>`: went fine, nothing for the user. Stays quiet.
-  - `NEEDS-YOU: <what they must decide or do>`: only when something really needs them.
-  - `FAILED: <why>`: it couldn't do the job.
+- **How to end**: each run has Limeade's worker tools (`done`, `ask`, `report`), and the brief should say which to use when:
+  - nothing worth telling: no tool, just a last line `SUMMARY: <one line>`. Stays quiet.
+  - `done` (outcome, left_open): it found something the Assistant should hear about or act on.
+  - `ask`: the user must decide something (nobody answers during the run, so it ends there).
+  - `report` failed or blocked: it couldn't do the job.
+  Runtimes without the tools end with `NEEDS-YOU: …` or `FAILED: …` instead.
 
 Don't make every run "report": a monitor that pings when nothing happened gets ignored. Notify only when something needs the user.
 
 ## How results reach the user
 
 - Every run is on Limeade's Monitors page as a conversation: the brief it got, what it did, and its reply.
-- Fine runs stay quiet. A FAILED or NEEDS-YOU run puts one item in the user's bell, with a notification, that opens that run on the Monitors page. It doesn't go to the Assistant's chat. To look at a run yourself, read its log (`monitor log`).
+- Fine runs stay quiet. A failed or needs-you run puts one item in the user's bell, with a notification, that opens that run on the Monitors page. To look at a run yourself, read its log (`monitor log`).
+- A run's `done`, `ask` or `report` (not working) comes to you as an event from `monitor-<id>`, ending `[monitor "<name>", run <id>]`, and is that run's outcome on its page. A run that errors without reporting comes as "stopped without reporting". Handle and ack these like a worker's; there's nothing to send back (the next run starts fresh, so change its instructions if needed).
 - Removing a monitor (`rm`) can't be undone: ask the user before removing one you didn't just make. Pausing keeps it.

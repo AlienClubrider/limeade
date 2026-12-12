@@ -20,6 +20,8 @@ A worker is an agent the Assistant starts for one job. The **Workers** page show
 
 A monitor runs a job by itself on a schedule (`weekdays 07:30`) or when a check command's output changes.
 Ask the Assistant to set one up. Runs show on the **Monitors** page; only ones that fail or need you notify.
+A run can call the worker tools `done`, `ask` or `report` to tell the Assistant (that becomes its outcome);
+a quiet run calls none, and one that errors without reporting is told to the Assistant.
 
 ## Roles, runtimes and models
 

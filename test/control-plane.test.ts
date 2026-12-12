@@ -153,7 +153,11 @@ function setup(reply: (req: TurnRequest) => Promise<TurnResult>) {
     update: async (id, b) => { const m = mons.find((x) => x.id === id)!; if (b.enabled !== undefined) m.enabled = !!b.enabled; Object.assign(m.b, b); return m },
     remove: async (id) => { mons.splice(mons.findIndex((x) => x.id === id), 1) },
     runNow: async () => ({ id: 'r1' }),
+    isOpen: (id, chatId) => id === 'inbox-watch' && monitorOpen.has(chatId),
+    report: async (id, chatId, r) => { monitorReports.push(`${id} ${chatId} ${r.state}`) },
   }
+  const monitorOpen = new Set(['run:r1'])
+  const monitorReports: string[] = []
   const verdicts: string[] = []
   const cp = new ControlPlane({
     tokens: new ControlTokens(join(dir, 'secret')), workers, records, monitors, verdict: (w, o) => { verdicts.push(`${w}:${o}`) },
@@ -161,11 +165,36 @@ function setup(reply: (req: TurnRequest) => Promise<TurnResult>) {
   })
   // Reports only: a fake turn that ends without one is a "stopped without reporting" event, which isn't what these tests look at.
   const events = () => { try { return readFileSync(join(dir, 'events.log'), 'utf8').trim().split('\n').filter((l) => / reported: /.test(l)) } catch { return [] } }
-  return { c, workers, records, cp, dir, calls, mons, verdicts, events, done: () => rmSync(dir, { recursive: true, force: true }) }
+  return { c, workers, records, cp, dir, calls, mons, verdicts, events, monitorOpen, monitorReports, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
 const idle = (c: Conversations, id: string) => new Promise<void>((r) => { const check = () => (c.get(id).busy ? setTimeout(check, 5) : r()); check() })
 const text = (r: { text: string }) => r.text
+
+test('a monitor run gets the worker tools under its own token, which dies when the run ends', async () => {
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }))
+  try {
+    const M: ControlCaller = { kind: 'monitor', slug: 'inbox-watch', chatId: 'run:r1' }
+    assert.deepEqual(toolsFor(M).map((x) => x.name), ['report', 'ask', 'done', 'brief'])
+    assert.equal(mayCall(M, 'worker_start'), false)
+    assert.equal(mayCall(M, 'monitor_set'), false)
+    const server = t.cp.serverFor(M)!
+    const token = (server as { env: { name: string; value: string }[] }).env.find((e) => e.name === 'LIMEADE_MCP_TOKEN')!.value
+    assert.deepEqual(t.cp.caller(token), M)
+    // Not for a run that isn't going, nor without a chat.
+    assert.equal(t.cp.serverFor({ kind: 'monitor', slug: 'inbox-watch', chatId: 'run:r2' }), null)
+    assert.equal(t.cp.serverFor({ kind: 'monitor', slug: 'inbox-watch' }), null)
+    assert.match(text(await t.cp.call(M, 'done', { outcome: 'Filed', left_open: [] })), /told the Assistant\. End your turn/)
+    assert.match(text(await t.cp.call(M, 'ask', { question: 'Pay?' })), /nobody answers during this run/)
+    assert.deepEqual(t.monitorReports, ['inbox-watch run:r1 done', 'inbox-watch run:r1 needs-decision'])
+    const refused: any = await t.cp.rpc(M, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'worker_start', arguments: {} } })
+    assert.match(refused.result.content[0].text, /No tool worker_start for a monitor/)
+    t.monitorOpen.delete('run:r1')
+    assert.equal(t.cp.caller(token), null)
+  } finally {
+    t.done()
+  }
+})
 
 test('worker tools: a done report is an event at once, with Left open; a stopped worker is told no', async () => {
   const t = setup(async () => ({ text: 'ok', sessionId: 's' }))

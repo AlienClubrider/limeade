@@ -233,14 +233,23 @@ export function monitorId(name: string, taken: ReadonlySet<string>): string {
   return id
 }
 
-/** Told to the agent on every run, on top of its own instructions. */
-export function monitorNote(name: string): string {
+/** Told to the agent on every run, on top of its own instructions; `tools`: it has Limeade's report, ask and done. */
+export function monitorNote(name: string, tools = false): string {
+  const tail = tools
+    ? [
+        'To tell the user\'s Assistant, call your limeade tools: `done` (outcome and left_open) when the job found something the Assistant should act on or hear about,',
+        '`ask` when the user must decide something (nobody answers during this run: end it after asking), or `report` with failed or blocked when it could not be done.',
+        'The call becomes this run\'s outcome. A routine run with nothing to tell calls none of them and ends with `SUMMARY: <one plain line on what happened>`.',
+      ]
+    : [
+        'Do the job, then end your reply with exactly one last line:',
+        '`SUMMARY: <one plain line on what happened>` when it went fine,',
+        '`NEEDS-YOU: <what the user must decide or do>` when something needs them,',
+        'or `FAILED: <why>` when it could not be done.',
+      ]
   return [
     `You are running unattended as the monitor "${name}", a recurring job the user set up in Limeade. Nobody is watching this run and nobody can answer questions or approve anything during it.`,
-    'Do the job, then end your reply with exactly one last line:',
-    '`SUMMARY: <one plain line on what happened>` when it went fine,',
-    '`NEEDS-YOU: <what the user must decide or do>` when something needs them,',
-    'or `FAILED: <why>` when it could not be done.',
+    ...tail,
   ].join(' ')
 }
 
@@ -385,11 +394,14 @@ export function repliesNote(replies: string): string {
   return replies ? `The user talked with you in this monitor's thread lately; take what he said into account:\n${replies}` : ''
 }
 
-/** Told to the agent when the user replies in its monitor's thread. */
-export function threadNote(name: string): string {
+/** Told to the agent when the user replies in its monitor's thread; `tools`: it has Limeade's report, ask and done. */
+export function threadNote(name: string, tools = false): string {
   return [
     `You are the monitor "${name}", a recurring job the user set up in Limeade. The user is now replying to you in this monitor's own thread, and is here to answer.`,
-    "Talk with him about this monitor's job and its runs, and do what he asks within that job. This thread is apart from his Assistant: don't report to or message the Assistant, and don't start workers.",
+    "Talk with him about this monitor's job and its runs, and do what he asks within that job. Don't start workers.",
+    tools
+      ? "This thread is apart from his Assistant: only when he asks you to tell the Assistant something, use your limeade tools (done, ask or report)."
+      : "This thread is apart from his Assistant: don't report to or message the Assistant.",
     'There is no need for a SUMMARY, NEEDS-YOU or FAILED line here.',
   ].join(' ')
 }

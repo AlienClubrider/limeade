@@ -961,8 +961,9 @@ export class Conversations extends EventEmitter {
       const firstPrompt = handover ? handoverPrompt(history, prompt, this.labelOf(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
       const opening = (p: string) => (primer ? `${primer}\n\n${p}` : p)
       trace.tap = this.traceTurn(chat, { key: replyId, at: trace.at, agent, model: parsed.name, source, events, promptId: userMessageId ?? null, asked: source === 'chat' ? said : null, sessionId: session })
-      // Limeade's own tools for this session: the Assistant's, or this worker's (none for plain chats and monitors).
-      const caller: ControlCaller | null = isAssistant ? { kind: 'assistant', slug: 'assistant' } : chat.worker ? { kind: 'worker', slug: chat.worker.slug } : null
+      // Limeade's own tools for this session: the Assistant's, or this worker's or monitor's (none for plain chats).
+      // A monitor's thread gets the worker's four, as that monitor.
+      const caller: ControlCaller | null = isAssistant ? { kind: 'assistant', slug: 'assistant' } : chat.worker ? { kind: 'worker', slug: chat.worker.slug } : chat.monitor ? { kind: 'monitor', slug: chat.monitor.id, chatId: chat.id } : null
       const controlPlane = caller ? this.d.limeadeServer?.(caller) ?? null : null
       const attempt = (sessionId: string | null) =>
         engine.run({
@@ -975,7 +976,7 @@ export class Conversations extends EventEmitter {
           sessionId,
           ...(!isAssistant && chat.where ? { cwd: chat.where.folder } : {}),
           agent: isAssistant ? 'assistant' : chat.monitor ? chat.monitor.persona : chat.worker?.persona,
-          appendSystemPrompt: isAssistant ? assistantNote(fleet, !!controlPlane) : chat.worker ? (controlPlane ? WORKER_NOTE : WORKER_CLI_NOTE) : chat.monitor ? threadNote(chat.title) : undefined,
+          appendSystemPrompt: isAssistant ? assistantNote(fleet, !!controlPlane) : chat.worker ? (controlPlane ? WORKER_NOTE : WORKER_CLI_NOTE) : chat.monitor ? threadNote(chat.title, !!controlPlane) : undefined,
           ...(controlPlane ? { controlPlane } : {}),
           ...(isAssistant ? { noSubagents: true } : {}),
           ...(chat.plainChat && parsed.engine === 'local' ? { plainChat: true } : {}),

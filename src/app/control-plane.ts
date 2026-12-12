@@ -59,7 +59,7 @@ export class ControlTokens {
     if (want.length !== got.length || !timingSafeEqual(want, got)) return null
     try {
       const p = JSON.parse(Buffer.from(m[1]!, 'base64url').toString('utf8'))
-      if ((p.k !== 'assistant' && p.k !== 'worker') || typeof p.s !== 'string' || typeof p.c !== 'string') return null
+      if ((p.k !== 'assistant' && p.k !== 'worker' && p.k !== 'monitor') || typeof p.s !== 'string' || typeof p.c !== 'string') return null
       return { kind: p.k, slug: p.s, chatId: p.c }
     } catch {
       return null
@@ -93,6 +93,10 @@ export interface ControlMonitors {
   update(id: string, b: Record<string, unknown>): Promise<{ id: string; name: string }>
   remove(id: string): Promise<void>
   runNow(id: string): Promise<{ id: string }>
+  /** Whether this session of the monitor (a run going now, "run:<id>", or its thread's chat) may still call. */
+  isOpen?(id: string, chatId: string): boolean
+  /** A monitor's report through the worker tools: kept as the run's outcome, told to the Assistant when it needs it. */
+  report?(id: string, chatId: string, r: WorkerReport): Promise<void>
 }
 
 /** What the role tools need (app/roles.ts). */
@@ -149,8 +153,9 @@ export class ControlPlane {
 
   /** The `limeade` server for one session (LimeadeServerFor): null for a worker that isn't open. */
   serverFor = (c: ControlCaller): AcpMcpServer | null => {
-    const chatId = c.kind === 'assistant' ? this.d.assistantChat : this.d.workers.chatOf(c.slug)
+    const chatId = c.kind === 'assistant' ? this.d.assistantChat : c.kind === 'monitor' ? c.chatId ?? null : this.d.workers.chatOf(c.slug)
     if (!chatId) return null
+    if (c.kind === 'monitor' && !this.d.monitors?.isOpen?.(c.slug, chatId)) return null
     return {
       name: 'limeade',
       command: this.d.relay.node,
@@ -164,6 +169,8 @@ export class ControlPlane {
     const t = this.d.tokens.read(token)
     if (!t) return null
     if (t.kind === 'assistant') return t.slug === 'assistant' && t.chatId === this.d.assistantChat ? { kind: 'assistant', slug: 'assistant' } : null
+    // A run's token stops working when the run ends; a thread's when the thread is gone.
+    if (t.kind === 'monitor') return this.d.monitors?.isOpen?.(t.slug, t.chatId) ? { kind: 'monitor', slug: t.slug, chatId: t.chatId } : null
     return this.d.workers.isOpen(t.slug, t.chatId) ? { kind: 'worker', slug: t.slug } : null
   }
 
@@ -178,6 +185,7 @@ export class ControlPlane {
 
   call = async (c: ControlCaller, name: string, a: Record<string, unknown>): Promise<ToolResult> => {
     try {
+      if (c.kind === 'monitor') return await this.monitorTool(c.slug, c.chatId ?? '', name, a)
       return c.kind === 'worker' ? await this.workerTool(c.slug, name, a) : await this.assistantTool(name, a)
     } catch (err) {
       return no((err as Error).message)
@@ -208,6 +216,36 @@ export class ControlPlane {
           `# ${b.title}`, '', b.brief,
           ...(b.lastMessage ? ['', '## Latest message from the Assistant', b.lastMessage] : []),
           '', `## Your last report: ${b.lastReport ? `${b.lastReport.state}: ${b.lastReport.text}` : 'none yet'}`,
+        ].join('\n'))
+      }
+    }
+    return no(`No tool ${name}`)
+  }
+
+  // ---------- a monitor's tools (the worker's four) ----------
+
+  private async monitorTool(id: string, chatId: string, name: string, a: Record<string, unknown>): Promise<ToolResult> {
+    const m = this.mon()
+    if (!m.report) return no('This hub takes no reports from monitors')
+    const run = chatId.startsWith('run:')
+    switch (name) {
+      case 'report': {
+        const state = a.state as 'working' | 'paused' | 'blocked' | 'failed'
+        await m.report(id, chatId, { state, text: str(a.text) })
+        return ok(state === 'working' ? 'Recorded. Carry on.' : `Recorded and told the Assistant.${run ? " It is this run's outcome." : ''} End your turn${state === 'failed' ? '' : ' unless you can go on'}.`)
+      }
+      case 'ask':
+        await m.report(id, chatId, { state: 'needs-decision', question: str(a.question), ...(Array.isArray(a.options) ? { options: a.options as string[] } : {}) })
+        return ok(run ? 'Asked the Assistant; nobody answers during this run. End it now.' : 'Asked the Assistant. Carry on with the user here.')
+      case 'done':
+        await m.report(id, chatId, { state: 'done', outcome: str(a.outcome), leftOpen: a.left_open as string[], ...(Array.isArray(a.links) ? { links: a.links as string[] } : {}) })
+        return ok(`Recorded and told the Assistant.${run ? ' End your turn.' : ''}`)
+      case 'brief': {
+        const d = m.get(id)
+        const last = d.runs.find((r) => r.status !== 'running')
+        return ok([
+          `# Monitor ${d.name} (${d.trigger.text})`, '', d.instructions,
+          '', `## Its last finished run: ${last ? `${last.status} ${last.startedAt}: ${last.summary}` : 'none yet'}`,
         ].join('\n'))
       }
     }

@@ -48,7 +48,7 @@ import { ASSISTANT_ID } from './domain/chat.ts'
 import { DEFAULT_ASSISTANT_MODEL, parseModelId } from './domain/models.ts'
 import { displayFolder } from './domain/places.ts'
 import { launcherScript, renderSkill, shellWord } from './domain/bundled-skills.ts'
-import { parseOwnerMark, sharedOwner } from './domain/shared-owner.ts'
+import { fleetDirProblem, parseOwnerMark, sharedOwner } from './domain/shared-owner.ts'
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers } from './app/workers.ts'
@@ -178,6 +178,21 @@ const localEndpoint: LocalEndpoint = lm.kind === 'litellm'
 
 // Workers: the hub's own (a chat each, the bundled `fleet` command), or a server's fleet scripts.
 const fl = cfg.fleet
+// The fleet folder is the Assistant's inbox: one hub's only. A test hub that inherited the live FLEET_HOME stops here.
+{
+  const markFile = join(fl.dir, 'hub-owner.json')
+  const mark = parseOwnerMark(existsSync(markFile) ? readFileSync(markFile, 'utf8') : null)
+  const take = env.LIMEADE_FLEET === 'take'
+  const problem = fleetDirProblem(resolve(fl.dir), resolve(configDir), resolve(stateDir), { tmp: resolve(tmpdir()), mark, exists: (dir) => existsSync(dir), take })
+  if (problem) {
+    console.error(`Limeade won't start: ${problem}`)
+    process.exit(1)
+  }
+  if (sharedOwner(mark, resolve(configDir), { exists: (dir) => existsSync(dir), take }).claim) {
+    mkdirSync(fl.dir, { recursive: true, mode: 0o700 })
+    writeFileSync(markFile, JSON.stringify({ configDir: resolve(configDir), at: new Date().toISOString() }), { mode: 0o600 })
+  }
+}
 const fleet = new FleetDir(fl.dir)
 const fleetMode = fl.kind === 'scripts' ? fleet : new HubFleetMode()
 const notices = new NoticeFile(join(stateDir, 'notices.jsonl'))
@@ -534,6 +549,9 @@ const monitors = new Monitors({
   hasAgent: async (id) => (await shared.hasAgent(id, 'claude')) || (await shared.instructions(id)) !== null,
   authFailed: (m) => void claudeHealth.reported('background', { what: `Monitor "${m.name}"`, monitorId: m.id }),
   traces,
+  // Each run (and its thread) reports with the worker's tools; what needs the Assistant becomes an event.
+  controlServer: (id, chatId) => limeadeServerFor({ kind: 'monitor', slug: id, chatId }),
+  tell: (slug, kind, text) => fleet.addEvent(slug, kind, text),
   runsOn: () => {
     const a = conversations.get(ASSISTANT_ID)
     return { agent: a.agent ?? 'claude', model: a.model, effort: a.effort }
@@ -691,8 +709,6 @@ void playground.sweep().catch(() => undefined)
 claudeHealth.on('claude_health', (h: { login?: { state?: string } }) => {
   if (h?.login?.state === 'ok') scores.retry()
 })
-await monitors.load()
-monitors.start()
 if (cfg.claudeCheckMs > 0) claudeHealth.start(cfg.claudeCheckMs)
 
 // Limeade (browser): Cloudflare Access sign-in when the server has it, else the browser on this computer; Web Push.
@@ -728,6 +744,9 @@ const control = workers instanceof HubWorkers
   : null
 /** The `limeade` server entry each runtime adapter adds to a session (null: none). */
 const limeadeServerFor: LimeadeServerFor = (c) => control?.serverFor(c) ?? null
+// Monitors start once the control plane exists: their runs get its tools.
+await monitors.load()
+monitors.start()
 
 createHub({
   control,

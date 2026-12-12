@@ -1,5 +1,5 @@
 // The control-plane MCP's tools and the MCP messages around them.
-// A worker gets four tools, the Assistant fifteen; which set a caller sees and may call depends only on who
+// A worker (or monitor) gets four tools, the Assistant fifteen; which set a caller sees and may call depends only on who
 // it is (ControlCaller, from its token). Pure: the hub's handlers do the work (app/control-plane.ts).
 
 import type { ControlCaller } from '../ports.ts'
@@ -105,6 +105,7 @@ export const ASSISTANT_TOOLS: readonly ToolDef[] = [
 ]
 
 export function toolsFor(c: ControlCaller): readonly ToolDef[] {
+  // A monitor gets the worker's four: it reports like a worker and can't touch anything else.
   return c.kind === 'assistant' ? ASSISTANT_TOOLS : WORKER_TOOLS
 }
 
@@ -149,6 +150,7 @@ type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; par
 
 const INSTRUCTIONS = {
   worker: "Limeade's worker tools: report progress with report, ask when you need an answer, done when the job is finished. Every turn that stops work ends with one of them.",
+  monitor: "Limeade's tools for a monitor: done, ask or report tell the user's Assistant what this run found or needs. A routine run with nothing to tell calls none.",
   assistant: "Limeade's control plane: start, steer and stop workers, read and ack their events, keep the backlog, manage monitors, roles' combos and runtimes.",
 }
 
@@ -180,7 +182,7 @@ export async function handleRpc(msg: unknown, caller: ControlCaller, call: CallT
     case 'tools/call': {
       const name = String(m.params?.name ?? '')
       const def = toolsFor(caller).find((t) => t.name === name)
-      if (!def) return ok(toolText({ text: `No tool ${name} for ${caller.kind === 'worker' ? 'a worker' : 'the Assistant'}.`, isError: true }))
+      if (!def) return ok(toolText({ text: `No tool ${name} for ${caller.kind === 'worker' ? 'a worker' : caller.kind === 'monitor' ? 'a monitor' : 'the Assistant'}.`, isError: true }))
       const problem = argProblem(def, m.params?.arguments)
       if (problem) return ok(toolText({ text: `${name}: ${problem}`, isError: true }))
       try {

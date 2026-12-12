@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseOwnerMark, sharedOwner } from '../src/domain/shared-owner.ts'
+import { fleetDirProblem, parseOwnerMark, sharedOwner } from '../src/domain/shared-owner.ts'
 
 test('shared config: the first hub claims it, keeps it, and another hub leaves it alone unless told to take it', () => {
   const live = '/srv/live/config'
@@ -27,7 +27,7 @@ const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url))
 /** Starts a real hub on a throwaway home until it's listening, then stops it. Returns what it printed. */
 function runHub(home: string, configDir: string): Promise<string> {
   const env: Record<string, string> = {
-    PATH: process.env.PATH ?? '', HOME: home, STATE_DIR: join(home, 'state'), CONFIG_DIR: configDir, PORT: '0', WORK_DIR: home, CHAT_HOME: home,
+    PATH: process.env.PATH ?? '', HOME: home, STATE_DIR: `${configDir}-state`, CONFIG_DIR: configDir, PORT: '0', WORK_DIR: home, CHAT_HOME: home,
     CLAUDE_BIN: '/bin/false', CODEX_BIN: '/bin/false', CLAUDE_CHECK_MS: '0', OLLAMA_URL: 'http://127.0.0.1:9', DO_NOT_TRACK: '1',
   }
   return new Promise((resolve, reject) => {
@@ -69,4 +69,19 @@ test('shared config: a scratch hub on a home another hub looks after writes no s
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+test('a test hub never writes into a live fleet folder (the Assistant would read its events)', () => {
+  const o = { tmp: '/tmp', exists: (d: string) => d === '/h/live/config', mark: null }
+  // Temp config/state with the live FLEET_HOME inherited: refused, with what to do.
+  assert.match(fleetDirProblem('/h/live/fleet', '/tmp/t/config', '/tmp/t/state', o)!, /isn't: .*Set FLEET_HOME to a folder under \/tmp/)
+  assert.match(fleetDirProblem('/h/live/fleet', '/h/.config/x', '/tmp/t/state', o)!, /under \/tmp/)
+  assert.equal(fleetDirProblem('/tmp/t/state/fleet', '/tmp/t/config', '/tmp/t/state', o), null)
+  // Claimed by the live hub: any other hub is refused, even outside the temp folder; the live one is fine.
+  const live = { ...o, mark: { configDir: '/h/live/config' } }
+  assert.match(fleetDirProblem('/h/live/fleet', '/h/.config/scratch', '/h/.local/state/scratch', live)!, /belongs to the hub with config \/h\/live\/config/)
+  assert.equal(fleetDirProblem('/h/live/fleet', '/h/live/config', '/h/live/state', live), null)
+  // Its owner is gone, or told to take it.
+  assert.equal(fleetDirProblem('/h/live/fleet', '/h/.config/new', '/h/.local/state/new', { ...live, exists: () => false }), null)
+  assert.equal(fleetDirProblem('/h/live/fleet', '/h/.config/new', '/h/.local/state/new', { ...live, take: true }), null)
 })

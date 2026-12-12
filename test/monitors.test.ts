@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import {
-  MAX_RUNS, monitorId, nextScheduled, parseSchedule, runConversation, runOutcome, scheduleText, triggerFrom, type Monitor,
+  MAX_RUNS, monitorId, monitorNote, threadNote, nextScheduled, parseSchedule, runConversation, runOutcome, scheduleText, triggerFrom, type Monitor,
 } from '../src/domain/monitors.ts'
 import { Monitors } from '../src/app/monitors.ts'
 import { AgentMonitorTurns } from '../src/app/monitor-turns.ts'
@@ -138,13 +138,14 @@ function heldTurns() {
   }
 }
 
-function setup(o: { checkOutput?: () => string; agents?: string[]; store?: ReturnType<typeof memoryStore>; turns?: ReturnType<typeof heldTurns>; authFailed?: (m: { id: string; name: string }) => void } = {}) {
+function setup(o: { checkOutput?: () => string; agents?: string[]; store?: ReturnType<typeof memoryStore>; turns?: ReturnType<typeof heldTurns>; authFailed?: (m: { id: string; name: string }) => void; tools?: boolean } = {}) {
   let now = new Date(2026, 10, 20, 9, 0).getTime()
   const store = o.store ?? memoryStore()
   const turns = o.turns ?? heldTurns()
   const events: string[] = []
   const checks: string[] = []
   const changes: unknown[] = []
+  const told: string[] = []
   const monitors = new Monitors({
     store,
     turns,
@@ -154,11 +155,15 @@ function setup(o: { checkOutput?: () => string; agents?: string[]; store?: Retur
     defaultFolder: '/work/dev',
     hasAgent: async (a) => (o.agents ?? ['apologist']).includes(a),
     ...(o.authFailed ? { authFailed: o.authFailed } : {}),
+    ...(o.tools ? {
+      controlServer: (id: string, chatId: string) => ({ name: 'limeade', command: 'relay', args: [], env: [{ name: 'LIMEADE_MCP_TOKEN', value: `${id}/${chatId}` }] }),
+      tell: async (slug: string, kind: string, text: string) => { told.push(`${slug} ${kind}: ${text}`) },
+    } : {}),
     now: () => now,
     log: () => {},
   })
   monitors.on('monitors', (e) => changes.push(e))
-  return { monitors, store, turns, events, checks, changes, advance: (min: number) => { now += min * 60_000 }, at: () => now }
+  return { monitors, store, turns, events, checks, changes, told, advance: (min: number) => { now += min * 60_000 }, at: () => now }
 }
 
 const flush = () => new Promise((r) => setImmediate(r))
@@ -220,7 +225,7 @@ test('a due schedule runs once, with its agent, folder and instructions; a fine 
   assert.deepEqual(events, [])
 })
 
-test('failed and needs-you runs ring the bell for their run, never the Assistant; deleting clears it', async () => {
+test('failed and needs-you runs ring the bell for their run; deleting clears it', async () => {
   const { monitors, turns, events } = setup()
   await monitors.create({ name: 'Bible study', instructions: 'x', trigger: 'hourly' })
   await monitors.runNow('bible-study')
@@ -240,6 +245,65 @@ test('failed and needs-you runs ring the bell for their run, never the Assistant
   assert.deepEqual(run.messages.map((m) => [m.role, m.text]), [['user', 'x'], ['error', "That didn't finish: Claude Code exited"]])
   await monitors.remove('bible-study')
   assert.equal(events.at(-1), 'bible-study cleared')
+})
+
+test('a run reports with the worker tools: done and ask reach the Assistant and become the run’s outcome', async () => {
+  const { monitors, turns, events, told } = setup({ tools: true })
+  await monitors.create({ name: 'Inbox watch', instructions: 'Look at the inbox', trigger: 'hourly' })
+  const first = await monitors.runNow('inbox-watch')
+  const { t, end } = turns.started[0]!
+  // Its own server, minted for this run; the note names the tools.
+  assert.equal((t.controlPlane as { env: { value: string }[] } | undefined)?.env[0]?.value, `inbox-watch/run:${first.id}`)
+  assert.match(t.note, /limeade tools: `done`/)
+  assert.equal(monitors.isOpen('inbox-watch', `run:${first.id}`), true)
+  assert.equal(monitors.isOpen('inbox-watch', 'run:other'), false)
+  await monitors.report('inbox-watch', `run:${first.id}`, { state: 'working', text: 'reading' })
+  assert.deepEqual(told, []) // working is no news
+  await monitors.report('inbox-watch', `run:${first.id}`, { state: 'done', outcome: '2 invoices filed', leftOpen: ['one unreadable (the user)'] })
+  assert.deepEqual(told, [`monitor-inbox-watch reported: done: 2 invoices filed. Left open: one unreadable (the user) [monitor "Inbox watch", run ${first.id}]`])
+  end({ text: 'All filed.', sessionId: null })
+  await flush(); await flush()
+  assert.deepEqual(monitors.list()[0]!.lastRun && [monitors.list()[0]!.lastRun!.status, monitors.list()[0]!.lastRun!.summary], ['ok', '2 invoices filed. Left open: one unreadable (the user)'])
+  // The run is over: its token is dead.
+  assert.equal(monitors.isOpen('inbox-watch', `run:${first.id}`), false)
+  await assert.rejects(monitors.report('inbox-watch', `run:${first.id}`, { state: 'done', outcome: 'late', leftOpen: [] }), /ended/)
+
+  const second = await monitors.runNow('inbox-watch')
+  await monitors.report('inbox-watch', `run:${second.id}`, { state: 'needs-decision', question: 'Pay the plumber?', options: ['yes', 'no'] })
+  assert.match(told[1]!, /^monitor-inbox-watch reported: needs-decision: Pay the plumber\? Options: yes \| no \[monitor "Inbox watch", run /)
+  turns.started[1]!.end({ text: 'Asked.', sessionId: null })
+  await flush(); await flush()
+  const run = monitors.get('inbox-watch').runs[0]!
+  assert.deepEqual([run.status, run.summary], ['needs-you', 'Pay the plumber? Options: yes | no'])
+  assert.equal(events.at(-1), `inbox-watch ${run.id}: Inbox watch: needs you: Pay the plumber? Options: yes | no`)
+})
+
+test('a monitor run without the tools stays quiet unless it errored; stopped and sign-in failures stay quiet too', async () => {
+  const { monitors, turns, told } = setup({ tools: true })
+  await monitors.create({ name: 'm', instructions: 'x', trigger: 'hourly' })
+  await monitors.runNow('m')
+  turns.started[0]!.end({ text: 'SUMMARY: nothing new', sessionId: null })
+  await flush(); await flush()
+  assert.deepEqual(told, [])
+  const failed = await monitors.runNow('m')
+  turns.started[1]!.t.onEvent({ type: 'text', text: 'Looking…' })
+  turns.started[1]!.end({ text: '', sessionId: null, error: 'Claude Code exited' })
+  await flush(); await flush()
+  assert.deepEqual(told, [`monitor-m stopped without reporting: runtime exited. Last reply: "Looking…" [monitor "m", run ${failed.id}]`])
+  await monitors.runNow('m')
+  turns.started[2]!.end({ text: '', sessionId: null, error: 'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}' })
+  await flush(); await flush()
+  assert.equal(told.length, 1)
+})
+
+test('a monitor’s thread may call the tools while it is the thread; no tools, the old note', async () => {
+  const { monitors } = setup({ tools: true })
+  const m = await monitors.create({ name: 'm', instructions: 'x', trigger: 'hourly' })
+  assert.equal(monitors.isOpen(m.id, 'chat-1'), false)
+  assert.equal(monitors.isOpen('gone', 'run:x'), false)
+  assert.match(monitorNote('m'), /SUMMARY:.*NEEDS-YOU:.*FAILED:/)
+  assert.match(threadNote('m', true), /only when he asks you to tell the Assistant/)
+  assert.match(threadNote('m'), /don't report to or message the Assistant/)
 })
 
 test('approvals are declined (nobody to ask) and the run needs the user', async () => {

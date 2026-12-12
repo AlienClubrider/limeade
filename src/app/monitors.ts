@@ -10,7 +10,10 @@ import {
   addRun, lastRun, latestSession, monitorId, monitorNote, nextDue, recentReplies, repliesNote, runConversation, runMarkId, runOutcome, runThreadMessages, threadPrimer, triggerFrom,
   type Monitor, type MonitorRun, type Trigger,
 } from '../domain/monitors.ts'
-import type { CheckRunner, EngineEvent, MonitorStore, MonitorThreads, MonitorTurn, MonitorTurnResult, MonitorTurns } from '../ports.ts'
+import { NO_REPORT_EVENT, type CheckRunner, type EngineEvent, type MonitorStore, type MonitorThreads, type MonitorTurn, type MonitorTurnResult, type MonitorTurns, type WorkerReport } from '../ports.ts'
+import type { AcpMcpServer } from '../domain/agent-mcp.ts'
+import { askLine, doneLine } from '../domain/control-tools.ts'
+import { endReason, noReportText, reportsToAssistant } from '../domain/fleet.ts'
 import { HubError } from './conversations.ts'
 import { isAuthFailure } from '../domain/claude-health.ts'
 import type { Message } from '../domain/chat.ts'
@@ -35,6 +38,10 @@ interface Deps {
   /** Insights: each run as a trace, and what it runs on (the Assistant's agent and model). */
   traces?: TraceCollector | null
   runsOn?: () => { agent?: string; model: string; effort: string }
+  /** The `limeade` server (worker toolset) for one of its sessions: a run ("run:<id>") or its thread's chat. */
+  controlServer?: (id: string, chatId: string) => AcpMcpServer | null
+  /** One event for the Assistant (events.log). */
+  tell?: (slug: string, kind: string, text: string) => Promise<void>
   now?: () => number
   log?: (line: string) => void
 }
@@ -46,6 +53,8 @@ interface Live {
   /** The log so far: the reply's text with each step on its own line. */
   log: string
   askedApproval: boolean
+  /** Its last report through the tools that wasn't "working": the run's outcome. */
+  reported: WorkerReport | null
 }
 
 export type RunView = Omit<MonitorRun, 'handle'>
@@ -191,7 +200,7 @@ export class Monitors extends EventEmitter {
 
   /** Runs the turn (or follows one an earlier hub started) to its end, then records how it went. */
   private execute(m: Monitor, run: MonitorRun, prompt: string, handle?: string): void {
-    const live: Live = { runId: run.id, ctl: new AbortController(), log: '', askedApproval: false }
+    const live: Live = { runId: run.id, ctl: new AbortController(), log: '', askedApproval: false, reported: null }
     this.live.set(m.id, live)
     const on = this.d.runsOn?.()
     const tap = this.d.traces?.turn({
@@ -199,11 +208,13 @@ export class Monitors extends EventEmitter {
       model: (on && parseModelId(on.model)?.name) ?? null, effort: on?.effort ?? null, role: m.agent, startedBy: 'monitor', sessionId: null,
       monitor: { id: m.id, name: m.name, runId: run.id }, ...(handle ? { resumed: true } : {}),
     }) ?? null
+    const controlPlane = this.d.controlServer?.(m.id, runChat(run.id)) ?? null
     const t: MonitorTurn = {
       prompt,
       cwd: m.cwd,
       agent: m.agent,
-      note: [monitorNote(m.name), repliesNote(this.replies(m))].filter(Boolean).join('\n\n'),
+      note: [monitorNote(m.name, !!controlPlane), repliesNote(this.replies(m))].filter(Boolean).join('\n\n'),
+      ...(controlPlane ? { controlPlane } : {}),
       signal: live.ctl.signal,
       onEvent: (e) => {
         tap?.event(e)
@@ -228,12 +239,17 @@ export class Monitors extends EventEmitter {
       // Engines that don't stream (or not all of it) still hand back the reply: the log ends with it.
       const reply = result.text.trim()
       if (reply && !live.log.trimEnd().endsWith(reply)) live.log = live.log.trim() ? `${live.log.trimEnd()}\n\n${reply}` : reply
-      const outcome = runOutcome(result.text || live.log, result.error, live.askedApproval)
+      const outcome = live.reported && !result.error ? reportedOutcome(live.reported) : runOutcome(result.text || live.log, result.error, live.askedApproval)
       const log = result.error ? `${live.log}\n\n${result.error}`.trim() : live.log
       if (this.live.get(m.id) === live) this.live.delete(m.id)
       // Only the turn's error, never what the run itself wrote (a monitor may well talk about sign-ins).
       if (result.error && isAuthFailure(result.error)) this.d.authFailed?.({ id: m.id, name: m.name })
       if (result.sessionId && result.ranOn) run.session = { id: result.sessionId, ...result.ranOn }
+      // A run that errored without reporting is news for the Assistant (not one he stopped, nor a sign-in
+      // failure, which the sign-in check reports); one that ended normally without the tools stays quiet.
+      if (result.error && !live.reported && !live.ctl.signal.aborted && !isAuthFailure(result.error)) {
+        await this.tellAssistant(m, NO_REPORT_EVENT, noReportText(endReason(result.error), live.log), run.id)
+      }
       await this.finish(m, run, outcome, log)
     })().catch((err) => this.say(`monitor ${m.id}: ${(err as Error).message}`))
   }
@@ -271,6 +287,33 @@ export class Monitors extends EventEmitter {
       const title = `${m.name}: ${run.status === 'failed' ? 'failed' : 'needs you'}`
       await this.d.alert(m.id, { runId: run.id, title, body: run.summary }).catch((err) => this.say(`monitor ${m.id}: couldn't alert: ${(err as Error).message}`))
     }
+  }
+
+  // ---------- reports through the worker tools ----------
+
+  /** Whether a session of this monitor may still call its tools: the run going now, or its thread's chat. */
+  isOpen(id: string, chatId: string): boolean {
+    const m = this.all.get(id)
+    if (!m) return false
+    if (chatId.startsWith('run:')) return this.live.get(id)?.runId === chatId.slice(4)
+    return !!m.threadId && m.threadId === chatId
+  }
+
+  /** A report from one of its sessions: a run keeps it as its outcome; one that needs him goes to the Assistant now. */
+  async report(id: string, chatId: string, r: WorkerReport): Promise<void> {
+    if (!this.isOpen(id, chatId)) throw new HubError(404, 'This monitor run has ended')
+    const m = this.find(id)
+    const text = (r.state === 'done' ? doneLine(r.outcome, r.leftOpen, r.links) : r.state === 'needs-decision' ? askLine(r.question, r.options) : r.text.replace(/\s+/g, ' ').trim()).slice(0, 2000)
+    if (!text) throw new HubError(400, 'Say something')
+    const live = chatId.startsWith('run:') ? this.live.get(id) : undefined
+    if (live && r.state !== 'working') live.reported = r
+    if (reportsToAssistant(r.state, text)) await this.tellAssistant(m, 'reported', `${r.state}: ${text}`, live?.runId)
+  }
+
+  private async tellAssistant(m: Monitor, kind: string, text: string, runId?: string) {
+    if (!this.d.tell) return
+    await this.d.tell(monitorEventSlug(m.id), kind, `${text} [monitor "${m.name}"${runId ? `, run ${runId}` : ', its thread'}]`)
+      .catch((err) => this.say(`monitor ${m.id}: couldn't tell the Assistant: ${(err as Error).message}`))
   }
 
   // ---------- its thread ----------
@@ -494,6 +537,28 @@ export class Monitors extends EventEmitter {
     if (!real) throw new HubError(400, 'That folder doesn’t exist in your home folder')
     return real
   }
+}
+
+/** The chat id a run's tools are minted for. */
+export function runChat(runId: string): string {
+  return `run:${runId}`
+}
+
+/** Who a monitor's events come from in events.log (one word): "monitor-<id>". */
+export function monitorEventSlug(id: string): string {
+  return `monitor-${id}`
+}
+
+/** A run's outcome from its last report through the tools. */
+export function reportedOutcome(r: WorkerReport): { status: MonitorRun['status']; summary: string } {
+  const one = (s: string, max = 200) => {
+    const t = s.replace(/\s+/g, ' ').trim()
+    return t.length > max ? `${t.slice(0, max - 1)}…` : t
+  }
+  if (r.state === 'done') return { status: 'ok', summary: one(doneLine(r.outcome, r.leftOpen, r.links)) || 'Done' }
+  if (r.state === 'needs-decision') return { status: 'needs-you', summary: one(askLine(r.question, r.options)) || 'Needs you' }
+  if (r.state === 'failed' || r.state === 'blocked') return { status: 'failed', summary: one(r.text) || 'Failed' }
+  return { status: 'ok', summary: one(`Paused: ${r.text}`) }
 }
 
 function view(r: MonitorRun): RunView {

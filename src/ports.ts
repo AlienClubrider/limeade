@@ -513,6 +513,8 @@ export interface MonitorTurn {
   onTrace?: (s: TraceSignal) => void
   /** The turn runs in a process that outlives the hub; `handle` picks it up again. */
   onStart?: (handle: string) => void
+  /** This run's `limeade` server (the worker toolset, as the monitor), when the hub has a control plane. */
+  controlPlane?: import('./domain/agent-mcp.ts').AcpMcpServer
 }
 
 /** A monitor's turn's result, with what it ran on (so its thread can carry on in its session). */
@@ -594,10 +596,14 @@ export interface RunScores {
 // One `limeade` MCP server for every turn the hub starts: the Assistant gets its toolset, a worker its own.
 // Who calls is known from the token the hub put in that session's server entry, never from an argument.
 
-/** Who is calling the control-plane MCP. The Assistant's slug is always "assistant". */
+/**
+ * Who is calling the control-plane MCP. The Assistant's slug is always "assistant". A monitor (slug = its id)
+ * gets the worker toolset; chatId says which of its sessions: one run ("run:<run id>") or its thread's chat.
+ */
 export interface ControlCaller {
-  kind: 'assistant' | 'worker'
+  kind: 'assistant' | 'worker' | 'monitor'
   slug: string
+  chatId?: string
 }
 
 /** A worker's report through its MCP tools (report, ask, done): written as a status line and told at once. */

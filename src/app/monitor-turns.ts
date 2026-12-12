@@ -49,6 +49,7 @@ export class AgentMonitorTurns implements MonitorTurns {
       signal: t.signal,
       onEvent: t.onEvent,
       ...(t.onTrace ? { onTrace: t.onTrace } : {}),
+      ...(t.controlPlane ? { controlPlane: t.controlPlane } : {}),
     }
   }
 

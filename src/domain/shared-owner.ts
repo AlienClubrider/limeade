@@ -32,3 +32,18 @@ export function parseOwnerMark(text: string | null): SharedOwnerMark | null {
     return null
   }
 }
+
+/**
+ * Why this hub may not use its fleet folder (events.log, status lines), or null when it may. The folder is
+ * the Assistant's inbox, so a scratch or test hub that inherited the live hub's FLEET_HOME would put its
+ * events in front of the live Assistant. A hub whose config or state is under the temp folder only uses a
+ * fleet folder there too; any hub refuses one another hub (whose config folder still exists) has claimed.
+ */
+export function fleetDirProblem(fleetDir: string, configDir: string, stateDir: string, o: { tmp: string; mark: SharedOwnerMark | null; exists: (dir: string) => boolean; take?: boolean }): string | null {
+  const under = (p: string, dir: string) => p === dir || p.startsWith(`${dir.replace(/\/+$/, '')}/`)
+  if ((under(configDir, o.tmp) || under(stateDir, o.tmp)) && !under(fleetDir, o.tmp)) {
+    return `this hub's config or state is under ${o.tmp} but its fleet folder (${fleetDir}) isn't: a test hub would write into a live Assistant's events. Set FLEET_HOME to a folder under ${o.tmp} (or unset it).`
+  }
+  if (sharedOwner(o.mark, configDir, o).owns) return null
+  return `the fleet folder ${fleetDir} belongs to the hub with config ${o.mark!.configDir}. Give this hub its own FLEET_HOME (or LIMEADE_FLEET=take to move it here).`
+}
