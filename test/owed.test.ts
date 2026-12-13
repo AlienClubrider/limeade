@@ -3,8 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Conversations } from '../src/app/conversations.ts'
@@ -13,6 +12,7 @@ import { FleetDir, HubFleetMode } from '../src/adapters/files.ts'
 import { NUDGE, REPORT_NUDGE, nudgeDue, owedHeader, owedItems, reminderDue, type OwedWorker } from '../src/domain/owed.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, Notice, NoticeLog, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const MIN = 60_000
 const T0 = Date.parse('2026-12-01T00:00:00Z')
@@ -112,7 +112,7 @@ class MemNotices implements NoticeLog {
 const folders = { home: '/h', resolve: async (p: string) => (p.startsWith('/h/') ? p : null), list: async () => [], search: async () => [] }
 
 function setup(worker: (req: TurnRequest, fleet: (...args: string[]) => Promise<string>) => Promise<TurnResult>) {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-owed-'))
+  const dir = tempDir('limeade-test-owed-')
   const records = new FleetDir(dir)
   const calls: TurnRequest[] = []
   const notices = new MemNotices()

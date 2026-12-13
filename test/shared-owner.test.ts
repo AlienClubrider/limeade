@@ -3,11 +3,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fleetDirProblem, parseOwnerMark, sharedOwner } from '../src/domain/shared-owner.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 test('shared config: the first hub claims it, keeps it, and another hub leaves it alone unless told to take it', () => {
   const live = '/srv/live/config'
@@ -50,7 +50,7 @@ function runHub(home: string, configDir: string): Promise<string> {
 }
 
 test('shared config: a scratch hub on a home another hub looks after writes no skills there; the owner does', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'shared-owner-'))
+  const home = tempDir('shared-owner-')
   try {
     const liveConfig = join(home, 'live-config')
     mkdirSync(liveConfig)

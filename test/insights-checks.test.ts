@@ -2,8 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -12,6 +11,7 @@ import {
 } from '../src/domain/insights-checks.ts'
 import { TraceStore } from '../src/adapters/trace-store.ts'
 import { Scorecards } from '../src/app/insights-scores.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const T0 = new Date(2026, 11, 4, 10, 0, 0).getTime()
 const MIN = 60_000
@@ -330,7 +330,7 @@ test('scorecards: judge settings opt roles in; thumbs up, down and cleared', asy
 })
 
 test('store: a version 1 traces.db is upgraded in place; annotations go with their trace', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scores-'))
+  const dir = tempDir('scores-')
   const file = join(dir, 'traces.db')
   try {
     const old = new DatabaseSync(file)

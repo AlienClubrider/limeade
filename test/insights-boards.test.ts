@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { OVERVIEW, parseBoard, panelWidth, BoardError } from '../src/domain/insights-boards.ts'
 import { InsightsBoards } from '../src/app/insights-boards.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const panel = (over: Record<string, unknown> = {}) => ({ id: 'p', title: 'Jobs', chart: 'bar', query: { from: 'jobs', measures: ['count'], by: 'role' }, ...over })
 
@@ -65,15 +66,14 @@ test('boards store: Overview first; saving it keeps a copy, removing the copy br
 })
 
 test('boards: every Overview panel runs on the fixture and draws without gaps', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
+  const { rmSync } = await import('node:fs')
   const { join } = await import('node:path')
   const { createRequire } = await import('node:module')
   const { TraceStore } = await import('../src/adapters/trace-store.ts')
   const { loadInsightsFixture } = await import('./fixtures/load-insights.ts')
   const bv = createRequire(import.meta.url)('../public/board-view.js')
   const NOW = new Date(2026, 11, 4, 18, 0, 0).getTime()
-  const dir = mkdtempSync(join(tmpdir(), 'boards-'))
+  const dir = tempDir('boards-')
   const store = new TraceStore({ file: join(dir, 'traces.db'), now: () => NOW, log: () => {} })
   try {
     loadInsightsFixture(store, NOW)

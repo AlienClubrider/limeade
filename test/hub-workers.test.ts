@@ -3,8 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Conversations } from '../src/app/conversations.ts'
@@ -14,6 +13,7 @@ import { ackWorker, endReason, noReportText, workerSlug } from '../src/domain/fl
 import { REPORT_NUDGE } from '../src/domain/owed.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, Notice, NoticeLog, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const run = promisify(execFile)
 const FLEET = new URL('../bin/fleet', import.meta.url).pathname
@@ -47,7 +47,7 @@ const folders = {
 function setup(
   reply: (req: TurnRequest, fleet: (...args: string[]) => Promise<string>) => Promise<TurnResult>, now?: () => number, more: Partial<ConstructorParameters<typeof HubWorkers>[0]> = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-fleet-'))
+  const dir = tempDir('limeade-test-fleet-')
   const records = new FleetDir(dir)
   const calls: TurnRequest[] = []
   const engine = {
@@ -157,7 +157,7 @@ test('worker names are the title in lowercase words, made unique', () => {
 })
 
 test('fleet keeps jobs and the ack cursor in its folder, and says when it is not a worker', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-fleet-'))
+  const dir = tempDir('limeade-test-fleet-')
   const fleet = async (...args: string[]) => (await run(FLEET, args, { env: { ...process.env, FLEET_HOME: dir, FLEET_SLUG: '' } })).stdout
   try {
     assert.match(await fleet('status', 'done', 'x'), /not a fleet session/)
@@ -228,7 +228,7 @@ test('inside a worker, fleet start, send, restart and stop are refused; the Assi
     })
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-start-'))
+  const dir = tempDir('limeade-test-start-')
   try {
     writeFileSync(join(dir, 'key'), 'k\n')
     writeFileSync(join(dir, 'brief.md'), 'do it')
@@ -254,6 +254,12 @@ test('inside a worker, fleet start, send, restart and stop are refused; the Assi
 // ---------- the no-report fallbacks (control-plane design §6) ----------
 
 const events = (dir: string) => readFileSync(join(dir, 'events.log'), 'utf8').trim().split('\n').filter(Boolean)
+/**
+ * Waits for the hub's follow-up to land. idle() alone can't: between a turn's end and the nudge turn it
+ * starts, the chat is briefly not busy, and the nudge turn's own `fleet` call takes ~80 ms.
+ */
+const until = async (ok: () => boolean) => { for (let i = 0; i < 300 && !ok(); i++) await settle() }
+const hasEvents = (dir: string) => existsSync(join(dir, 'events.log')) && events(dir).length > 0
 
 test('why a turn ended, and the last 400 characters of what it said', () => {
   assert.equal(endReason(null), 'ended normally')
@@ -283,10 +289,7 @@ test('a nudged worker that then reports is no "stopped without reporting" event'
   })
   try {
     const w = await t.workers.start({ persona: '-', title: 'Forgetful', folder: '/h/dev', brief: 'go' })
-    await idle(t.c, w.chatId)
-    await settle()
-    await idle(t.c, w.chatId)
-    await settle()
+    await until(() => t.calls.some((r) => r.prompt === REPORT_NUDGE) && !t.c.get(w.chatId).busy)
     await t.workers.watch()
     const got = events(t.dir)
     assert.equal(got.length, 1)
@@ -304,8 +307,7 @@ test('a quiet turn is nudged once; when that gets no report either, the Assistan
   })
   try {
     const w = await t.workers.start({ persona: '-', title: 'Waiter', folder: '/h/dev', brief: 'go' })
-    await idle(t.c, w.chatId)
-    await settle()
+    await until(() => hasEvents(t.dir))
     assert.equal(t.calls.filter((r) => r.prompt === REPORT_NUDGE).length, 1)
     assert.match(events(t.dir)[0]!, / waiter stopped without reporting: ended normally with its last report still saying working\. Last reply: "I will now wait for CI I will now wait for CI"/)
   } finally {

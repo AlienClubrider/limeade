@@ -1,8 +1,7 @@
 // Insights trace core: totals, queries, the SQLite store, retention, the Record traces switch and the read API.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { TraceStore } from '../src/adapters/trace-store.ts'
@@ -11,12 +10,13 @@ import { Conversations } from '../src/app/conversations.ts'
 import { createHub } from '../src/adapters/http.ts'
 import { QueryError, percentile, planQuery, traceSettings, traceTotals, type TotalsSpan } from '../src/domain/traces.ts'
 import { loadInsightsFixture } from './fixtures/load-insights.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const NOW = new Date(2026, 11, 4, 18, 0, 0).getTime()
 const MIN = 60_000
 
 function tempStore(o: { now?: number; onFlush?: (ids: string[]) => void } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'traces-'))
+  const dir = tempDir('traces-')
   const store = new TraceStore({ file: join(dir, 'traces.db'), now: () => o.now ?? NOW, log: () => {}, onFlush: o.onFlush })
   return { store, dir, done: () => { store.close(); rmSync(dir, { recursive: true, force: true }) } }
 }
@@ -195,7 +195,7 @@ test('the trace list pages by a cursor and filters by skill and title words', ()
 
 test('retention drops old traces with their spans and links, and old daily totals', () => {
   let now = NOW
-  const dir = mkdtempSync(join(tmpdir(), 'traces-'))
+  const dir = tempDir('traces-')
   const store = new TraceStore({ file: join(dir, 'traces.db'), now: () => now, log: () => {} })
   try {
     loadInsightsFixture(store, NOW)

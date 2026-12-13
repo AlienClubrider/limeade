@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -15,6 +15,7 @@ import { createHub } from '../src/adapters/http.ts'
 import { bodyFrom, parseArgs } from '../src/cli/monitor.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { MonitorTurn, TurnResult, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 // ---------- schedules ----------
 
@@ -523,7 +524,7 @@ test("runs on Claude's own models get the background token; local models never d
 // ---------- files and checks ----------
 
 test('monitor files and logs round-trip, and ids stay inside the folder', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'monitors-'))
+  const dir = tempDir('monitors-')
   const files = new MonitorFiles(dir)
   const m: Monitor = { id: 'm', name: 'M', instructions: 'x', agent: null, cwd: '/', trigger: triggerFrom('hourly'), enabled: true, createdAt: 't', nextRunAt: null, runs: [] }
   await files.save(m)

@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AcpReplyReader, ClaudeAcp, acpMode, acpPrompt, approvalFor, optionFor, sessionParams } from '../src/adapters/claude-acp.ts'
 import { ChosenEngine, claudeOnAcp } from '../src/adapters/engine-choice.ts'
 import type { EngineEvent, Steer, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
 const HUB = fileURLToPath(new URL('./fixtures/hub-acp.ts', import.meta.url))
@@ -105,7 +105,7 @@ test('updates become text with a break between messages, one step per tool call,
 })
 
 test('a plain run streams, sends model and mode, answers and tidies its folder', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const log = join(dir, 'fake.log')
   const events: EngineEvent[] = []
   let handle = ''
@@ -125,7 +125,7 @@ test('a plain run streams, sends model and mode, answers and tidies its folder',
 })
 
 test('a chat with a session resumes it', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const log = join(dir, 'fake.log')
   const r = await acpIn(dir, log).run(req([], { sessionId: 'abc' }))
   assert.equal(r.sessionId, 'abc')
@@ -133,7 +133,7 @@ test('a chat with a session resumes it', async () => {
 })
 
 test('a session that no longer exists is reported lost, so the hub starts a fresh one', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const r = await acpIn(dir).run(req([], { sessionId: 'gone' }))
   assert.equal(r.sessionLost, true)
   assert.equal(r.sessionId, null)
@@ -141,7 +141,7 @@ test('a session that no longer exists is reported lost, so the hub starts a fres
 })
 
 test('an approval: yes reaches the adapter and the turn carries on', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const events: EngineEvent[] = []
   const r = await acpIn(dir).run(req(events, {
     prompt: 'please ask first',
@@ -157,7 +157,7 @@ test('an approval: yes reaches the adapter and the turn carries on', async () =>
 })
 
 test('no with a reason refuses the tool and tells Claude why', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const r = await acpIn(dir).run(req([], {
     prompt: 'ask',
     onEvent: (e) => {
@@ -168,7 +168,7 @@ test('no with a reason refuses the tool and tells Claude why', async () => {
 })
 
 test('a plain no stops the turn', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const r = await acpIn(dir).run(req([], {
     prompt: 'ask',
     onEvent: (e) => {
@@ -180,7 +180,7 @@ test('a plain no stops the turn', async () => {
 })
 
 test('stop cancels the turn and keeps what it said', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const ctl = new AbortController()
   const events: EngineEvent[] = []
   const r = await acpIn(dir).run(req(events, {
@@ -213,7 +213,7 @@ async function hubDiesMidTurn(turnsDir: string, prompt: string, until: (seen: an
 }
 
 test('an ACP turn carries on when the hub dies mid-reply, and the next hub gets the whole reply', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const handle = await hubDiesMidTurn(dir, 'hi', (s) => s.filter((x) => x.text).length >= 2)
   const events: EngineEvent[] = []
   const r = await acpIn(dir).reattach(handle, req(events))
@@ -229,7 +229,7 @@ test('an ACP turn carries on when the hub dies mid-reply, and the next hub gets 
 })
 
 test('a permission prompt open when the hub died is asked again, and the answer reaches the adapter', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const handle = await hubDiesMidTurn(dir, 'please ask first', (s) => s.some((x) => x.approval))
   const events: EngineEvent[] = []
   const r = await acpIn(dir).reattach(handle, req(events, {
@@ -263,7 +263,7 @@ test('a kept turn is picked up by the engine that started it, whatever the setti
   on = false
   await e.reattach('acp-0b6c2b1e-5a1f-4d6e-9d0c-3f1a2b3c4d5e', req([]))
   assert.deepEqual(calls, ['cli.run', 'acp.run', 'cli.reattach', 'acp.reattach'])
-  assert.equal(await acpIn(mkdtempSync(join(tmpdir(), 'turns-'))).reattach('../../etc', req([])), null)
+  assert.equal(await acpIn(tempDir('turns-')).reattach('../../etc', req([])), null)
 })
 
 /** Runs a turn, sending `steers` in (one after another) once it has said "two ". */
@@ -283,7 +283,7 @@ async function steeredRun(engine: TurnEngine, steers: string[], over: Partial<Tu
 }
 
 test('a message sent mid-turn is steered into the running ACP turn, and several go in order', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const log = join(dir, 'fake.log')
   const { r, took } = await steeredRun(acpIn(dir, log), ['also otters', 'and penguins'])
   assert.deepEqual(took, [true, true])
@@ -296,7 +296,7 @@ test('a message sent mid-turn is steered into the running ACP turn, and several 
 })
 
 test('a steer the ACP adapter refuses (its turn had ended) is reported not taken, so the hub queues it', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const engine = new ClaudeAcp({ adapter: { bin: process.execPath, args: [FAKE] }, claudeBin: '/bin/true', cwd: '/tmp', turnsDir: dir, turnTimeoutMs: 60_000, killGraceMs: 500, env: { FAKE_STEER: 'refuse' } })
   const { r, took, steer } = await steeredRun(engine, ['one more'])
   assert.deepEqual(took, [false])
@@ -306,7 +306,7 @@ test('a steer the ACP adapter refuses (its turn had ended) is reported not taken
 })
 
 test("a local model's turn runs auto as accept edits, reports its real window, and an error that is only its reply isn't a failure", async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const log = join(dir, 'fake.log')
   const local = new ClaudeAcp({
     adapter: { bin: process.execPath, args: [FAKE] }, claudeBin: '/bin/true', cwd: '/tmp', turnsDir: dir, turnTimeoutMs: 60_000, killGraceMs: 500, env: { FAKE_ACP_LOG: log },

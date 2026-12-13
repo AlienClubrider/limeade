@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { acpCapabilities, checkDefinition, configProblem, definedModels, modeConfig, pickMode, registryModel, withHistory, type AgentDefinition } from '../src/domain/agent-registry.ts'
@@ -15,10 +14,11 @@ import { entryText } from '../src/cli/agents.ts'
 import { Conversations } from '../src/app/conversations.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, EngineEvent, Notice, NoticeLog, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const PLUGINS = fileURLToPath(new URL('./fixtures/agent-adapters/', import.meta.url))
-const tmp = () => mkdtempSync(join(tmpdir(), 'registry-test-'))
+const tmp = () => tempDir('registry-test-')
 const fakeDef = (over: Partial<AgentDefinition> = {}): AgentDefinition => ({
   id: 'fake', name: 'Fake Agent', transport: 'acp', command: process.execPath, args: [FAKE],
   modes: { ask: 'careful', acceptEdits: 'edits', auto: 'yolo' }, ...over,

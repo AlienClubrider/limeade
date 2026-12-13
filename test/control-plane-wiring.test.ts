@@ -3,8 +3,7 @@
 // --mcp-config. Its token goes only into the server entry: never a turn file, never the runtime's own env.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ClaudeAcp, sessionParams } from '../src/adapters/claude-acp.ts'
@@ -14,6 +13,7 @@ import { claudeArgs, turnMcpConfig } from '../src/adapters/claude-cli.ts'
 import { CONTROL_TOKEN, claudeMcpConfig, fillKeys, tokenAside, withControlPlane, type AcpMcpServer } from '../src/domain/agent-mcp.ts'
 import type { AgentDefinition } from '../src/domain/agent-registry.ts'
 import type { EngineEvent, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
 const TOKEN = 'tok-worker-dark-theme-0123456789'
@@ -92,7 +92,7 @@ test("Claude Code's CLI: --mcp-config with the server added to the user's own, a
 
 /** Runs one turn and checks what reached the agent: the server with its token, and nothing else of it. */
 async function throughKeeper(make: (turnsDir: string, log: string) => { run(r: TurnRequest): Promise<{ error?: string }> }, over: Partial<TurnRequest> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'cp-wiring-'))
+  const dir = tempDir('cp-wiring-')
   const log = join(dir, 'fake.log')
   const turnsDir = join(dir, 'turns')
   let during = ''

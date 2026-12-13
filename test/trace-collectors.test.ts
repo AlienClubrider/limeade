@@ -14,8 +14,7 @@ import { traceBatch } from '../src/domain/trace-batch.ts'
 import type { SpanInput, TraceInput, TraceLink } from '../src/domain/traces.ts'
 import { TraceCollector } from '../src/app/trace-collector.ts'
 import type { SessionRecords, TraceSignal, TraceSink, TurnRequest } from '../src/ports.ts'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { TraceStore } from '../src/adapters/trace-store.ts'
@@ -23,6 +22,7 @@ import { Insights } from '../src/app/insights.ts'
 import { Conversations } from '../src/app/conversations.ts'
 import { createHub } from '../src/adapters/http.ts'
 import type { Chat } from '../src/domain/chat.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 /** A made-up token, put together so secret scanners don't take the test for a leak. */
 const FAKE_TOKEN = ['abcdefgh', 'ijklmnop'].join('')
@@ -320,7 +320,7 @@ test('POST /insights/spans bodies are checked, masked and capped', () => {
 // ---- through the hub: the keeper's time marks, Conversations, the store and the HTTP route ----
 
 test('an ACP turn through its keeper sends signals timed by the keeper', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'turns-'))
+  const dir = tempDir('turns-')
   const fake = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
   const engine = new ClaudeAcp({ adapter: { bin: process.execPath, args: [fake] }, claudeBin: '/bin/true', cwd: '/tmp', turnsDir: dir, turnTimeoutMs: 60_000, killGraceMs: 500 })
   const got: TraceSignal[] = []
@@ -338,7 +338,7 @@ test('an ACP turn through its keeper sends signals timed by the keeper', async (
 
 test('an Assistant turn lands in the store with its model calls and tools; plain chats leave no trace; spans come in with the key only', async () => {
   const KEY = 'k'.repeat(40)
-  const dir = mkdtempSync(join(tmpdir(), 'collectors-'))
+  const dir = tempDir('collectors-')
   const store = new TraceStore({ file: join(dir, 'traces.db'), log: () => {} })
   let data: Record<string, string> = {}
   const settings = { get: () => data, set: async (k: string, v: string) => { data = { ...data, [k]: v } } }

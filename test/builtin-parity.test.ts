@@ -3,8 +3,7 @@
 // script's session can move in (and back out).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Conversations, freshStart } from '../src/app/conversations.ts'
 import { CARRY_ON, HubWorkers } from '../src/app/workers.ts'
@@ -16,6 +15,7 @@ import { latestSession, projectFolderName } from '../src/domain/workers.ts'
 import { hubConfig } from '../src/config.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, Notice, NoticeLog, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 class MemStore implements ChatStore {
   chats = new Map<string, Chat>()
@@ -38,7 +38,7 @@ class MemNotices implements NoticeLog {
 const folders = { home: '/h', resolve: async (p: string) => (p.startsWith('/h/') ? p : null), list: async () => [], search: async () => [] }
 
 function setup(reply: (req: TurnRequest) => Promise<TurnResult>) {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-parity-'))
+  const dir = tempDir('limeade-test-parity-')
   const records = new FleetDir(dir)
   const calls: TurnRequest[] = []
   const engine = { run: async (req: TurnRequest) => (calls.push(req), reply(req)) }
@@ -211,7 +211,7 @@ test('the newest transcript of a Remote Control chain is the one resumed', () =>
 })
 
 test('moving rows out of agent-sessions.tsv and back keeps the rest as they were', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-scripts-'))
+  const dir = tempDir('limeade-test-scripts-')
   try {
     writeFileSync(join(dir, 'agent-sessions.tsv'), 'u1\tsession_1\tdeveloper\tOne\t/h/dev\tcc-one\nu2\tsession_2\tgeneral\tTwo\t/h/dev\tcc-two\n')
     const proj = join(dir, 'projects', projectFolderName('/h/dev'))
@@ -233,7 +233,7 @@ test('moving rows out of agent-sessions.tsv and back keeps the rest as they were
 })
 
 test("a turn's own limit is kept with it, so a new hub keeps it too", () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-limit-'))
+  const dir = tempDir('limeade-test-limit-')
   try {
     assert.equal(turnLimit(dir, 1800_000), 1800_000)
     writeLimit(dir, 28_800_000)

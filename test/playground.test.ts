@@ -3,8 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync, lstatSync, readdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync, lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -15,6 +14,7 @@ import { claudeArgs, contextOf as cliContextOf } from '../src/adapters/claude-cl
 import { Playground, PlaygroundError, type PlaygroundDeps, type PlaygroundFolders } from '../src/app/playground.ts'
 import { PlaygroundFolderFiles } from '../src/adapters/playground-folders.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const run = promisify(execFile)
 
@@ -543,7 +543,7 @@ test("renaming a test keeps the name, even when its agent is gone; other changes
 // ---------- scratch folders, on a real git folder ----------
 
 test('scratch folder: an empty git repo with one commit, private; setUp writes and takes back', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'pg-test-'))
+  const root = tempDir('pg-test-')
   try {
     const base = join(root, 'base')
     const f = new PlaygroundFolderFiles(base)

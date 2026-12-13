@@ -2,8 +2,7 @@
 // engine that advertises, negotiates, answers and settles messages as each test says. No model runs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { acpCapabilities, checkDefinition, type AgentDefinition, type Discovered } from '../src/domain/agent-registry.ts'
@@ -15,9 +14,10 @@ import { AgentRegistry } from '../src/app/agent-registry.ts'
 import { entryText, testText } from '../src/cli/agents.ts'
 import { recordSteer } from '../src/adapters/turn-files.ts'
 import type { EngineEvent, Steer, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
-const tmp = () => mkdtempSync(join(tmpdir(), 'steering-test-'))
+const tmp = () => tempDir('steering-test-')
 
 /** A block for the fake's test extension: inputs by our id, answers in `outcome`, updates in `_test/steer_update`. */
 const block = (over: Partial<SteeringProtocol> = {}): SteeringProtocol => ({

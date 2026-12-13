@@ -5,8 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
@@ -14,13 +13,14 @@ import { promisify } from 'node:util'
 import { CodexExec, CodexExecReader, codexExecArgs, codexItemTool, codexModelConfig, configToml, runHomeOf } from '../src/adapters/codex-exec.ts'
 import { CODEX_RUN_HOME, codexRunConfig, runEnv } from '../src/domain/experiments.ts'
 import type { EngineEvent, TraceSignal, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const run = promisify(execFile)
 const FAKE = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url))
 
 /** A run folder (mode 0700) with its copy, and a fake Codex CLI on a user Codex home with skills and a sign-in. */
 function setup() {
-  const root = mkdtempSync(join(tmpdir(), 'codex-exec-'))
+  const root = tempDir('codex-exec-')
   const bin = join(root, 'codex')
   writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`)
   chmodSync(bin, 0o755)
@@ -203,7 +203,7 @@ const codexBin = spawnSync('sh', ['-c', 'command -v codex'], { encoding: 'utf8' 
 const bwrapOk = process.platform === 'linux' && spawnSync('bwrap', ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true']).status === 0
 
 test("Codex's real sandbox with a run's config: no network (not even localhost), no writes outside the copy, git push fails", { skip: !codexBin || !bwrapOk ? 'needs the Codex CLI and a working bubblewrap' : false }, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'codex-sandbox-proof-'))
+  const root = tempDir('codex-sandbox-proof-')
   // A service on localhost (like the hub's own API) the run must not reach.
   let hits = 0
   const server = createServer((_q, res) => (hits++, res.end('reached')))

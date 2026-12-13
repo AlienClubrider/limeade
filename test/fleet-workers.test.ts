@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { FleetWorkers } from '../src/adapters/fleet-workers.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 test('a registered worker without a tmux session is not listed', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'fleet-workers-'))
+  const dir = tempDir('fleet-workers-')
   try {
     await mkdir(join(dir, 'fleet', 'status'), { recursive: true })
     const slug = `cc-test-gone-${process.pid}`

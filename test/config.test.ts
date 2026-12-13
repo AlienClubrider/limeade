@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { applyEnvFiles, envFilesOf, hubConfig } from '../src/config.ts'
 import { ollamaUrl } from '../src/domain/local-models.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const HOME = '/home/someone'
 const APP = '/apps/limeade'
@@ -55,10 +56,9 @@ test("limeade.env wins over a stale key the service inherited; names it doesn't 
 
 test('started the way the service starts it, the file beats an inherited variable (Node alone keeps the inherited one)', async () => {
   const { spawnSync } = await import('node:child_process')
-  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
+  const { writeFileSync, rmSync } = await import('node:fs')
   const { join } = await import('node:path')
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-env-'))
+  const dir = tempDir('limeade-env-')
   try {
     const file = join(dir, 'limeade.env')
     writeFileSync(file, 'PROVIDER_KEY=from-file\n')

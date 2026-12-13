@@ -3,8 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, existsSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -16,6 +15,7 @@ import { Experiments, runFailure } from '../src/app/experiments.ts'
 import { GitRunWorkspace } from '../src/adapters/run-workspace.ts'
 import type { Span, Trace } from '../src/domain/traces.ts'
 import type { SandboxedAgents, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const run = promisify(execFile)
 const ORIG = { model: 'claude:opus', role: 'developer' }
@@ -169,7 +169,7 @@ async function sampleRepo(root: string) {
 }
 
 test('the copy: a clone at the start commit with no remotes, dependencies copied, the live repo untouched', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'exp-ws-'))
+  const root = tempDir('exp-ws-')
   try {
     const { live, first } = await sampleRepo(root)
     const ws = new GitRunWorkspace()
@@ -217,7 +217,7 @@ const JOB: Trace = {
 }
 
 function harness(o: { engine: (req: TurnRequest) => Promise<TurnResult>; sandbox?: string | null; role?: string; agent?: string; model?: string; codex?: boolean; agents?: SandboxedAgents }) {
-  const root = mkdtempSync(join(tmpdir(), 'exp-app-'))
+  const root = tempDir('exp-app-')
   const seen: TurnRequest[] = []
   const prepared: string[] = []
   const removed: string[] = []
@@ -527,7 +527,7 @@ test('a hub restart: unfinished runs are marked stopped and leftover copies dele
 test('a run is a job-like trace started by an experiment, kept out of boards, daily totals and the trace list', async () => {
   const { TraceStore } = await import('../src/adapters/trace-store.ts')
   const { TraceCollector } = await import('../src/app/trace-collector.ts')
-  const dir = mkdtempSync(join(tmpdir(), 'exp-traces-'))
+  const dir = tempDir('exp-traces-')
   const store = new TraceStore({ file: join(dir, 'traces.db'), log: () => {} })
   try {
     let now = 10_000

@@ -4,8 +4,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir, userInfo } from 'node:os'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
@@ -18,6 +18,7 @@ import { planQuery } from '../src/domain/traces.ts'
 import { KEPT_UP_TO_DATE } from '../src/domain/bundled-skills.ts'
 import { addPanel, cell, changedPanels, count, duration, editPanel, jsonArg, parseArgs, queryText, removePanel, UsageError } from '../src/cli/insights.ts'
 import { loadInsightsFixture } from './fixtures/load-insights.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const CLI = fileURLToPath(new URL('../src/cli/insights.ts', import.meta.url))
 const SKILL = fileURLToPath(new URL('../defaults/skills/limeade-insights/SKILL.md', import.meta.url))
@@ -83,7 +84,7 @@ function run(env: Record<string, string>, args: string[], stdin?: string): Promi
 
 /** A hub with the trace core and the fixture, plus boards kept in memory as the contract's §6 routes describe. */
 async function hubWithFixture() {
-  const root = mkdtempSync(join(tmpdir(), 'insights-cli-'))
+  const root = tempDir('insights-cli-')
   const config = join(root, 'config')
   mkdirSync(config)
   writeFileSync(join(config, 'key'), KEY)

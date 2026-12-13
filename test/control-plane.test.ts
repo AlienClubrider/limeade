@@ -3,8 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { ASSISTANT_TOOLS, WORKER_TOOLS, argProblem, askLine, doneLine, handleRpc, mayCall, toolsFor } from '../src/domain/control-tools.ts'
@@ -20,6 +19,7 @@ import { FleetDir, HubFleetMode } from '../src/adapters/files.ts'
 import { createHub } from '../src/adapters/http.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ControlCaller, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const W: ControlCaller = { kind: 'worker', slug: 'dark-theme' }
 const A: ControlCaller = { kind: 'assistant', slug: 'assistant' }
@@ -87,7 +87,7 @@ test('MCP messages: initialize, tools/list per caller, a refused call, notificat
 // ---------- tokens ----------
 
 test('tokens: the same caller always gets the same token, and a changed one is refused', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-'))
+  const dir = tempDir('limeade-test-cp-')
   try {
     const t = new ControlTokens(join(dir, 'secret'))
     const tok = t.mint(W, 'chat-1')
@@ -122,7 +122,7 @@ test('backlog: add, change, and only the 20 newest done are kept', () => {
 // ---------- the hub side, end to end ----------
 
 function setup(reply: (req: TurnRequest) => Promise<TurnResult>) {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-'))
+  const dir = tempDir('limeade-test-cp-')
   const records = new FleetDir(dir)
   const calls: TurnRequest[] = []
   const engine = { run: async (req: TurnRequest) => { calls.push(req); return reply(req) } }
@@ -333,7 +333,7 @@ test('a runtime calls the tools through the stdio relay and POST /mcp; the app k
 // ---------- roles and runtimes ----------
 
 test('the Assistant reads and sets a role\'s combos with the same checks as limeade roles, and the app hears of it', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-roles-'))
+  const dir = tempDir('limeade-test-cp-roles-')
   try {
     const roles = new Roles({
       models: async () => ({
@@ -372,7 +372,7 @@ test('the Assistant reads and sets a role\'s combos with the same checks as lime
 })
 
 test('the Assistant turns runtimes on and off, tests them, and adds or replaces one (tested at once); it cannot remove one', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-cp-rt-'))
+  const dir = tempDir('limeade-test-cp-rt-')
   const home = '/h'
   const entry = (id: string, o: Partial<AgentEntry> = {}): AgentEntry => ({
     id, name: id, builtIn: false, enabled: true, transport: 'acp', definition: null, file: `${home}/.config/limeade/agents/${id}.json`, problems: [], usable: true,

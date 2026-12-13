@@ -1,7 +1,6 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   AGENT_PACKAGES, claudeSignIn, cleanCode, cleanKey, codexSignIn, isOlder, parseVersion, pickerNote, signInFailure, signInLink,
@@ -14,10 +13,11 @@ import { KeyFile, keychainAddCommand } from '../src/adapters/agent-keys.ts'
 import { Agents } from '../src/app/agents.ts'
 import type { AgentStatus } from '../src/domain/models.ts'
 import type { InstallRun, SignInRun } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const dirs: string[] = []
 const tmp = () => {
-  const d = mkdtempSync(join(tmpdir(), 'limeade3a-test-'))
+  const d = tempDir('limeade3a-test-')
   dirs.push(d)
   return d
 }

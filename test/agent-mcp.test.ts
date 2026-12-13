@@ -4,8 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
@@ -22,6 +21,7 @@ import { AgentRegistry } from '../src/app/agent-registry.ts'
 import { Conversations } from '../src/app/conversations.ts'
 import { mcpText } from '../src/cli/agents.ts'
 import type { TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const FAKE_MCP = fileURLToPath(new URL('./fixtures/fake-mcp-server.mjs', import.meta.url))
@@ -87,7 +87,7 @@ test("ACP's shape, keys filled in only from the turn's environment", () => {
 // ---------- turns ----------
 
 function world(o: { agentEnv?: Record<string, string>; keys?: Record<string, string>; servers?: Record<string, McpServer> } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'agent-mcp-test-'))
+  const root = tempDir('agent-mcp-test-')
   const config = join(root, 'config')
   const state = join(root, 'state')
   const agentDir = join(root, 'agent')

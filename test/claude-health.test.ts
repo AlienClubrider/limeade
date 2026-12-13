@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   START, alertText, failed, isAuthFailure, probed, readTokenFile, setupTokenFrom, tokenDaysLeft, tokenEndsOn, tokenFileText,
@@ -12,8 +11,9 @@ import { ClaudeHealth } from '../src/app/claude-health.ts'
 import { ClaudeTokenFile } from '../src/adapters/claude-token-file.ts'
 import { ClaudeProbe } from '../src/adapters/claude-probe.ts'
 import { CliSignIn, signInCommand } from '../src/adapters/agent-sign-in.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'claude-health-'))
+const tmp = () => tempDir('claude-health-')
 const AT = '2026-11-24T10:00:00.000Z'
 const FAKE_TOKEN = `sk-ant-oat01-${'A'.repeat(40)}_b-c`
 

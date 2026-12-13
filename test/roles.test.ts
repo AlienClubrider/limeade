@@ -2,8 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Conversations } from '../src/app/conversations.ts'
@@ -15,6 +14,7 @@ import { catalogFrom, chooseCombo, engineModels, parseCombos, pickedByFrom, runS
 import { parseComboArgs } from '../src/cli/roles.ts'
 import type { Chat } from '../src/domain/chat.ts'
 import type { ChatStore, Notice, NoticeLog, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const run = promisify(execFile)
 const FLEET = new URL('../bin/fleet', import.meta.url).pathname
@@ -113,7 +113,7 @@ class MemNotices implements NoticeLog {
 const folders = { home: '/h', resolve: async (p: string) => (p.startsWith('/h/') ? p : null), list: async () => [], search: async () => [] }
 
 function setup(reply: (req: TurnRequest, fleet: (...a: string[]) => Promise<string>) => Promise<TurnResult>) {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-roles-'))
+  const dir = tempDir('limeade-test-roles-')
   const records = new FleetDir(dir)
   const calls: { engine: string; req: TurnRequest }[] = []
   const engine = (name: string) => ({

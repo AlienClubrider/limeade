@@ -4,8 +4,7 @@
 // and hands it back on request. Deterministic; no model runs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { acpCapabilities, checkDefinition, steeringStatus, type AgentDefinition, type Discovered } from '../src/domain/agent-registry.ts'
@@ -16,6 +15,7 @@ import { Bin } from '../src/adapters/agent-shelves.ts'
 import { AgentRegistry } from '../src/app/agent-registry.ts'
 import { entryText, testText } from '../src/cli/agents.ts'
 import type { EngineEvent, Steer, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const NS = 'com.example.engine/steering'
@@ -100,7 +100,7 @@ interface Turn {
 
 /** One engine (and agent folder) across turns, so a later turn reopens the session an earlier one left. */
 function rig(conn: object, o: { definition?: AgentDefinition; env?: Record<string, string> } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'steering-conn-'))
+  const root = tempDir('steering-conn-')
   const turnsDir = join(root, 'turns')
   const agentDir = join(root, 'agent')
   mkdirSync(turnsDir, { recursive: true })
@@ -281,7 +281,7 @@ test('existing definitions, standard ACP and engines without steering are unchan
 // ---------- diagnostics ----------
 
 test('diagnostics tell unconfigured, a block that can\'t be used, a failed negotiation and usable steering apart', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'steering-conn-diag-'))
+  const root = tempDir('steering-conn-diag-')
   const state = join(root, 'state')
   let conn: object = {}
   const registry = new AgentRegistry({

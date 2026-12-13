@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { request } from 'node:http'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
@@ -17,9 +17,10 @@ import { Bin } from '../src/adapters/agent-shelves.ts'
 import { RegistryAcp } from '../src/adapters/registry-acp.ts'
 import { AgentRegistry } from '../src/app/agent-registry.ts'
 import type { EngineEvent } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const PROBE = fileURLToPath(new URL('./fixtures/sandbox-probe-agent.mjs', import.meta.url))
-const tmp = () => mkdtempSync(join(tmpdir(), 'acp-sandbox-test-'))
+const tmp = () => tempDir('acp-sandbox-test-')
 
 const layout = (over: Partial<SandboxLayout> = {}): SandboxLayout => ({
   runDir: '/tmp/x/e1/B1', work: '/tmp/x/e1/B1/work', home: '/tmp/x/e1/B1/home', tmp: '/tmp/x/e1/B1/tmp',

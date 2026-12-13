@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { Conversations } from '../src/app/conversations.ts'
@@ -13,9 +12,10 @@ import {
 } from '../src/domain/attachments.ts'
 import { summarize, type Chat } from '../src/domain/chat.ts'
 import type { Notice, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const KEY = 'k'.repeat(40)
-const tmp = () => mkdtempSync(join(tmpdir(), 'limeade-uploads-'))
+const tmp = () => tempDir('limeade-attach-')
 async function* chunks(...parts: string[]) {
   for (const p of parts) yield Buffer.from(p)
 }
@@ -130,8 +130,8 @@ test('for a local model photos go by path only: most local models cannot see ima
 })
 
 test('the uploads folder is readable by the CLI without asking', () => {
-  const args = claudeArgs({ model: 'opus', effort: 'medium', mode: 'auto', sessionId: null }, ['/home/h/limeade-uploads'])
-  assert.deepEqual(args.slice(-2), ['--add-dir', '/home/h/limeade-uploads'])
+  const args = claudeArgs({ model: 'opus', effort: 'medium', mode: 'auto', sessionId: null }, ['/h/limeade-attach'])
+  assert.deepEqual(args.slice(-2), ['--add-dir', '/h/limeade-attach'])
 })
 
 // ---------- conversations and HTTP ----------

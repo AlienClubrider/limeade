@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AcpReplyReader, approvalFor, optionFor } from '../src/adapters/acp-turns.ts'
 import { CodexAcp, codexCause, codexConfig, codexFailure, codexMode, codexTool, soloCatalog, soloLauncher, type OllamaModel } from '../src/adapters/codex-acp.ts'
 import type { EngineEvent, Steer, TurnRequest } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
 const codexIn = (turnsDir: string, log: string, local?: (name: string) => Promise<OllamaModel | null>, persona?: (id: string) => Promise<string | null>) =>
@@ -16,7 +16,7 @@ const req = (events: EngineEvent[], over: Partial<TurnRequest> = {}): TurnReques
   signal: new AbortController().signal, onEvent: (e) => events.push(e), ...over,
 })
 const sent = (log: string) => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
-const tmp = () => mkdtempSync(join(tmpdir(), 'cxs2-test-'))
+const tmp = () => tempDir('cxs2-test-')
 const codexTools = { tool: codexTool, noise: (u: any) => typeof u?.messageId !== 'string' && /^Warning: /.test(u?.content?.text ?? '') }
 
 test('the mode chip maps to Codex modes, with plan as read-only plus its plan mode', () => {

@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -14,8 +13,9 @@ import { McpKeys } from '../src/adapters/mcp-keys.ts'
 import { SharedConfig } from '../src/app/shared-config.ts'
 import { KEPT_UP_TO_DATE, launcherScript, renderSkill, shellWord, shouldWriteSkill } from '../src/domain/bundled-skills.ts'
 import { onPath } from '../src/adapters/acp-turns.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'sc3b-test-'))
+const tmp = () => tempDir('sc3b-test-')
 const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude-mcp.mjs', import.meta.url))
 const CODEX = onPath('codex')
 const hasCodex = CODEX.includes('/') && existsSync(CODEX)

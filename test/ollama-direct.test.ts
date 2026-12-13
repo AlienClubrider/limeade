@@ -1,18 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { OllamaDirect } from '../src/adapters/ollama-direct.ts'
 import { endpointEnv } from '../src/adapters/claude-cli.ts'
 import { entryFor } from '../src/domain/local-models.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const machine = { id: 'local', label: 'This computer', short: 'computer', url: 'http://localhost:11434', prefix: '', fitsGb: 40, maxGb: 48 }
 const gemma = entryFor(machine, { tag: 'gemma4:26b', size: 17e9, parameterSize: '26B', capabilities: ['completion', 'tools'] }, undefined, 'gemma4-26b')
 const llama = entryFor(machine, { tag: 'llama3.1:8b', size: 5e9, parameterSize: '8B', capabilities: ['completion'] }, undefined, 'llama3.1-8b')
 
 test('straight to Ollama: the picker, tool verdicts, a plain chat by tag, and Claude Code pointed at Ollama by tag', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-ollama-'))
+  const dir = tempDir('limeade-test-ollama-')
   const seen: { url: string; body: any }[] = []
   const fetch = (async (url: string, init?: RequestInit) => {
     seen.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null })
@@ -60,8 +60,6 @@ test('Claude Code on Ollama is started with the tag, by the CLI and through ACP 
 })
 
 test("a local model's turn keeps to its endpoint, whatever provider the user's Claude Code settings name", async () => {
-  const { mkdtempSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { fileURLToPath } = await import('node:url')
   const { ClaudeCli, endpointSettings } = await import('../src/adapters/claude-cli.ts')
@@ -88,20 +86,18 @@ test("a local model's turn keeps to its endpoint, whatever provider the user's C
   const bin = fileURLToPath(new URL('./fixtures/settings-claude.sh', import.meta.url))
   const env = { FAKE_NODE: process.execPath, ANTHROPIC_BASE_URL: 'https://gateway.example', ANTHROPIC_CUSTOM_HEADERS: 'x-gateway: 1' }
   const turn = { prompt: 'hi', history: [], model: 'llama3.2-1b', effort: 'low', mode: 'auto', sessionId: null, signal: new AbortController().signal, onEvent: () => {} } as const
-  const local = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: mkdtempSync(join(tmpdir(), 'turns-')), turnTimeoutMs: 10_000, env, endpoint: ep })
+  const local = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: tempDir('turns-'), turnTimeoutMs: 10_000, env, endpoint: ep })
   const seen = JSON.parse((await local.run(turn)).text)
   assert.deepEqual(seen.settings, s)
   assert.equal(seen.args[seen.args.indexOf('--model') + 1], 'llama3.2:1b')
   assert.ok(!seen.args.join(' ').includes('local-key'))
-  const plain = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: mkdtempSync(join(tmpdir(), 'turns-')), turnTimeoutMs: 10_000, env })
+  const plain = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: tempDir('turns-'), turnTimeoutMs: 10_000, env })
   const seenPlain = JSON.parse((await plain.run({ ...turn, model: 'opus' })).text)
   assert.equal(seenPlain.settings, null)
   assert.ok(!seenPlain.args.includes('--settings'))
 })
 
 test("a local model's CLI turn runs auto as accept edits with fleet and limeade allowed; Claude's stays auto", async () => {
-  const { mkdtempSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { fileURLToPath } = await import('node:url')
   const { ClaudeCli } = await import('../src/adapters/claude-cli.ts')
@@ -110,11 +106,11 @@ test("a local model's CLI turn runs auto as accept edits with fleet and limeade 
   const env = { FAKE_NODE: process.execPath }
   const turn = { prompt: 'hi', history: [], model: 'qwen3-coder', effort: 'low', mode: 'auto', sessionId: null, signal: new AbortController().signal, onEvent: () => {} } as const
   const ep = { url: 'http://127.0.0.1:4000', key: null }
-  const local = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: mkdtempSync(join(tmpdir(), 'turns-')), turnTimeoutMs: 10_000, env, endpoint: ep })
+  const local = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: tempDir('turns-'), turnTimeoutMs: 10_000, env, endpoint: ep })
   const seen = JSON.parse((await local.run(turn)).text)
   assert.equal(seen.args[seen.args.indexOf('--permission-mode') + 1], 'acceptEdits')
   assert.deepEqual(seen.settings.permissions.allow, ['Bash(fleet:*)', 'Bash(limeade:*)'])
-  const plain = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: mkdtempSync(join(tmpdir(), 'turns-')), turnTimeoutMs: 10_000, env })
+  const plain = new ClaudeCli({ bin, cwd: '/tmp', turnsDir: tempDir('turns-'), turnTimeoutMs: 10_000, env })
   const seenPlain = JSON.parse((await plain.run({ ...turn, model: 'opus' })).text)
   assert.equal(seenPlain.args[seenPlain.args.indexOf('--permission-mode') + 1], 'auto')
   // Only auto changes: a mode the user picked that already asks stays as it is.

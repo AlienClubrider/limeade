@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, symlinkSync, realpathSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, symlinkSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { displayFolder, folderPath, insideHome, isClutter, machines, matchesSearch, recentFolders, sourceRef } from '../src/domain/places.ts'
 import { HomeFolderTree } from '../src/adapters/home-folders.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const HOME = '/home/alex'
 
@@ -53,7 +53,7 @@ test('search: every word must appear in the path below home', () => {
 })
 
 function tree() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'places-')))
+  const root = realpathSync(tempDir('places-'))
   const home = join(root, 'home')
   mkdirSync(join(home, 'dev/notes-app/src'), { recursive: true })
   mkdirSync(join(home, 'dev/node_modules/x'), { recursive: true })

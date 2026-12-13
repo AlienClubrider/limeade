@@ -1,12 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { ClaudeCli } from '../src/adapters/claude-cli.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
-const turnsDir = () => mkdtempSync(join(tmpdir(), 'turns-'))
+const turnsDir = () => tempDir('turns-')
 
 test('a turn that never answers is stopped and says so', async () => {
   const cli = new ClaudeCli({

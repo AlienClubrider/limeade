@@ -3,8 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
@@ -15,6 +14,7 @@ import { RegistryAcp, probeAcp } from '../src/adapters/registry-acp.ts'
 import { AgentRegistry } from '../src/app/agent-registry.ts'
 import { Conversations } from '../src/app/conversations.ts'
 import { capabilityLines, definitionFrom, parseAgentArgs, problemLines, testText, UsageError } from '../src/cli/agents.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const CLI = fileURLToPath(new URL('../src/cli/agents.ts', import.meta.url))
@@ -50,7 +50,7 @@ test('problems print one per line as <path>: <message>; unsupported features are
 
 /** A hub with only the agent registry, in a throwaway folder; the CLI talks to it as the Assistant would. */
 async function hubWithRegistry() {
-  const root = mkdtempSync(join(tmpdir(), 'agents-cli-'))
+  const root = tempDir('agents-cli-')
   const config = join(root, 'config')
   const state = join(root, 'state')
   mkdirSync(join(state, 'turns'), { recursive: true })

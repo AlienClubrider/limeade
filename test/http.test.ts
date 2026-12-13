@@ -9,9 +9,9 @@ import type { Notice } from '../src/ports.ts'
 import { MachineModels } from '../src/app/machine-models.ts'
 import { RestartGate } from '../src/domain/restart-gate.ts'
 import { HomeFolderTree } from '../src/adapters/home-folders.ts'
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const KEY = 'k'.repeat(40)
 
@@ -224,9 +224,9 @@ test('Change it uses the chosen model; without one Toolbox drafts', async () => 
 })
 
 test('browsers sign in with Access; pages are public; changes need same origin', async () => {
-  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')
-  const dir = mkdtempSync('/tmp/limeade-')
+  const dir = tempDir('limeade-')
   writeFileSync(join(dir, 'index.html'), '<script src="/app.js?v=4"></script><link href="/styles.css">')
   writeFileSync(join(dir, 'styles.css'), 'body{}')
   writeFileSync(join(dir, 'app.js'), 'console.log(1)')
@@ -319,7 +319,7 @@ test('places and folders: machines, recent folders, browsing and search, never o
 })
 
 test('files a reply links to open from home, sandboxed, and nothing outside home does', async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hub-files-')))
+  const root = realpathSync(tempDir('hub-files-'))
   const home = join(root, 'home')
   mkdirSync(join(home, 'dev/purger'), { recursive: true })
   writeFileSync(join(home, 'dev/purger/diagram.html'), '<h1>Purger</h1>')
@@ -348,7 +348,7 @@ test('files a reply links to open from home, sandboxed, and nothing outside home
 })
 
 test('a file link with :line opens the file at that line, and one that cannot open says so in a page (issue #15)', async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hub-lines-')))
+  const root = realpathSync(tempDir('hub-lines-'))
   const home = join(root, 'home')
   const dir = join(home, 'dev/purger/src')
   mkdirSync(dir, { recursive: true })
@@ -558,7 +558,7 @@ test('engines, a role\'s combos and the run log over HTTP; a hub without roles s
 })
 
 test('insights text: a message, a brief file under home, and nothing outside home', async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hub-text-')))
+  const root = realpathSync(tempDir('hub-text-'))
   const home = join(root, 'home')
   mkdirSync(home, { recursive: true })
   writeFileSync(join(home, 'brief.md'), 'Do the thing')

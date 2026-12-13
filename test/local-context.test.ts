@@ -4,8 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { OllamaDirect } from '../src/adapters/ollama-direct.ts'
 import { OllamaHttp, UNLOADED_CONTEXT } from '../src/adapters/ollama.ts'
@@ -16,6 +15,7 @@ import { LocalContextFit } from '../src/app/local-context.ts'
 import { breakdown, fits, nearlyFull, overflowOf, tokensOf, type ContextSizes } from '../src/domain/context-budget.ts'
 import { verifiedTools, type LiteLlmEntry } from '../src/domain/local-models.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
+import { tempDir } from './fixtures/temp-dir.ts'
 
 const req = (o: Partial<TurnRequest> = {}): TurnRequest => ({
   prompt: 'hi', history: [], model: 'llama3.2-1b', effort: 'low', mode: 'auto', sessionId: null, signal: new AbortController().signal, onEvent: () => {}, ...o,
@@ -43,7 +43,7 @@ test('a model whose entry says nothing about tools chats; only a verified one ru
   assert.equal(verifiedTools({ tools: false, supports_function_calling: true }), false)
   assert.equal(verifiedTools({ supports_function_calling: true }), true)
 
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-i25-'))
+  const dir = tempDir('limeade-test-i25-')
   try {
     const o = new OllamaDirect({ file: join(dir, 'models.json'), fetch: (async () => new Response('{"models":[]}')) as typeof fetch })
     await o.write([entry('llama3.2-1b', {}), entry('qwen3-8b', { supports_function_calling: true }), entry('tiny-1b', { tools: false })])
@@ -189,7 +189,7 @@ test("a lean Codex start turns off the catalog, MCP servers and extras, and Plan
 })
 
 test("Codex's start-up is measured from its config, skills, AGENTS.md files and the conversation", async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'limeade-test-i25-codex-'))
+  const dir = tempDir('limeade-test-i25-codex-')
   try {
     const codexHome = join(dir, '.codex')
     const project = join(dir, 'proj', 'sub')
