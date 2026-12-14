@@ -2689,6 +2689,14 @@ function openSettings() {
     let hubSettings = null
     let agentList = null
     let registry = null // agents added by configuration, and their plugins
+    let agentsError = null // why the runtimes couldn't be read, shown with a Retry
+    async function readAgents() {
+      await Promise.all([
+        api('GET', '/agents').then((r) => { agentList = r.agents; agentsError = null }, (e) => { agentsError = e.message || 'No answer from the hub' }),
+        api('GET', '/registry/agents').then((r) => { registry = r }).catch(() => {}),
+      ])
+      paint()
+    }
     let health = S.claudeHealth || null
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone
     const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent)
@@ -2738,6 +2746,12 @@ function openSettings() {
 
     /** Claude Code and Codex once they're installed, then the agents added by configuration, then "Add an agent". */
     function agentsCard() {
+      if (!agentList && agentsError) {
+        return h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: () => { agentsError = null; paint(); readAgents() } },
+          h('span', { class: 'dot bad' }),
+          h('span', { class: 'grow' }, h('div', {}, "Couldn't load the runtimes"), h('div', { class: 'small one' }, agentsError)),
+          h('span', { class: 'linkbtn' }, 'Retry')))
+      }
       if (!agentList) return h('div', { class: 'hint', style: 'padding-top:0' }, '…')
       const here = agentList.filter((v) => v.status.installed || v.install?.running)
       return [
@@ -2844,17 +2858,15 @@ function openSettings() {
       )
     }
     paint()
-    await Promise.all([
-      readPush().catch(() => {}),
-      api('GET', '/fleet-mode').then((r) => { fleetMode = r.mode; fleetFixed = !!r.fixed }).catch(() => {}),
-      api('GET', '/settings').then((r) => { hubSettings = r; S.hub = r }).catch(() => {}),
-      debugOn() ? readInsights() : null,
-      api('GET', '/agents').then((r) => { agentList = r.agents }).catch(() => {}),
-      api('GET', '/registry/agents').then((r) => { registry = r }).catch(() => {}),
-      // Checks again in the background when the last check is over a minute old; the answer comes as an event.
-      api('GET', '/claude-health?check=1').then((r) => { health = S.claudeHealth = r }).catch(() => {}),
-    ])
-    paint()
+    // Each part paints as it arrives: one slow or stuck read (a service worker that never gets ready, a slow
+    // health check) never leaves the rest on "…".
+    readPush().catch(() => {}).then(paint)
+    api('GET', '/fleet-mode').then((r) => { fleetMode = r.mode; fleetFixed = !!r.fixed }).catch(() => {}).then(paint)
+    api('GET', '/settings').then((r) => { hubSettings = r; S.hub = r }).catch(() => {}).then(paint)
+    if (debugOn()) readInsights()
+    readAgents()
+    // Checks again in the background when the last check is over a minute old; the answer comes as an event.
+    api('GET', '/claude-health?check=1').then((r) => { health = S.claudeHealth = r }).catch(() => {}).then(paint)
     // Back from an agent's page (or an install finishing): its line here follows.
     watchAgents(page, async () => {
       agentList = (await api('GET', '/agents').catch(() => null))?.agents ?? agentList

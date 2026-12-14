@@ -140,12 +140,15 @@ export function stepText(s: Step): string {
 }
 
 /**
- * Whether a request to the hub may go through: reads only, so a check never changes anything. A query
- * over traces is a POST that only reads, so it may.
+ * Whether a request to the hub may go through: reads only, so a check never changes anything. Two POSTs
+ * may: a query over traces (it only reads), and opening a monitor's thread, which hands back the thread's id.
+ * The first time, the hub makes that thread from the runs it keeps (it makes it after the next run anyway);
+ * it sends nothing and starts nothing. A stub couldn't do: the page then reads the thread by that id.
  */
 export function allowRequest(method: string, pathname: string): boolean {
   if (method === 'GET' || method === 'HEAD') return true
-  return method === 'POST' && pathname === '/insights/query'
+  if (method !== 'POST') return false
+  return pathname === '/insights/query' || /^\/monitors\/[^/]+\/thread$/.test(pathname)
 }
 
 const SERVED = new Set(['.js', '.css', '.html', '.png', '.svg', '.ico', '.woff2', '.ttf', '.webmanifest', '.json'])

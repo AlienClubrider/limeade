@@ -6,7 +6,7 @@ description: Check a change to Limeade's web app in a real (headless) browser in
 
 # Checking Limeade in a browser
 
-Don't write your own Playwright script: `{{limeade}} check` already knows how to reach every page, waits for the right things (never for the network to go quiet: Limeade keeps a live connection open) and blocks every change (only reads reach the hub; a Playground test is made up in the browser when there are none). A run of 20 steps takes about 15 s.
+Don't write your own Playwright script: `{{limeade}} check` already knows how to reach every page, waits for the right things (never for the network to go quiet: Limeade keeps a live connection open) and blocks every change (only reads reach the hub; a Playground test is made up in the browser when there are none). One POST gets through: opening a monitor's thread (`POST /monitors/<id>/thread`) hands back its chat id, and makes that thread from the runs kept the first time (the hub would after the next run anyway). It sends and starts nothing. Anything else blocked is listed as `blocked (read-only): …`. A run of 20 steps takes about 15 s.
 
 Each argument is one step. It prints PASS/FAIL per step and any page errors, stops at the first failure (with a screenshot of it), and exits 1 on a failure.
 

@@ -232,3 +232,15 @@ test('agents settings: the form keeps an agent\'s MCP servers, and the page uses
   assert.match(app, /These are added to \$\{e\.name\}'s own MCP setup/)
   assert.match(app, /Plugin agents don't take MCP servers from Limeade/)
 })
+
+test('settings: the runtimes card never waits on the other reads, and says so when it can\'t load', () => {
+  const app = read('app.js')
+  const settings = app.slice(app.indexOf('function openSettings('), app.indexOf('/** Local models › Ollama address'))
+  assert.ok(settings.length > 1000, 'found openSettings')
+  // 12-12: one Promise.all held the whole page back, and navigator.serviceWorker.ready never settles without a
+  // service worker, so Runtimes sat on "…" for good.
+  assert.doesNotMatch(settings, /await Promise\.all\(\[\s*readPush\(\)/)
+  assert.match(settings, /readPush\(\)\.catch\(\(\) => \{\}\)\.then\(paint\)/)
+  assert.match(settings, /api\('GET', '\/agents'\)\.then\(\(r\) => \{ agentList = r\.agents; agentsError = null \}, \(e\) => \{ agentsError =/)
+  assert.match(settings, /Couldn't load the runtimes/)
+})

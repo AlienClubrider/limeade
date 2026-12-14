@@ -43,7 +43,8 @@ test('options: phone and dark unless told, steps from arguments and a JSON file'
 test('only reads reach the hub', () => {
   assert.ok(allowRequest('GET', '/workers'))
   assert.ok(allowRequest('POST', '/insights/query'))
-  for (const [m, p] of [['POST', '/chats/c1/messages'], ['POST', '/playground/tests'], ['POST', '/monitors/m/run'], ['PUT', '/settings'], ['DELETE', '/workers/w']]) assert.equal(allowRequest(m!, p!), false, `${m} ${p}`)
+  assert.ok(allowRequest('POST', '/monitors/m1/thread'), 'opening a monitor thread')
+  for (const [m, p] of [['PUT', '/monitors/m1/thread'], ['POST', '/monitors/m1/thread/x'], ['POST', '/monitors/a/b/thread'], ['POST', '/monitors//thread'], ['POST', '/chats/c1/messages'], ['POST', '/playground/tests'], ['POST', '/monitors/m/run'], ['PUT', '/settings'], ['DELETE', '/workers/w']]) assert.equal(allowRequest(m!, p!), false, `${m} ${p}`)
 })
 
 test('a checkout serves its own web files and nothing outside its folder', () => {
