@@ -195,7 +195,7 @@ export async function handleRpc(msg: unknown, caller: ControlCaller, call: CallT
       const def = toolsFor(caller).find((t) => t.name === name)
       if (!def) return ok(toolText({ text: `No tool ${name} for ${caller.kind === 'worker' ? 'a worker' : caller.kind === 'monitor' ? 'a monitor' : 'the Assistant'}.`, isError: true }))
       const problem = argProblem(def, m.params?.arguments)
-      if (problem) return ok(toolText({ text: `${name}: ${problem}`, isError: true }))
+      if (problem) return ok(toolText({ text: `${name}: ${problem}${name === 'done' ? oldDoneHint(m.params?.arguments) : ''}`, isError: true }))
       try {
         return ok(toolText(await call(caller, name, (m.params?.arguments ?? {}) as Record<string, unknown>)))
       } catch (err) {
@@ -205,6 +205,17 @@ export async function handleRpc(msg: unknown, caller: ControlCaller, call: CallT
     default:
       return fault(-32601, `Method not found: ${m.method}`)
   }
+}
+
+/**
+ * A done in the shape it had before proof (outcome, no summary or checks): the session started before the
+ * change and its tool can't send the new fields, so say how to go on.
+ */
+export function oldDoneHint(args: unknown): string {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
+  if (!('outcome' in a) || 'summary' in a || 'checks' in a) return ''
+  return '. Your session started before done needed proof, so your done tool lacks the new fields (summary, checks, proof, not_checked).'
+    + ' Either ask the Assistant to restart you (worker_restart) to get the new done, or report with `fleet status done "<outcome>. Left open: …"`, which is marked "no proof".'
 }
 
 function toolText(r: ToolResult): object {

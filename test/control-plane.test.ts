@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
-import { ASSISTANT_TOOLS, WORKER_TOOLS, argProblem, askLine, doneLine, handleRpc, mayCall, toolsFor } from '../src/domain/control-tools.ts'
+import { ASSISTANT_TOOLS, WORKER_TOOLS, argProblem, oldDoneHint, askLine, doneLine, handleRpc, mayCall, toolsFor } from '../src/domain/control-tools.ts'
 import { addTask, parseBacklog, setTask, backlogText } from '../src/domain/backlog.ts'
 import { ControlPlane, ControlTokens, type ControlMonitors, type ControlRuntimes } from '../src/app/control-plane.ts'
 import { Roles } from '../src/app/roles.ts'
@@ -52,6 +52,9 @@ test('arguments are checked against the tool schema', () => {
   assert.equal(argProblem(done, { ...full, checks: [{ what: 'tests', result: 'ok' }] }), 'checks 1: result must be one of: pass, fail')
   assert.equal(argProblem(done, { ...full, checks: [{ what: 'tests', result: 'pass', rerun: 'yes' }] }), 'checks 1: rerun must be true or false')
   assert.equal(argProblem(done, full), null)
+  // A session from before proof sends the old shape: told how to go on.
+  assert.match(oldDoneHint({ outcome: 'x', left_open: [] }), /started before done needed proof.*worker_restart.*fleet status done.*no proof/)
+  assert.equal(oldDoneHint({ summary: 'x', left_open: [] }), '')
   const report = WORKER_TOOLS.find((t) => t.name === 'report')!
   assert.match(argProblem(report, { state: 'done', text: 'x' })!, /state must be one of/)
   const ack = ASSISTANT_TOOLS.find((t) => t.name === 'ack')!
@@ -194,6 +197,9 @@ test('a monitor run gets the worker tools under its own token, which dies when t
     assert.match(text(await t.cp.call(M, 'done', { summary: 'Filed', checks: [{ what: 'inbox read', result: 'pass', output: '2 invoices' }], proof: [], not_checked: ['nothing'], left_open: [] })), /told the Assistant\. End your turn/)
     assert.match(text(await t.cp.call(M, 'ask', { question: 'Pay?' })), /nobody answers during this run/)
     assert.deepEqual(t.monitorReports, ['inbox-watch run:r1 done', 'inbox-watch run:r1 needs-decision'])
+    const old: any = await t.cp.rpc(M, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'done', arguments: { outcome: 'Filed', left_open: [] } } })
+    assert.equal(old.result.isError, true)
+    assert.match(old.result.content[0].text, /^done: summary is required\. Your session started before done needed proof/)
     const refused: any = await t.cp.rpc(M, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'worker_start', arguments: {} } })
     assert.match(refused.result.content[0].text, /No tool worker_start for a monitor/)
     t.monitorOpen.delete('run:r1')
