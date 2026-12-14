@@ -34,7 +34,7 @@ export class AgentMonitorTurns implements MonitorTurns {
   }
 
   private request(t: MonitorTurn, key: TurnEngineKey, model: string, effort: Effort): TurnRequest {
-    const env = key === 'claude' ? this.d.claudeEnv?.() : undefined
+    const env = { ...(key === 'claude' ? this.d.claudeEnv?.() : undefined), ...t.env }
     return {
       ...(env && Object.keys(env).length ? { env } : {}),
       prompt: t.prompt,

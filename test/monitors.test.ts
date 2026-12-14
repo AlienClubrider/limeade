@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import {
-  MAX_RUNS, monitorId, monitorNote, threadNote, nextScheduled, parseSchedule, runConversation, runOutcome, scheduleText, triggerFrom, type Monitor,
+  MAX_RUNS, monitorId, monitorNote, threadNote, nextScheduled, parseSchedule, runConversation, runOutcome, scheduleText, statusReport, triggerFrom, type Monitor,
 } from '../src/domain/monitors.ts'
 import { Monitors } from '../src/app/monitors.ts'
 import { AgentMonitorTurns } from '../src/app/monitor-turns.ts'
@@ -139,7 +139,7 @@ function heldTurns() {
   }
 }
 
-function setup(o: { checkOutput?: () => string; agents?: string[]; store?: ReturnType<typeof memoryStore>; turns?: ReturnType<typeof heldTurns>; authFailed?: (m: { id: string; name: string }) => void; tools?: boolean } = {}) {
+function setup(o: { checkOutput?: () => string; agents?: string[]; store?: ReturnType<typeof memoryStore>; turns?: ReturnType<typeof heldTurns>; authFailed?: (m: { id: string; name: string }) => void; tools?: boolean; status?: Map<string, { at: string; state: string; text: string }[]> } = {}) {
   let now = new Date(2026, 10, 20, 9, 0).getTime()
   const store = o.store ?? memoryStore()
   const turns = o.turns ?? heldTurns()
@@ -160,6 +160,7 @@ function setup(o: { checkOutput?: () => string; agents?: string[]; store?: Retur
       controlServer: (id: string, chatId: string) => ({ name: 'limeade', command: 'relay', args: [], env: [{ name: 'LIMEADE_MCP_TOKEN', value: `${id}/${chatId}` }] }),
       tell: async (slug: string, kind: string, text: string) => { told.push(`${slug} ${kind}: ${text}`) },
     } : {}),
+    ...(o.status ? { statusLines: async (slug: string) => o.status!.get(slug) ?? [] } : {}),
     now: () => now,
     log: () => {},
   })
@@ -280,6 +281,41 @@ test('a run reports with the worker tools: done and ask reach the Assistant and 
   const run = monitors.get('inbox-watch').runs[0]!
   assert.deepEqual([run.status, run.summary], ['needs-you', 'Pay the plumber? Options: yes | no'])
   assert.equal(events.at(-1), `inbox-watch ${run.id}: Inbox watch: needs you: Pay the plumber? Options: yes | no`)
+})
+
+test('a run as a role gets the worker tools and its FLEET_SLUG, and its fleet status line counts like a done', async () => {
+  const status = new Map<string, { at: string; state: string; text: string }[]>()
+  const { monitors, turns, told } = setup({ tools: true, agents: ['analyst'], status })
+  await monitors.create({ name: 'Weekly review', instructions: 'Read the numbers', trigger: 'hourly', agent: 'analyst' })
+  const run = await monitors.runNow('weekly-review')
+  const { t, end } = turns.started[0]!
+  assert.equal(t.agent, 'analyst')
+  assert.equal((t.controlPlane as { env: { value: string }[] } | undefined)?.env[0]?.value, `weekly-review/run:${run.id}`)
+  assert.match(t.note, /limeade tools: `done`/)
+  assert.match(t.note, /fleet status/)
+  assert.deepEqual(t.env, { FLEET_SLUG: 'monitor-weekly-review' })
+  // Its tools were missing, so it used `fleet status`; a line from before this run doesn't count.
+  const at = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')
+  const started = Date.parse(run.startedAt)
+  status.set('monitor-weekly-review', [
+    { at: at(started - 60_000), state: 'done', text: 'last week. Left open: none' },
+    { at: at(started + 1000), state: 'working', text: 'reading' },
+    { at: at(started + 5000), state: 'needs-decision', text: 'Ask Google to add the 4 missing pages?' },
+  ])
+  end({ text: 'Asked.', sessionId: null })
+  await flush(); await flush(); await flush()
+  const last = monitors.get('weekly-review').runs[0]!
+  assert.deepEqual([last.status, last.summary], ['needs-you', 'Ask Google to add the 4 missing pages?'])
+  assert.deepEqual(told, [`monitor-weekly-review reported: needs-decision: Ask Google to add the 4 missing pages? [monitor "Weekly review", run ${run.id}]`])
+})
+
+test('a fleet status line reads as the report the tools would have made', () => {
+  assert.deepEqual(statusReport({ state: 'done', text: 'Review written. Left open: DMA indexing (assistant); PDF counting (developer)' }),
+    { state: 'done', outcome: 'Review written', leftOpen: ['DMA indexing (assistant)', 'PDF counting (developer)'] })
+  assert.deepEqual(statusReport({ state: 'done', text: 'All fine. Left open: none' }), { state: 'done', outcome: 'All fine', leftOpen: [] })
+  assert.deepEqual(statusReport({ state: 'done', text: 'All fine' }), { state: 'done', outcome: 'All fine', leftOpen: [] })
+  assert.deepEqual(statusReport({ state: 'needs-decision', text: 'Pay?' }), { state: 'needs-decision', question: 'Pay?' })
+  assert.deepEqual(statusReport({ state: 'blocked', text: 'no token' }), { state: 'blocked', text: 'no token' })
 })
 
 test('a monitor run without the tools stays quiet unless it errored; stopped and sign-in failures stay quiet too', async () => {

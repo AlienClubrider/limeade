@@ -3,6 +3,7 @@
 // shell command run every N minutes; the job runs when the check's output changes). Pure rules only.
 
 import { turnParts, type Effort, type Message, type Note, type Step } from './chat.ts'
+import type { WorkerReport } from '../ports.ts'
 
 /** Every N minutes, or at a time of day on some days of the week (0 = Sunday), in this computer's time zone. */
 export type ScheduleSpec = { every: number } | { at: string; days: number[] }
@@ -240,6 +241,7 @@ export function monitorNote(name: string, tools = false): string {
         'To tell the user\'s Assistant, call your limeade tools: `done` (summary, at least one check with its output, not_checked, proof files if any, left_open) when the job found something the Assistant should act on or hear about,',
         '`ask` when the user must decide something (nobody answers during this run: end it after asking), or `report` with failed or blocked when it could not be done.',
         'The call becomes this run\'s outcome. A routine run with nothing to tell calls none of them and ends with `SUMMARY: <one plain line on what happened>`.',
+        'Should those tools be missing, `fleet status <done|needs-decision|failed|blocked> "<one line>"` does the same.',
       ]
     : [
         'Do the job, then end your reply with exactly one last line:',
@@ -251,6 +253,22 @@ export function monitorNote(name: string, tools = false): string {
     `You are running unattended as the monitor "${name}", a recurring job the user set up in Limeade. Nobody is watching this run and nobody can answer questions or approve anything during it.`,
     ...tail,
   ].join(' ')
+}
+
+/**
+ * A run's `fleet status` line (its fallback when the limeade tools are missing) as the report the tools
+ * would have made: a done's "Left open: a; b" becomes its left_open.
+ */
+export function statusReport(line: { state: string; text: string }): WorkerReport {
+  const text = line.text.replace(/\s+/g, ' ').trim()
+  if (line.state === 'done') {
+    const m = /^(.*?)[.\s]*Left open:\s*(.*)$/i.exec(text)
+    const open = m ? m[2]!.split(';').map((x) => x.trim().replace(/\.$/, '')).filter((x) => x && !/^none$/i.test(x)) : []
+    return { state: 'done', outcome: m ? m[1]! : text, leftOpen: open }
+  }
+  if (line.state === 'needs-decision') return { state: 'needs-decision', question: text }
+  const state = (['working', 'paused', 'blocked', 'failed'] as const).find((x) => x === line.state) ?? 'failed'
+  return { state, text }
 }
 
 /** The run's outcome and one-line summary from the agent's reply. */

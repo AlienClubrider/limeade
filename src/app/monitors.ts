@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import {
-  addRun, lastRun, latestSession, monitorId, monitorNote, nextDue, recentReplies, repliesNote, runConversation, runMarkId, runOutcome, runThreadMessages, threadPrimer, triggerFrom,
+  addRun, lastRun, statusReport, latestSession, monitorId, monitorNote, nextDue, recentReplies, repliesNote, runConversation, runMarkId, runOutcome, runThreadMessages, threadPrimer, triggerFrom,
   type Monitor, type MonitorRun, type Trigger,
 } from '../domain/monitors.ts'
 import { NO_REPORT_EVENT, type CheckRunner, type EngineEvent, type MonitorStore, type MonitorThreads, type MonitorTurn, type MonitorTurnResult, type MonitorTurns, type WorkerReport } from '../ports.ts'
@@ -44,6 +44,8 @@ interface Deps {
   controlServer?: (id: string, chatId: string) => AcpMcpServer | null
   /** One event for the Assistant (events.log). */
   tell?: (slug: string, kind: string, text: string) => Promise<void>
+  /** A fleet slug's `fleet status` lines (status/<slug>.status). */
+  statusLines?: (slug: string) => Promise<{ at: string; state: string; text: string }[]>
   now?: () => number
   log?: (line: string) => void
 }
@@ -217,6 +219,8 @@ export class Monitors extends EventEmitter {
       agent: m.agent,
       note: [monitorNote(m.name, !!controlPlane), repliesNote(this.replies(m))].filter(Boolean).join('\n\n'),
       ...(controlPlane ? { controlPlane } : {}),
+      // `fleet status` from the run lands in status/monitor-<id>.status; the run's end reads it (fromFleetStatus).
+      env: { FLEET_SLUG: monitorEventSlug(m.id) },
       signal: live.ctl.signal,
       onEvent: (e) => {
         tap?.event(e)
@@ -241,6 +245,7 @@ export class Monitors extends EventEmitter {
       // Engines that don't stream (or not all of it) still hand back the reply: the log ends with it.
       const reply = result.text.trim()
       if (reply && !live.log.trimEnd().endsWith(reply)) live.log = live.log.trim() ? `${live.log.trimEnd()}\n\n${reply}` : reply
+      if (!live.reported) await this.fromFleetStatus(m, run).catch((err) => this.say(`monitor ${m.id}: couldn't read its fleet status: ${(err as Error).message}`))
       const outcome = live.reported && !result.error ? reportedOutcome(live.reported) : runOutcome(result.text || live.log, result.error, live.askedApproval)
       const log = result.error ? `${live.log}\n\n${result.error}`.trim() : live.log
       if (this.live.get(m.id) === live) this.live.delete(m.id)
@@ -322,6 +327,14 @@ export class Monitors extends EventEmitter {
     if (live && r.state !== 'working') live.reported = r
     const proof = r.state === 'done' && r.proof ? ` | ${proofLine({ ...r.proof, line: text })}` : ''
     if (reportsToAssistant(r.state, text)) await this.tellAssistant(m, 'reported', `${r.state}: ${text}${proof}`, live?.runId)
+  }
+
+  /** The run's last `fleet status` line that isn't working (the tools' fallback), reported as if through them. */
+  private async fromFleetStatus(m: Monitor, run: MonitorRun): Promise<void> {
+    if (!this.d.statusLines) return
+    const since = Math.floor(Date.parse(run.startedAt) / 1000) * 1000
+    const line = (await this.d.statusLines(monitorEventSlug(m.id))).filter((l) => Date.parse(l.at) >= since && l.state !== 'working').at(-1)
+    if (line) await this.report(m.id, runChat(run.id), statusReport(line))
   }
 
   private async tellAssistant(m: Monitor, kind: string, text: string, runId?: string) {

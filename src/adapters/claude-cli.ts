@@ -10,7 +10,7 @@ import { createConnection, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
-import { claudeMcpConfig } from '../domain/agent-mcp.ts'
+import { claudeMcpConfig, roleWithServer, type RoleDefinition } from '../domain/agent-mcp.ts'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
 import { LOCAL_ALLOW, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, ContextRequest, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
@@ -38,6 +38,21 @@ export interface ClaudeCliOptions {
    * of the user's subscription. Photos then go by path only: most local models can't see images.
    */
   endpoint?: LocalEndpoint
+  /** A role's agent file (Claude Code's agents/<id>.md), null when there's none. */
+  role?: (id: string) => Promise<string | null>
+}
+
+/**
+ * The role a turn runs as, given again with the control plane added when its `tools:` line leaves it out
+ * (roleWithServer); null when the turn needs no such override.
+ */
+export async function reportingRole(
+  req: Pick<TurnRequest, 'agent' | 'controlPlane'>, role: ((id: string) => Promise<string | null>) | undefined,
+): Promise<Record<string, RoleDefinition> | null> {
+  if (!req.agent || !req.controlPlane || !role) return null
+  const markdown = await role(req.agent).catch(() => null)
+  const def = markdown ? roleWithServer(markdown, req.controlPlane.name) : null
+  return def ? { [req.agent]: def } : null
 }
 
 /** An Anthropic-style API for local models: LiteLLM, or Ollama itself (which wants its own tag as the model). */
@@ -153,6 +168,8 @@ export function claudeArgs(
   settingsFile?: string,
   /** The turn's MCP config (turnMcpConfig): a sandboxed run's only servers, or Limeade's own added to the user's. */
   mcpFile?: string,
+  /** The role with Limeade's tools added, over its own file (reportingRole in claude-acp.ts). */
+  agents?: Record<string, RoleDefinition> | null,
 ): string[] {
   return [
     '-p',
@@ -167,6 +184,7 @@ export function claudeArgs(
     '--model', req.model,
     '--effort', req.effort,
     ...(req.agent ? ['--agent', req.agent] : []),
+    ...(agents ? ['--agents', JSON.stringify(agents)] : []),
     ...(req.appendSystemPrompt ? ['--append-system-prompt', req.appendSystemPrompt] : []),
     ...(req.noSubagents ? ['--disallowedTools', SUBAGENT_TOOLS.join(',')] : []),
     ...(req.sessionId ? ['--resume', req.sessionId] : []),
@@ -234,14 +252,14 @@ export class ClaudeCli implements TurnEngine, OneShot {
     } catch (err) {
       return { text: '', sessionId: req.sessionId, error: `couldn't read an attached file (${(err as Error).message})` }
     }
-    return this.startTurn(req, content)
+    return this.startTurn(req, content, await reportingRole(req, this.o.role))
   }
 
   /**
    * Starts the turn in a keeper process (turn-keeper.ts) that outlives the hub, so a hub restart doesn't
    * end it; the next hub picks it up with reattach().
    */
-  private startTurn(req: TurnRequest, content: Awaited<ReturnType<typeof userContent>>): Promise<TurnResult> {
+  private startTurn(req: TurnRequest, content: Awaited<ReturnType<typeof userContent>>, agents: Record<string, RoleDefinition> | null): Promise<TurnResult> {
     const handle = randomUUID()
     const dir = join(this.o.turnsDir, handle)
     const mcp = turnMcpConfig(req)
@@ -258,7 +276,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined, agents)], {
       cwd: req.cwd ?? this.o.cwd,
       // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
       env: req.sandbox

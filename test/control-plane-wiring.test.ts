@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { ClaudeAcp, sessionParams } from '../src/adapters/claude-acp.ts'
 import { CodexAcp, codexSession } from '../src/adapters/codex-acp.ts'
 import { RegistryAcp } from '../src/adapters/registry-acp.ts'
-import { claudeArgs, turnMcpConfig } from '../src/adapters/claude-cli.ts'
-import { CONTROL_TOKEN, claudeMcpConfig, fillKeys, tokenAside, withControlPlane, type AcpMcpServer } from '../src/domain/agent-mcp.ts'
+import { claudeArgs, reportingRole, turnMcpConfig } from '../src/adapters/claude-cli.ts'
+import { CONTROL_TOKEN, claudeMcpConfig, fillKeys, roleWithServer, tokenAside, withControlPlane, type AcpMcpServer } from '../src/domain/agent-mcp.ts'
 import type { AgentDefinition } from '../src/domain/agent-registry.ts'
 import type { EngineEvent, TurnRequest } from '../src/ports.ts'
 import { tempDir } from './fixtures/temp-dir.ts'
@@ -91,6 +91,9 @@ test("Claude Code's CLI: --mcp-config with the server added to the user's own, a
 })
 
 /** Runs one turn and checks what reached the agent: the server with its token, and nothing else of it. */
+/** The last real turn's session/new params. */
+let lastSessionNew: any = null
+
 async function throughKeeper(make: (turnsDir: string, log: string) => { run(r: TurnRequest): Promise<{ error?: string }> }, over: Partial<TurnRequest> = {}) {
   const dir = tempDir('cp-wiring-')
   const log = join(dir, 'fake.log')
@@ -100,7 +103,8 @@ async function throughKeeper(make: (turnsDir: string, log: string) => { run(r: T
     const r = await make(turnsDir, log).run(req({ controlPlane: SERVER, onEvent: (e: EngineEvent) => { if (e.type === 'text' && !during) during = allText(turnsDir) }, ...over }))
     assert.equal(r.error, undefined)
     const got = sent(log)
-    const opened = got.find((m) => m.method === 'session/new').params.mcpServers
+    lastSessionNew = got.find((m) => m.method === 'session/new').params
+    const opened = lastSessionNew.mcpServers
     // The runtime got the token in the server entry, but not in its own environment (so not its shell's).
     assert.equal(got.find((m) => m.env)?.env.LIMEADE_MCP_TOKEN, null)
     assert.ok(during.length > 0, 'the turn files were read while it ran')
@@ -129,4 +133,43 @@ test("an added ACP agent: the server goes beside the MCP page's picks", async ()
     cwd: '/tmp', turnsDir, turnTimeoutMs: 60_000, killGraceMs: 500, env: { FAKE_ACP_LOG: log },
   }), { model: 'default' })
   assert.deepEqual(opened, [{ ...GITHUB, env: [{ name: 'GH', value: 'gh-1' }] }, SERVER])
+})
+
+// A role with its own `tools:` line keeps only those tools, so Claude Code hid the control plane from a
+// monitor run as the analyst (2026-12-14). Such a role is passed again, by name, with the server added.
+const ANALYST = [
+  '---', 'name: analyst', 'description: "Marketing analyst: the numbers."', 'model: claude-opus-5-5',
+  'tools: Read, Bash, ToolSearch, mcp__github__search_issues', 'skills: house-style, charts', '---', '', 'You are the analyst.', '',
+].join('\n')
+
+test('a role whose tools line leaves out the control plane gets it added; others are left to their own file', () => {
+  assert.deepEqual(roleWithServer(ANALYST, 'limeade'), {
+    description: 'Marketing analyst: the numbers.', prompt: 'You are the analyst.', model: 'claude-opus-5-5',
+    tools: ['Read', 'Bash', 'ToolSearch', 'mcp__github__search_issues', 'mcp__limeade'], skills: ['house-style', 'charts'],
+  })
+  assert.deepEqual(roleWithServer('---\nname: w\ndescription: d\ntools:\n  - Read\n  - Grep\n---\nBody', 'limeade')?.tools, ['Read', 'Grep', 'mcp__limeade'])
+  assert.equal(roleWithServer('---\nname: dev\ndescription: d\n---\nAll tools.', 'limeade'), null)
+  assert.equal(roleWithServer('---\nname: a\ndescription: d\ntools: Read, mcp__limeade__done\n---\nx', 'limeade'), null)
+  assert.equal(roleWithServer('---\nname: a\ndescription: d\ntools: Read\nhooks:\n  Stop: x\n---\nx', 'limeade'), null)
+})
+
+test('a turn as such a role passes it over its file: ACP options.agents, the CLI --agents; none without the control plane', async () => {
+  const role = async (id: string) => (id === 'analyst' ? ANALYST : null)
+  const agents = await reportingRole({ agent: 'analyst', controlPlane: SERVER }, role)
+  assert.deepEqual(agents?.analyst?.tools.at(-1), 'mcp__limeade')
+  assert.equal(await reportingRole({ agent: 'analyst' }, role), null)
+  assert.equal(await reportingRole({ agent: 'developer', controlPlane: SERVER }, role), null)
+  assert.equal(await reportingRole({ controlPlane: SERVER }, role), null)
+  const p = sessionParams({ model: 'opus', effort: 'high', agent: 'analyst', controlPlane: SERVER }, { cwd: '/w', agents }) as any
+  assert.equal(p._meta.claudeCode.options.agent, 'analyst')
+  assert.deepEqual(p._meta.claudeCode.options.agents, agents)
+  const args = claudeArgs({ model: 'opus', effort: 'high', mode: 'auto', sessionId: null, agent: 'analyst', controlPlane: SERVER }, [], undefined, undefined, agents)
+  assert.deepEqual(JSON.parse(args[args.indexOf('--agents') + 1]!), agents)
+  assert.equal(claudeArgs({ model: 'opus', effort: 'high', mode: 'auto', sessionId: null, agent: 'analyst' }).includes('--agents'), false)
+})
+
+test('Claude on ACP: a real turn as a restricted role opens its session with the role and the server', async () => {
+  const opened = await throughKeeper((turnsDir, log) => new ClaudeAcp({ adapter: { bin: process.execPath, args: [FAKE] }, claudeBin: '/bin/true', cwd: '/tmp', turnsDir, turnTimeoutMs: 60_000, killGraceMs: 500, env: { FAKE_ACP_LOG: log }, role: async () => ANALYST }), { agent: 'analyst' })
+  assert.deepEqual(opened, [SERVER])
+  assert.deepEqual(lastSessionNew._meta.claudeCode.options.agents.analyst.tools.at(-1), 'mcp__limeade')
 })

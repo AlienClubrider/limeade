@@ -518,6 +518,8 @@ export interface MonitorTurn {
   onStart?: (handle: string) => void
   /** This run's `limeade` server (the worker toolset, as the monitor), when the hub has a control plane. */
   controlPlane?: import('./domain/agent-mcp.ts').AcpMcpServer
+  /** Extra environment for the run's agent: its FLEET_SLUG, so `fleet status` works as the tools' fallback. */
+  env?: Record<string, string>
 }
 
 /** A monitor's turn's result, with what it ran on (so its thread can carry on in its session). */

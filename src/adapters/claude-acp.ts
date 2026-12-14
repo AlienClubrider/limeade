@@ -4,11 +4,11 @@
 // turn itself runs in acp-turns.ts; this file is what's Claude's own.
 
 import { localMode, type Mode } from '../domain/chat.ts'
-import { withControlPlane } from '../domain/agent-mcp.ts'
+import { withControlPlane, type RoleDefinition } from '../domain/agent-mcp.ts'
 import type { TraceSignal, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { AcpReplyReader as Reader, AcpTurns, approvalFor as approvalWith, packageEntry, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
-import { endpointEnv, endpointModel, endpointSettings, SUBAGENT_TOOLS, type LocalEndpoint } from './claude-cli.ts'
+import { endpointEnv, endpointModel, endpointSettings, reportingRole, SUBAGENT_TOOLS, type LocalEndpoint } from './claude-cli.ts'
 
 export { acpPrompt, onPath, optionFor } from './acp-turns.ts'
 
@@ -20,6 +20,8 @@ export interface ClaudeAcpOptions extends AcpTurnsOptions {
   claudeBin: string
   /** Another Anthropic-compatible endpoint (LiteLLM, for local models); photos then go by path only. */
   endpoint?: LocalEndpoint
+  /** A role's agent file (Claude Code's agents/<id>.md), null when there's none. */
+  role?: (id: string) => Promise<string | null>
 }
 
 /** The adapter's own entry point, from the installed package. */
@@ -35,7 +37,7 @@ export function acpMode(mode: Mode): string {
 /** The session/new (and session/resume) params for a turn. Options go to Claude Code as the CLI's flags would. */
 export function sessionParams(
   req: Pick<TurnRequest, 'model' | 'effort' | 'agent' | 'appendSystemPrompt' | 'cwd' | 'noSubagents' | 'controlPlane'>,
-  o: { cwd: string; addDirs?: readonly string[]; endpoint?: LocalEndpoint },
+  o: { cwd: string; addDirs?: readonly string[]; endpoint?: LocalEndpoint; agents?: Record<string, RoleDefinition> | null },
 ): AcpTurnSpec['session'] {
   return {
     cwd: req.cwd ?? o.cwd,
@@ -52,6 +54,8 @@ export function sessionParams(
           // A predicted next prompt per turn: the hub doesn't show it, so don't spend on it.
           promptSuggestions: false,
           ...(req.agent ? { agent: req.agent } : {}),
+          // The role with Limeade's tools added, over its own file (reportingRole).
+          ...(o.agents ? { agents: o.agents } : {}),
           ...(req.noSubagents ? { disallowedTools: [...SUBAGENT_TOOLS] } : {}),
           // Reporting never waits on an approval.
           ...(req.controlPlane ? { allowedTools: [`mcp__${req.controlPlane.name}`] } : {}),
@@ -89,7 +93,7 @@ function claudeAgent(o: ClaudeAcpOptions): AcpAgent {
     handlePrefix: ACP_HANDLE_PREFIX,
     turn: async (req) => ({
       env: { CLAUDE_CODE_EXECUTABLE: o.claudeBin, ...(o.endpoint ? endpointEnv(req.model, o.endpoint) : {}) },
-      spec: { session: sessionParams(req, { cwd: o.cwd, addDirs: o.addDirs, endpoint: o.endpoint }), modeId: acpMode(o.endpoint ? localMode(req.mode) : req.mode) },
+      spec: { session: sessionParams(req, { cwd: o.cwd, addDirs: o.addDirs, endpoint: o.endpoint, agents: await reportingRole(req, o.role) }), modeId: acpMode(o.endpoint ? localMode(req.mode) : req.mode) },
       inlinePhotos: !o.endpoint,
     }),
     tool: claudeTool,

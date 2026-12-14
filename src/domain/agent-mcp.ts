@@ -3,7 +3,7 @@
 // them to the agent in ACP's session/new, session/resume or session/load. This is what a server needs from an
 // agent, what state it's in for one agent, and its ACP shape. Pure: no I/O.
 
-import { isRemote, keysUsed, validId, type McpServer } from './shared-config.ts'
+import { body, frontmatter, isRemote, keysUsed, validId, type McpServer } from './shared-config.ts'
 
 export type McpTransport = 'stdio' | 'http' | 'sse'
 
@@ -186,6 +186,56 @@ export const CONTROL_TOKEN = 'LIMEADE_MCP_TOKEN'
 export function withControlPlane(servers: readonly AcpMcpServer[], controlPlane: AcpMcpServer | null | undefined): AcpMcpServer[] {
   if (!controlPlane) return [...servers]
   return [...servers.filter((s) => s.name !== controlPlane.name), controlPlane]
+}
+
+/** A Claude role (agent .md) as Claude Code's AgentDefinition: what `--agents` and the SDK's `agents` take. */
+export interface RoleDefinition {
+  description: string
+  prompt: string
+  tools: string[]
+  disallowedTools?: string[]
+  model?: string
+  skills?: string[]
+  effort?: string
+  permissionMode?: string
+  memory?: string
+  maxTurns?: number
+}
+
+/** A frontmatter list: "a, b", "[a, b]" or a YAML block of "- a" lines (which frontmatter() folds to "- a - b"). */
+const listOf = (v: string | undefined): string[] => {
+  const t = (v ?? '').trim()
+  const items = t.startsWith('- ') ? t.slice(2).split(/\s+-\s+/) : t.replace(/^\[|\]$/g, '').split(',')
+  return items.map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
+}
+
+/**
+ * A role that runs as the session's agent keeps only the tools its `tools:` line names, so a role with a
+ * list that leaves out `mcp__limeade` never sees the control plane's report, ask and done (a monitor run
+ * as the analyst, 2026-12-14). The role again with the server added, to pass by name over the role's own
+ * file (Claude Code puts `--agents` above user and project agents). Null when it needs nothing: no `tools:`
+ * line (it has every tool), the server already in it, or settings this can't carry (hooks, its own MCP
+ * servers), which stay with the role's file.
+ */
+export function roleWithServer(markdown: string, server: string): RoleDefinition | null {
+  const fm = frontmatter(markdown)
+  const tools = listOf(fm.tools)
+  if (!tools.length || tools.includes('*')) return null
+  if (tools.some((t) => t === `mcp__${server}` || t.startsWith(`mcp__${server}__`))) return null
+  if (fm.hooks !== undefined || fm.mcpServers !== undefined) return null
+  const maxTurns = Number.parseInt(fm.maxTurns ?? '', 10)
+  return {
+    description: fm.description ?? '',
+    prompt: body(markdown),
+    tools: [...tools, `mcp__${server}`],
+    ...(fm.disallowedTools ? { disallowedTools: listOf(fm.disallowedTools) } : {}),
+    ...(fm.model ? { model: fm.model } : {}),
+    ...(fm.skills ? { skills: listOf(fm.skills) } : {}),
+    ...(fm.effort ? { effort: fm.effort } : {}),
+    ...(fm.permissionMode ? { permissionMode: fm.permissionMode } : {}),
+    ...(fm.memory ? { memory: fm.memory } : {}),
+    ...(maxTurns > 0 ? { maxTurns } : {}),
+  }
 }
 
 /**

@@ -235,8 +235,11 @@ const keys = () => keyStore.values()
 // Running Claude Code turns keep their output here, so they outlive a hub restart (see turn-keeper.ts).
 const turnsDir = join(stateDir, 'turns')
 mkdirSync(turnsDir, { recursive: true, mode: 0o700 })
+// A role's Claude agent file: a turn as a role whose own tool list leaves out Limeade's tools gets them added.
+const claudeRole = async (id: string): Promise<string | null> => (await claudeShelf.agents()).find((a) => a.id === id && !a.plugin)?.markdown ?? null
 const claudeCli = new ClaudeCli({
   bin: claudeBin,
+  role: claudeRole,
   cwd: workDir,
   turnsDir,
   turnTimeoutMs: cfg.turnTimeoutMs,
@@ -247,6 +250,7 @@ const claudeCli = new ClaudeCli({
 // Local models get the same Claude Code (tools, folder, approvals), pointed at LiteLLM's or Ollama's /v1/messages.
 const localCli = new ClaudeCli({
   bin: claudeBin,
+  role: claudeRole,
   cwd: workDir,
   turnsDir,
   turnTimeoutMs: cfg.turnTimeoutMs,
@@ -264,6 +268,7 @@ claudeCli.sweep()
 const acpOptions = {
   adapter: { bin: process.execPath, args: [adapterEntry()] },
   claudeBin,
+  role: claudeRole,
   cwd: workDir,
   turnsDir,
   turnTimeoutMs: cfg.turnTimeoutMs,
@@ -574,6 +579,7 @@ const monitors = new Monitors({
   // Each run (and its thread) reports with the worker's tools; what needs the Assistant becomes an event.
   controlServer: (id, chatId) => limeadeServerFor({ kind: 'monitor', slug: id, chatId }),
   tell: (slug, kind, text) => fleet.addEvent(slug, kind, text),
+  statusLines: (slug) => fleet.statusLines(slug),
   runsOn: () => {
     const a = conversations.get(ASSISTANT_ID)
     return { agent: a.agent ?? 'claude', model: a.model, effort: a.effort }
