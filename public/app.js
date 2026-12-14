@@ -2855,6 +2855,7 @@ function openSettings() {
           h('span', { class: 'grow' }, h('div', {}, hubName()), h('div', { class: 'small' }, `${S.connected ? 'Online' : 'Offline'} · ${location.host}`))),
           hubSettings?.localOnly ? h('button', { class: 'cardrow', onclick: phoneHowTo },
             h('span', { class: 'grow' }, h('div', {}, 'Use it from your phone'), h('div', { class: 'small' }, 'Optional, with Tailscale')), svg(ICON.chevR)) : null),
+        versionLine(hubSettings?.build),
       )
     }
     paint()
@@ -2875,6 +2876,18 @@ function openSettings() {
       paint()
     })
   }, { fromList: true, route: ['settings'] })
+}
+
+/**
+ * Settings' last line: which build runs, e.g. "Limeade 1.3.0 · 14 Dec 2026 · 9e115f2", so two computers can
+ * be compared. The code is a fingerprint of the running code (same code, same fingerprint); the date is its
+ * commit's, when known. Tap copies it (for a bug report).
+ */
+function versionLine(build) {
+  if (!build?.version) return null
+  const date = build.committedAt ? new Date(build.committedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null
+  const line = [`Limeade ${build.version}`, date, build.code].filter(Boolean).join(' · ')
+  return h('button', { class: 'hint version', title: 'Copy', onclick: () => navigator.clipboard?.writeText(line).then(() => toast('Copied'), () => toast(line)) }, line)
 }
 
 /** Local models › Ollama address: where Ollama is (this computer's by default). */

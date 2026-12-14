@@ -17,6 +17,7 @@ import type { AccessCheck } from '../domain/access.ts'
 import { ollamaUrl } from '../domain/local-models.ts'
 import { isSubscription, kindsFrom } from '../domain/push.ts'
 import type { PushOut } from '../app/push.ts'
+import type { BuildInfo } from './build-info.ts'
 import type { ChatWatchers } from '../domain/chat-watch.ts'
 import type { SubscriberFile } from './web-push.ts'
 import { isWebFile, sendWebFile } from './web-files.ts'
@@ -110,6 +111,8 @@ export interface HttpOptions {
   /** Models for Toolbox drafts with a chosen model. */
   oneShot: { claude: OneShot; local: OneShot }
   version: string
+  /** The running build (version, and commit and date from a git checkout), shown at the bottom of Settings. */
+  build?: BuildInfo
   now?: () => number
   log?: (line: string) => void
   heartbeatMs?: number
@@ -157,6 +160,7 @@ export function createHub(o: HttpOptions): Server {
       machine: o.machineName ?? 'This computer',
       // No Cloudflare Access: Limeade is only on this computer, and phone access is the user's own setup.
       localOnly: !o.access,
+      build: o.build ?? { version: o.version },
       ...(o.ollama ? { ollamaUrl: o.ollama.url() } : {}),
       ...(o.insights ? traceFields(o.insights) : {}),
     }

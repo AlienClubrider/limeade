@@ -82,6 +82,7 @@ import { InsightsText } from './app/insights-text.ts'
 import { Scorecards } from './app/insights-scores.ts'
 import { TraceCollector } from './app/trace-collector.ts'
 import { SessionFiles } from './adapters/session-records.ts'
+import { readBuildInfo } from './adapters/build-info.ts'
 
 // limeade.env wins over a variable the service or shell already had (a stale provider key, say).
 applyEnvFiles(process.env, process.execArgv, (path) => {
@@ -824,6 +825,7 @@ createHub({
   shared,
   toolbox: toolboxKey ? { url: cfg.toolboxUrl, key: toolboxKey } : null,
   version,
+  build: readBuildInfo(appDir, version),
 }).listen(port, '127.0.0.1', () => console.log(`Limeade on http://localhost:${port}`))
 
 // Stopping (a deploy restarts the hub): Claude Code turns run on in their keepers and the next hub picks

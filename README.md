@@ -21,7 +21,7 @@ npx -y github:<owner>/limeade
 
 This copies Limeade to `~/.local/share/limeade/app`, makes its settings folder `~/.config/limeade/`, starts it
 as a service that comes back after a restart (launchd on macOS, `systemd --user` on Linux) and opens the page.
-Run the same command again to update; your chats and settings stay.
+Run the same command again to update; your chats and settings stay. The bottom of Settings shows which version runs.
 
 To install it as an app: in Chrome, the install icon in the address bar; in Safari, File › Add to Dock.
 

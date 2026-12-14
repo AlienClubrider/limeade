@@ -437,6 +437,22 @@ test('local models: list, pull, cancel and remove go to the right machine; bad n
   }
 })
 
+test('Settings carries the running build, read once at start', async () => {
+  const build = { version: '1.3.0', code: '9e115f2', committedAt: '2026-12-14T10:00:00+00:00' }
+  const h = await start({ build })
+  try {
+    assert.deepEqual((await (await h.call('/settings')).json()).build, build)
+  } finally {
+    h.close()
+  }
+  const bare = await start()
+  try {
+    assert.deepEqual((await (await bare.call('/settings')).json()).build, { version: 'test' })
+  } finally {
+    bare.close()
+  }
+})
+
 test('Claude runs through ACP until the setting is turned off, and the setting only takes true or false', async () => {
   let data: Record<string, string> = {}
   const settings = { get: () => data, set: async (k: string, v: string) => { data = { ...data, [k]: v } } }

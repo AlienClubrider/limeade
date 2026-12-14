@@ -620,6 +620,7 @@ a.cardrow { color: inherit; text-decoration: none }
 .cardrow.combo .iconbtn { width: 36px; height: 40px } .cardrow.combo .iconbtn:disabled { opacity: .3 }
 .cardrow.combo .iconbtn svg { width: 18px; height: 18px }
 .hint.flush { padding-left: 0; padding-right: 0 }
+.hint.version { display: block; background: none; border: 0; font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; padding: 20px 20px 24px }
 .field.plain input { padding-left: 14px }
 /* The activity row: short and in line with the chat; icon, ~15 characters of the command, "+N" pill, chevron. */
 .status-line.cmdline { display: flex; gap: 5px; width: fit-content; max-width: 100%; white-space: nowrap; font-size: 14px; padding: 3px 0 }

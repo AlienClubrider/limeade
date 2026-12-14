@@ -18,6 +18,7 @@ import { createServer } from 'node:net'
 import { homedir, platform } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildStamp } from './build-stamp.mjs'
 
 const HOME = homedir()
 const MAC = platform() === 'darwin'
@@ -245,6 +246,8 @@ async function install(flags) {
   rmSync(next, { recursive: true, force: true })
   mkdirSync(next, { recursive: true })
   for (const f of APP_FILES) if (existsSync(join(HERE, f))) cpSync(join(HERE, f), join(next, f), { recursive: true })
+  const stamp = buildStamp(HERE)
+  if (stamp) writeFileSync(join(next, 'build.json'), `${JSON.stringify(stamp)}\n`)
   say('  getting its packages (a minute or two)…')
   npm(['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], next)
   if (existsSync(APP)) renameSync(APP, `${APP}.old`)
