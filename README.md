@@ -41,8 +41,10 @@ chip under the message box.
 
 Optional: add MCP servers on the **MCP** page, and local models on the **Local models** page. For the speaker
 button under replies to play as normal media audio (Bluetooth, the car), run `limeade voice`: it installs
-[Piper](https://github.com/OHF-Voice/piper1-gpl), an offline voice (about 100 MB, needs `python3` and `ffmpeg`).
-Without it, the browser's own voice reads.
+[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), a smooth offline voice (about 500 MB on disk and 600 MB of
+memory while it reads; needs `python3` and `ffmpeg`). On a small computer, `limeade voice piper` installs the
+lighter [Piper](https://github.com/OHF-Voice/piper1-gpl) instead (about 100 MB). Without either, the browser's
+own voice reads.
 
 ## Learn more
 

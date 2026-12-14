@@ -8,6 +8,8 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { applyEnvFiles, expandHome, hubConfig } from './config.ts'
 import { PiperVoice } from './adapters/piper-voice.ts'
+import { KokoroVoice } from './adapters/kokoro-voice.ts'
+import { FirstReadyVoice } from './domain/speech.ts'
 import { Conversations } from './app/conversations.ts'
 import { ClaudeCli, type LocalEndpoint } from './adapters/claude-cli.ts'
 import { ClaudeAcp, adapterEntry } from './adapters/claude-acp.ts'
@@ -807,7 +809,7 @@ createHub({
       }
     : null,
   webDir: cfg.webDir,
-  voice: new PiperVoice({ dir: cfg.voiceDir }),
+  voice: new FirstReadyVoice([new KokoroVoice({ dir: cfg.voiceDir }), new PiperVoice({ dir: cfg.voiceDir })]),
   push: { publicKey: vapid.publicKey, subscribers, out: pushOut, watchers },
   key,
   conversations,

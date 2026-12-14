@@ -8,7 +8,7 @@
 //   limeade claude-sign-in [check | failed …] is Claude's sign-in working? (src/cli/claude-sign-in.ts)
 //   limeade insights …                       traces and boards behind Debug mode (src/cli/insights.ts)
 //   limeade check …                          check the web app in a headless browser, read-only (src/cli/check.ts)
-//   limeade voice                            install the offline read-aloud voice (Piper; needs python3 and ffmpeg)
+//   limeade voice [piper]                    install the offline read-aloud voice (Kokoro, or the lighter Piper; needs python3 and ffmpeg)
 // Plain JavaScript on purpose: npx runs this from node_modules, where Node won't run TypeScript. The app
 // itself is copied out to its own folder and runs from there. Only Node 24 (with its npm) is needed.
 
@@ -299,37 +299,52 @@ function uninstall(all) {
 }
 
 /**
- * The read-aloud voice: Piper (offline text to speech) in its own Python venv, and one English voice from
- * Piper's voice library, checked against its known SHA-256. Nothing else is downloaded; nothing phones home.
- * The hub finds them in VOICE_DIR (src/config.ts) on the next tap; no restart needed.
+ * The read-aloud voices, offline: Kokoro (the default, smooth; kokoro-onnx in its own Python venv) or the lighter
+ * Piper, each with model files checked against their known SHA-256. Nothing else is downloaded; nothing phones
+ * home. The hub finds them in VOICE_DIR (src/config.ts) on the next tap, Kokoro first; no restart needed.
  */
-const PIPER = 'piper-tts==1.9.1'
-const VOICE = { name: 'en_US-lessac-medium', base: 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium',
-  sha256: { onnx: '5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f', 'onnx.json': 'efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0' } }
+const VOICES = {
+  kokoro: {
+    venv: 'kokoro-venv',
+    pip: ['kokoro-onnx==0.6.1', 'onnxruntime==1.32.0', 'espeakng-loader==0.2.4', 'numpy==2.5.5'],
+    base: 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0',
+    files: { 'kokoro-v1.0.onnx': '7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5', 'voices-v1.0.bin': 'bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d' },
+    done: "Read aloud now uses Kokoro's af_heart voice",
+  },
+  piper: {
+    venv: 'venv',
+    pip: ['piper-tts==1.9.1'],
+    base: 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium',
+    files: { 'en_US-lessac-medium.onnx': '5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f', 'en_US-lessac-medium.onnx.json': 'efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0' },
+    done: "Piper's en_US-lessac-medium voice is installed (read aloud uses Kokoro instead when that's installed too)",
+  },
+}
 
-async function voice() {
+async function voice(which = 'kokoro') {
+  const v = Object.hasOwn(VOICES, which) ? VOICES[which] : null
+  if (!v) die('limeade voice [kokoro | piper]')
   const dir = process.env.VOICE_DIR || join(HOME, '.local', 'share', 'limeade', 'voice')
   for (const tool of ['python3', 'ffmpeg']) {
     if (run(tool, ['-version'], { ok: true, quiet: true }).error) die(`limeade voice needs ${tool}; install it first`)
   }
   mkdirSync(dir, { recursive: true })
-  const pip = join(dir, 'venv', 'bin', 'pip')
-  if (!existsSync(pip)) run('python3', ['-m', 'venv', join(dir, 'venv')])
-  say(`Installing Piper (${PIPER})…`)
-  run(pip, ['install', '--quiet', '--disable-pip-version-check', PIPER], { env: { ...process.env, PIP_DISABLE_PIP_VERSION_CHECK: '1' } })
+  const pip = join(dir, v.venv, 'bin', 'pip')
+  if (!existsSync(pip)) run('python3', ['-m', 'venv', join(dir, v.venv)])
+  say(`Installing ${v.pip[0]}…`)
+  run(pip, ['install', '--quiet', '--disable-pip-version-check', ...v.pip], { env: { ...process.env, PIP_DISABLE_PIP_VERSION_CHECK: '1' } })
   const { createHash } = await import('node:crypto')
-  for (const [ext, sum] of Object.entries(VOICE.sha256)) {
-    const file = join(dir, `${VOICE.name}.${ext}`)
+  for (const [name, sum] of Object.entries(v.files)) {
+    const file = join(dir, name)
     if (existsSync(file) && createHash('sha256').update(readFileSync(file)).digest('hex') === sum) continue
-    say(`Downloading the ${VOICE.name} voice (${ext})…`)
-    const r = await fetch(`${VOICE.base}/${VOICE.name}.${ext}`)
+    say(`Downloading ${name}…`)
+    const r = await fetch(`${v.base}/${name}`)
     if (!r.ok) die(`Couldn't download the voice: ${r.status}`)
     const bytes = Buffer.from(await r.arrayBuffer())
     if (createHash('sha256').update(bytes).digest('hex') !== sum) die('The downloaded voice is not the expected file; not using it')
     writeFileSync(`${file}.part`, bytes)
     renameSync(`${file}.part`, file)
   }
-  say(`Read aloud now uses Piper's ${VOICE.name} voice (${dir}).`)
+  say(`${v.done} (${dir}).`)
 }
 
 const argv = process.argv.slice(2)
@@ -375,7 +390,7 @@ switch (cmd) {
     uninstall(rest.includes('--all'))
     break
   case 'voice':
-    await voice()
+    await voice(rest[0])
     break
   case 'monitor':
   case 'monitors':
@@ -395,5 +410,5 @@ switch (cmd) {
     process.exit(r.status ?? 1)
   }
   default:
-    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | voice | monitor … | agents … | roles … | runtimes | runs … | insights … | check … | claude-sign-in …')
+    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | voice [piper] | monitor … | agents … | roles … | runtimes | runs … | insights … | check … | claude-sign-in …')
 }

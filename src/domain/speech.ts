@@ -1,5 +1,7 @@
 // Reading a reply aloud: the lines the voice gets, and the short-lived handles the page's <audio> plays.
 
+import type { Voice } from '../ports.ts'
+
 /** About 20 minutes of speech; more than that is cut at a word. */
 export const SPEECH_MAX_CHARS = 20_000
 
@@ -65,5 +67,23 @@ export class SpeechTexts {
   private prune() {
     const old = this.now() - this.ttlMs
     for (const [id, t] of this.texts) if (t.at < old) this.texts.delete(id)
+  }
+}
+
+/** The first of several voices that's installed (the smoother one first, a lighter one as the fallback). */
+export class FirstReadyVoice implements Voice {
+  private readonly voices: readonly Voice[]
+
+  constructor(voices: readonly Voice[]) {
+    this.voices = voices
+  }
+
+  ready(): boolean {
+    return this.voices.some((v) => v.ready())
+  }
+
+  speak(lines: readonly string[], signal: AbortSignal): AsyncIterable<Uint8Array> {
+    const v = this.voices.find((x) => x.ready())
+    return v ? v.speak(lines, signal) : (async function* () {})()
   }
 }

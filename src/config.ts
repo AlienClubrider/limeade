@@ -43,7 +43,7 @@ export interface HubConfig {
   devLogin: boolean
   pushSubject: string
   webDir: string | null
-  /** Piper and its voice for read aloud (`limeade voice` installs them here). */
+  /** The read-aloud voices, Kokoro and the lighter Piper (`limeade voice [piper]` installs them here). */
   voiceDir: string
   /** LiteLLM in front of the Ollama machines (a server setup), or straight to one Ollama (the default). */
   localModels:
