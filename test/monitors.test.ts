@@ -260,8 +260,11 @@ test('a run reports with the worker tools: done and ask reach the Assistant and 
   assert.equal(monitors.isOpen('inbox-watch', 'run:other'), false)
   await monitors.report('inbox-watch', `run:${first.id}`, { state: 'working', text: 'reading' })
   assert.deepEqual(told, []) // working is no news
-  await monitors.report('inbox-watch', `run:${first.id}`, { state: 'done', outcome: '2 invoices filed', leftOpen: ['one unreadable (the user)'] })
-  assert.deepEqual(told, [`monitor-inbox-watch reported: done: 2 invoices filed. Left open: one unreadable (the user) [monitor "Inbox watch", run ${first.id}]`])
+  assert.equal(monitors.proofContext('inbox-watch', `run:${first.id}`)!.startedAt, Date.parse(first.startedAt))
+  assert.equal(monitors.proofContext('inbox-watch', 'run:other'), null)
+  const proof = { at: 'now', summary: '2 invoices filed', checks: [{ what: 'inbox read', result: 'pass' as const, output: '2 new' }], files: [], notChecked: ['nothing'] }
+  await monitors.report('inbox-watch', `run:${first.id}`, { state: 'done', outcome: '2 invoices filed', leftOpen: ['one unreadable (the user)'], proof })
+  assert.deepEqual(told, [`monitor-inbox-watch reported: done: 2 invoices filed. Left open: one unreadable (the user) | Proof: 1 check (1 pass), 0 files; not checked: nothing [monitor "Inbox watch", run ${first.id}]`])
   end({ text: 'All filed.', sessionId: null })
   await flush(); await flush()
   assert.deepEqual(monitors.list()[0]!.lastRun && [monitors.list()[0]!.lastRun!.status, monitors.list()[0]!.lastRun!.summary], ['ok', '2 invoices filed. Left open: one unreadable (the user)'])

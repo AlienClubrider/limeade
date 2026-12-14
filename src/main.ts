@@ -54,6 +54,8 @@ import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers } from './app/workers.ts'
 import { owedHeader } from './domain/owed.ts'
 import { ControlPlane, ControlTokens } from './app/control-plane.ts'
+import { ProofChecker } from './app/proof.ts'
+import { runCheck } from './adapters/check-runner.ts'
 import type { LimeadeServerFor } from './ports.ts'
 import { Roles } from './app/roles.ts'
 import { modelList } from './app/model-list.ts'
@@ -740,6 +742,8 @@ const control = workers instanceof HubWorkers
       verdict: (w, outcome) => void roles?.verdict(w, outcome),
       relay: { node: process.execPath, script: join(appDir, 'bin', 'limeade-mcp.mjs'), hub: `http://127.0.0.1:${port}` },
       assistantChat: ASSISTANT_ID,
+      // Proof on done: checked by this code before a done is recorded.
+      proof: new ProofChecker({ home, shared: cfg.proofDirs, tmp: [...new Set(['/tmp', tmpdir()])], run: runCheck }),
     })
   : null
 /** The `limeade` server entry each runtime adapter adds to a session (null: none). */

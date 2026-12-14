@@ -78,6 +78,7 @@ const TOOLS_NOTE = [
   '`workers` lists your workers (with a name: that worker\'s reports and last reply), `worker_send` answers or steers one, `worker_restart` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `worker_stop` stops it. Track jobs with `tasks` and `task_set`, and monitors with `monitors` and `monitor_set`. Set a role\'s combos with `role_set`; see and set up runtimes with `runtimes` and `runtime_set`.',
   'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then call `ack` with the last event number. `worker_send`, `worker_restart` and `worker_stop` ack that worker\'s events as well.',
   'A message may start with an "Owed:" list: workers waiting on you (a question or block nobody answered, one gone quiet mid-job, one done but not stopped, one paused 4 h+ on a wait that is yours or no one else\'s). Clear each one (`worker_send`, `worker_restart` or `worker_stop`, or ask the user) before you end your turn; `inbox` shows unhandled events and the Owed list.',
+  'A worker\'s done carries proof the hub has checked (its checks, files and what it did not check): the event sums it up and `workers <name>` lists it. Judge it before you tell the user it is done; "[no proof]" means it reported with `fleet status`, so check it yourself or ask for proof. Number a brief\'s "## Done when" items: each done must cover every number in a check or in not_checked.',
   'Only if the limeade tools are missing, the `fleet` command does the same (`fleet start|send|restart|stop|list|show|owed|ack|task`).',
 ]
 
@@ -123,8 +124,10 @@ const WORKER_WAITS = [
 export const WORKER_NOTE = [
   WORKER_JOB,
   'Report with your tools on the `limeade` MCP server: `report` working when you start (paused, blocked or failed, with one line why, when you stop for those);',
-  '`ask` with the question when you need an answer (then end your turn; the answer comes as your next message); `done` when the job is finished, with the outcome,',
-  '`left_open` (each unfinished or waiting item and who it waits on; [] for none) and, when the job made something to look at (a file, diagram, page or link), `links` saying where it is: its link or full path.',
+  '`ask` with the question when you need an answer (then end your turn; the answer comes as your next message); `done` when the job is finished, with proof:',
+  '`summary` (what changed), `checks` (each check you ran: what, command, pass or fail, an output excerpt, `for` the brief\'s "Done when" item numbers it covers, `rerun` true to have the hub run it again),',
+  '`proof` (paths of files made during the job: screenshots, logs, test output, kept in your folder, your worktree or /tmp/<your name>), `not_checked` (what you did not check, or "nothing"; a skipped "Done when" item starts with its number),',
+  '`left_open` (each unfinished or waiting item and who it waits on; [] for none) and, when the job made something to look at, `links` saying where it is: its link or full path. The hub checks the proof before recording; if it refuses, fix what it says and call done again.',
   'Every turn that ends with you stopping work ends with `done`, `ask` or a `report` that isn\'t working. `brief` shows your brief, the Assistant\'s latest message and your last report again (after a restart or compaction).',
   'Only if you have no limeade tools, report with `fleet status <state> "<one line>"` instead (states: working, paused, needs-decision, blocked, done, failed; a done line ends with `Left open: …` and says where what it made is).',
   ...WORKER_WAITS,

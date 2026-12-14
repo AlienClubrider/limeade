@@ -10,6 +10,8 @@ import { NUDGE, REPORT_NUDGE, nudgeDue, owedFor, owedItems, owedLine, reminderDu
 import type { Chat } from '../domain/chat.ts'
 import { NO_REPORT_EVENT, type AdoptWorker, type ControlRecords, type FleetRecords, type StartWorker, type WorkerReport, type WorkerReports, type WorkerSource } from '../ports.ts'
 import { askLine, doneLine } from '../domain/control-tools.ts'
+import { NO_PROOF, proofFor, proofLine, type ProofRecord } from '../domain/proof.ts'
+import type { ProofContext } from './proof.ts'
 import { HubError, type ChatState, type Conversations, type PendingApproval } from './conversations.ts'
 import { pickedByFrom } from '../domain/roles.ts'
 import type { Roles } from './roles.ts'
@@ -37,7 +39,9 @@ interface Deps {
   now?: () => number
 }
 
-export interface WorkerView extends WorkerDetail {
+export interface WorkerView extends Omit<WorkerDetail, 'lines'> {
+  /** Its last few reports; a done line carries its proof (null: none). */
+  lines: (StatusLine & { proof?: ProofRecord | null })[]
   chatId: string
   /** Its engine's session id (Claude Code's transcript), for moving it back to fleet scripts. */
   session: string | null
@@ -218,9 +222,14 @@ export class HubWorkers implements WorkerSource, WorkerReports {
       const lines = await this.d.records.statusLines(slug)
       const seen = await this.d.records.seen(slug)
       if (lines.length === seen) return
-      for (const [i, l] of lines.slice(Math.min(seen, lines.length)).entries()) {
+      const fresh = lines.slice(Math.min(seen, lines.length))
+      const proofs = fresh.some((l) => l.state === 'done') ? await this.proofsOf(slug) : []
+      for (const [i, l] of fresh.entries()) {
         if (!chat.worker!.stopped) this.d.traces?.workerReported({ chatId: chat.id, slug, index: Math.min(seen, lines.length) + i, busy: chat.busy, createdAt: Date.parse(chat.createdAt) || undefined }, l)
-        if (reportsToAssistant(l.state, l.text) && !chat.worker!.stopped) await this.tell(chat, 'reported', `${l.state}: ${l.text}`)
+        // A done says what proof it carried (or that it carried none), so the Assistant can judge it.
+        const proof = l.state === 'done' && this.d.records.proofs ? proofFor(l, proofs) : undefined
+        const said = proof ? ` | ${proofLine(proof)} (details: workers ${slug})` : proof === null ? ` ${NO_PROOF}` : ''
+        if (reportsToAssistant(l.state, l.text) && !chat.worker!.stopped) await this.tell(chat, 'reported', `${l.state}: ${l.text}${said}`)
         this.d.roles?.reported(slug, l.state)
       }
       await this.d.records.setSeen(slug, lines.length)
@@ -239,7 +248,10 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     if (!this.d.records.appendStatus) throw new HubError(501, "This hub can't record reports")
     const text = r.state === 'done' ? doneLine(r.outcome, r.leftOpen, r.links) : r.state === 'needs-decision' ? askLine(r.question, r.options) : r.text.replace(/\s+/g, ' ').trim()
     if (!text) throw new HubError(400, 'Say something')
-    const line = await this.d.records.appendStatus(slug, r.state, text.slice(0, 2000))
+    const kept = text.slice(0, 2000).replace(/\s+/g, ' ').trim()
+    // The proof first, so the line's event finds it.
+    if (r.state === 'done' && r.proof && this.d.records.addProof) await this.d.records.addProof(slug, { ...r.proof, line: kept })
+    const line = await this.d.records.appendStatus(slug, r.state, kept)
     await this.takeReports(chat)
     return line
   }
@@ -403,9 +415,12 @@ export class HubWorkers implements WorkerSource, WorkerReports {
   private async view(chat: ChatState): Promise<WorkerView> {
     const { lines, ...s } = await this.summary(chat, await this.d.records.backlog())
     const reply = [...chat.messages].reverse().find((m) => m.role === 'assistant')?.text ?? ''
+    const last = lines.slice(-6)
+    const proofs = this.d.records.proofs && last.some((l) => l.state === 'done') ? await this.proofsOf(chat.worker!.slug) : []
     return {
       ...s,
-      lines: lines.slice(-6),
+      // A done line carries its proof, or null when it had none (`fleet status done`).
+      lines: this.d.records.proofs ? last.map((l) => (l.state === 'done' ? { ...l, proof: proofFor(l, proofs) } : l)) : last,
       startedAt: chat.createdAt,
       machine: this.d.machine,
       model: modelName(chat),
@@ -430,6 +445,18 @@ export class HubWorkers implements WorkerSource, WorkerReports {
       lastReport: (await this.d.records.statusLines(slug)).at(-1) ?? null,
       chatId: chat.id,
     }
+  }
+
+  private async proofsOf(slug: string): Promise<ProofRecord[]> {
+    return (await this.d.records.proofs?.(slug).catch(() => [])) ?? []
+  }
+
+  /** What the proof check on its done needs: its folder, when it started and its brief. */
+  async proofContext(slug: string): Promise<ProofContext | null> {
+    const chat = this.bySlug(slug)
+    if (!chat || chat.worker!.stopped) return null
+    const b = await this.briefOf(slug)
+    return { slug, folder: chat.where?.folder ?? '', startedAt: Date.parse(chat.createdAt) || 0, brief: b?.brief ?? '' }
   }
 
   /** Is this the worker's chat, and still open? (A control-plane token names both.) */

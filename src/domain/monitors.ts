@@ -237,7 +237,7 @@ export function monitorId(name: string, taken: ReadonlySet<string>): string {
 export function monitorNote(name: string, tools = false): string {
   const tail = tools
     ? [
-        'To tell the user\'s Assistant, call your limeade tools: `done` (outcome and left_open) when the job found something the Assistant should act on or hear about,',
+        'To tell the user\'s Assistant, call your limeade tools: `done` (summary, at least one check with its output, not_checked, proof files if any, left_open) when the job found something the Assistant should act on or hear about,',
         '`ask` when the user must decide something (nobody answers during this run: end it after asking), or `report` with failed or blocked when it could not be done.',
         'The call becomes this run\'s outcome. A routine run with nothing to tell calls none of them and ends with `SUMMARY: <one plain line on what happened>`.',
       ]

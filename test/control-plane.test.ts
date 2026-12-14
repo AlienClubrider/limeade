@@ -37,16 +37,21 @@ test('a worker sees four tools and none that touch other workers; the Assistant 
   assert.ok('picked_by' in ASSISTANT_TOOLS.find((t) => t.name === 'worker_start')!.inputSchema.properties)
   // Short on purpose: every description is one line.
   for (const t of [...WORKER_TOOLS, ...ASSISTANT_TOOLS]) assert.ok(t.description.length <= 140, t.name)
+  // done carries its proof's shape (checks, proof files, not checked), so the budget is a little bigger than four plain tools.
   const worker = JSON.stringify(WORKER_TOOLS)
-  assert.ok(worker.length < 2000, `worker toolset is ${worker.length} chars`)
+  assert.ok(worker.length < 2600, `worker toolset is ${worker.length} chars`)
 })
 
 test('arguments are checked against the tool schema', () => {
   const done = WORKER_TOOLS.find((t) => t.name === 'done')!
-  assert.equal(argProblem(done, { outcome: 'x' }), 'left_open is required')
-  assert.equal(argProblem(done, { outcome: 'x', left_open: 'none' }), 'left_open must be a list of text')
-  assert.equal(argProblem(done, { outcome: 'x', left_open: [], who: 'assistant' }), 'unknown argument who')
-  assert.equal(argProblem(done, { outcome: 'x', left_open: [] }), null)
+  const full = { summary: 'x', checks: [{ what: 'tests', result: 'pass' }], proof: [], not_checked: ['nothing'], left_open: [] }
+  assert.equal(argProblem(done, { outcome: 'x', left_open: [] }), 'summary is required')
+  assert.equal(argProblem(done, { summary: 'x', left_open: [] }), 'checks is required')
+  assert.equal(argProblem(done, { ...full, left_open: 'none' }), 'left_open must be a list of text')
+  assert.equal(argProblem(done, { ...full, who: 'assistant' }), 'unknown argument who')
+  assert.equal(argProblem(done, { ...full, checks: [{ what: 'tests', result: 'ok' }] }), 'checks 1: result must be one of: pass, fail')
+  assert.equal(argProblem(done, { ...full, checks: [{ what: 'tests', result: 'pass', rerun: 'yes' }] }), 'checks 1: rerun must be true or false')
+  assert.equal(argProblem(done, full), null)
   const report = WORKER_TOOLS.find((t) => t.name === 'report')!
   assert.match(argProblem(report, { state: 'done', text: 'x' })!, /state must be one of/)
   const ack = ASSISTANT_TOOLS.find((t) => t.name === 'ack')!
@@ -155,6 +160,7 @@ function setup(reply: (req: TurnRequest) => Promise<TurnResult>) {
     runNow: async () => ({ id: 'r1' }),
     isOpen: (id, chatId) => id === 'inbox-watch' && monitorOpen.has(chatId),
     report: async (id, chatId, r) => { monitorReports.push(`${id} ${chatId} ${r.state}`) },
+    proofContext: (id, chatId) => (id === 'inbox-watch' && monitorOpen.has(chatId) ? { slug: id, folder: dir, startedAt: 0, brief: '' } : null),
   }
   const monitorOpen = new Set(['run:r1'])
   const monitorReports: string[] = []
@@ -184,7 +190,8 @@ test('a monitor run gets the worker tools under its own token, which dies when t
     // Not for a run that isn't going, nor without a chat.
     assert.equal(t.cp.serverFor({ kind: 'monitor', slug: 'inbox-watch', chatId: 'run:r2' }), null)
     assert.equal(t.cp.serverFor({ kind: 'monitor', slug: 'inbox-watch' }), null)
-    assert.match(text(await t.cp.call(M, 'done', { outcome: 'Filed', left_open: [] })), /told the Assistant\. End your turn/)
+    // A monitor run's light job: one check with its output is proof enough.
+    assert.match(text(await t.cp.call(M, 'done', { summary: 'Filed', checks: [{ what: 'inbox read', result: 'pass', output: '2 invoices' }], proof: [], not_checked: ['nothing'], left_open: [] })), /told the Assistant\. End your turn/)
     assert.match(text(await t.cp.call(M, 'ask', { question: 'Pay?' })), /nobody answers during this run/)
     assert.deepEqual(t.monitorReports, ['inbox-watch run:r1 done', 'inbox-watch run:r1 needs-decision'])
     const refused: any = await t.cp.rpc(M, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'worker_start', arguments: {} } })
@@ -205,9 +212,9 @@ test('worker tools: a done report is an event at once, with Left open; a stopped
     const w = (name: string, args: Record<string, unknown> = {}) => t.cp.call(W, name, args)
     assert.equal(text(await w('report', { state: 'working', text: 'on it' })), 'Recorded. Carry on.')
     assert.deepEqual(t.events(), []) // working is no news
-    assert.match(text(await w('done', { outcome: 'Dark theme added', left_open: [], links: ['/h/dev/app/shot.png'] })), /End your turn/)
+    assert.match(text(await w('done', { summary: 'Dark theme added', checks: [{ what: 'typecheck', command: 'npm run typecheck', result: 'pass', output: 'no errors' }], proof: [], not_checked: ['nothing'], left_open: [], links: ['/h/dev/app/shot.png'] })), /End your turn/)
     // No fleet tick needed.
-    assert.match(t.events()[0]!, / dark-theme reported: done: Dark theme added \(\/h\/dev\/app\/shot\.png\)\. Left open: none \[developer started by assistant\]$/)
+    assert.match(t.events()[0]!, / dark-theme reported: done: Dark theme added \(\/h\/dev\/app\/shot\.png\)\. Left open: none \| Proof: 1 check \(1 pass\), 0 files; not checked: nothing \(details: workers dark-theme\) \[developer started by assistant\]$/)
     await t.workers.watch()
     assert.equal(t.events().length, 1) // the tick doesn't tell it again
     assert.match(text(await w('brief')), /^# Dark theme\n\nAdd a dark theme\n\n## Your last report: done: Dark theme added/)
@@ -312,14 +319,14 @@ test('a runtime calls the tools through the stdio relay and POST /mcp; the app k
     send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } })
     send({ jsonrpc: '2.0', method: 'notifications/initialized' })
     send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-    send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'done', arguments: { outcome: 'All set', left_open: ['review (Sam)'] } } })
+    send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'done', arguments: { summary: 'All set', checks: [{ what: 'tests', result: 'pass', output: 'ok 3' }], proof: [], not_checked: ['nothing'], left_open: ['review (Sam)'] } } })
     send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'worker_stop', arguments: { worker: 'dark-theme' } } })
     for (let i = 0; i < 200 && answers.length < 4; i++) await new Promise((r) => setTimeout(r, 10))
     relay.stdin.end()
     assert.deepEqual(answers.map((x) => x.id), [1, 2, 3, 4])
     assert.equal(answers[0].result.serverInfo.name, 'limeade')
     assert.deepEqual(answers[1].result.tools.map((x: any) => x.name), ['report', 'ask', 'done', 'brief'])
-    assert.equal(answers[2].result.content[0].text, 'Recorded and told the Assistant. End your turn.')
+    assert.equal(answers[2].result.content[0].text, 'Recorded with its proof (1 check, 0 files) and told the Assistant. End your turn.')
     assert.equal(answers[3].result.isError, true)
     assert.match(t.events()[0]!, /dark-theme reported: done: All set\. Left open: review \(Sam\)/)
     assert.equal((await t.workers.list()).length, 1) // the worker couldn't stop itself

@@ -5,8 +5,8 @@ coding-agent **runtimes** (Claude Code, Codex, Gemini CLI, OpenCode, or any agen
 Agent Client Protocol) and local models in [Ollama](https://ollama.com).
 
 You talk to one **Assistant**. It does small things itself and hands bigger jobs to **workers**. A worker is
-a **role** (a `.md` file: who it is and how it works) + a **runtime** + a **model**. Workers report back,
-and the Assistant tells you what happened. **Monitors** run jobs on a schedule or when something changes.
+a **role** (a `.md` file: who it is and how it works) + a **runtime** + a **model**. A worker finishes with
+proof (the checks it ran, files, what it didn't check) that Limeade checks before the Assistant tells you. **Monitors** run jobs on a schedule or when something changes.
 
 Limeade runs as a small background service on macOS or Linux at `http://localhost:8797`, and installs as an
 app from the browser. Nothing in it phones home.

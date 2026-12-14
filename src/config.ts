@@ -32,6 +32,8 @@ export interface HubConfig {
   workersNotify: boolean
   /** More folders every agent Limeade runs may use besides its own (Claude Code's --add-dir). */
   agentAddDirs: string[]
+  /** Shared folders a worker's done may leave proof in, besides its own folder, worktree and /tmp/<worker> (PROOF_DIRS). */
+  proofDirs: string[]
   /** Empty: the first local model, else Claude. */
   defaultChatModel: string
   /** Browser sign-in through Cloudflare Access; null means the browser on this computer is the owner. */
@@ -98,6 +100,7 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     workerStuckMs: Number(env.FLEET_STUCK_SECS || 30 * 60) * 1000,
     workersNotify: env.WORKERS_NOTIFY === '1',
     agentAddDirs: list(env.AGENT_ADD_DIRS).map((d) => expandHome(d, home)),
+    proofDirs: list(env.PROOF_DIRS).map((d) => expandHome(d, home)),
     defaultChatModel: env.DEFAULT_CHAT_MODEL?.trim() ?? '',
     access: team && aud ? { team, aud, emails: list(env.ALLOWED_EMAILS) } : null,
     trustedHosts: list(env.TRUSTED_HOSTS).map((h) => h.toLowerCase()),

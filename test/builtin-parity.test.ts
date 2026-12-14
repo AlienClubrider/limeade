@@ -193,7 +193,7 @@ test("a moved-in session's reports after the scripts' watcher last looked are ne
     t.status('cc-late', '2026-12-03T11:00:00Z done: shipped')
     await t.workers.adopt!({ slug: 'cc-late', title: 'Late', folder: '/h/dev', session: '0b8f6a0e-1111-4222-8333-944455556666' })
     await t.workers.watch()
-    assert.match(t.events().at(-1)!, / cc-late reported: done: shipped \[worker started by assistant\]$/)
+    assert.match(t.events().at(-1)!, / cc-late reported: done: shipped \[no proof: reported with fleet status\] \[worker started by assistant\]$/)
   } finally {
     t.done()
   }

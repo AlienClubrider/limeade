@@ -1915,7 +1915,8 @@ function openWorker(summary, fromList = false) {
       h('div', { style: 'height:22px' }),
       w.lines.length ? [...w.lines].reverse().map((l) => h('div', { class: 'report' },
         h('div', { class: 'when' }, `${{ working: 'Working', paused: 'Paused', 'needs-decision': 'Needs you', blocked: 'Blocked', done: 'Done', failed: 'Failed' }[l.state] || l.state} · ${ago(l.at)}`),
-        h('div', { class: 'what' }, l.text))) : h('div', { class: 'meta' }, 'No reports yet.'),
+        h('div', { class: 'what' }, l.text),
+        proofLink(w, l))) : h('div', { class: 'meta' }, 'No reports yet.'),
       h('div', { style: 'height:10px' }),
       w.chatId ? h('button', { class: 'btn ghost wide', onclick: () => openChat(w.chatId) }, 'Open conversation') : null,
       w.chatId ? h('div', { style: 'height:10px' }) : null,
@@ -1923,6 +1924,46 @@ function openWorker(summary, fromList = false) {
       h('button', { class: 'btn danger wide', onclick: stop }, 'Stop worker'),
     )
   }, { fromList, route: ['worker', summary.id] })
+}
+
+// ---------- Proof on done: what a worker's done carried (checks, files, what it didn't check) ----------
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/** Under a done report: a quiet way into its proof, or a quiet "No proof" when it was written without any. */
+function proofLink(w, l) {
+  if (l.state !== 'done' || l.proof === undefined) return null
+  if (!l.proof) return h('div', { class: 'proof-none' }, 'No proof (reported with fleet status)')
+  const p = l.proof
+  const failed = p.checks.filter((c) => c.result !== 'pass').length
+  const text = [plural(p.checks.length, 'check') + (failed ? ` (${failed} failed)` : ''), plural(p.files.length, 'file')].join(' · ')
+  return h('button', { class: 'proof-link', onclick: () => openProof(w, l) }, h('span', {}, `Proof · ${text}`), svg(ICON.chevR))
+}
+
+/** A done's proof, one click under the worker: each check (the hub's own re-run said), the files, what wasn't checked. */
+function openProof(w, l) {
+  const p = l.proof
+  openPage((page) => {
+    page.classList.add('full-page')
+    page.append(pageBar('Proof', h('span', {}, `${w.title} · ${timeLabel(l.at)}`)),
+      h('div', { class: 'pagebody proof' },
+        h('div', { class: 'what' }, p.summary),
+        h('h3', {}, 'Checks'),
+        p.checks.map((c) => h('div', { class: 'proof-check' },
+          h('div', { class: 'line1' }, h('span', { class: `dot ${c.result === 'pass' ? 'on' : 'bad'}` }), h('span', { class: 't' }, c.what),
+            h('span', { class: 'res' }, c.result === 'pass' ? 'Pass' : 'Fail')),
+          c.command ? h('code', {}, c.command) : null,
+          c.rerunResult ? h('div', { class: 'meta' }, `Re-run by Limeade: ${c.rerunResult.ok ? 'passed' : c.rerunResult.timedOut ? 'timed out' : `exit ${c.rerunResult.exit}`} in ${Math.max(1, Math.round(c.rerunResult.ms / 1000))} s`) : null,
+          c.for ? h('div', { class: 'meta' }, `For item ${c.for}`) : null,
+          c.output ? h('pre', {}, c.output) : null)),
+        h('h3', {}, 'Files'),
+        p.files.length
+          ? p.files.map((f) => h('a', { class: 'proof-file', href: fileHref(f.path), onclick: (e) => { e.preventDefault(); openFile(fileHref(f.path)) } },
+            h('span', { class: 'name' }, f.path.split('/').at(-1)), h('span', { class: 'meta' }, f.path)))
+          : h('div', { class: 'meta' }, 'None; the checks\' output is the proof.'),
+        h('h3', {}, 'Not checked'),
+        h('ul', {}, p.notChecked.map((n) => h('li', {}, n)))))
+  }, { route: ['proof', w.id, l.at] })
 }
 
 // ---------- Monitors: recurring jobs the Assistant set up; each one a thread of its runs he can reply in ----------
@@ -3837,6 +3878,11 @@ const found = (p) => p.then((x) => x || null, () => null)
  */
 const REOPEN = {
   async worker([id], first) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorker(w, first && S.tab === 'workers')) },
+  async proof([id, at]) {
+    const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`))
+    const l = w?.lines.find((x) => x.at === at && x.proof)
+    return !!l && reopen(() => openProof(w, l))
+  },
   async chat([id], first) { const c = await found(api('GET', `/chats/${encodeURIComponent(id)}`)); return c && reopen(() => openChat(id, first && S.tab === 'chat')) },
   async monitor([id], first) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitor(m, first && S.tab === 'monitors')) },
   async 'monitor-details'([id]) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitorDetails(m)) },

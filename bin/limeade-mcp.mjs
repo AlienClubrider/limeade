@@ -29,7 +29,7 @@ async function relay(line) {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: line,
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(180_000), // a done may wait on its checks being re-run (120 s)
     })
     if (r.status === 202) return
     const body = await r.json().catch(() => null)

@@ -16,12 +16,16 @@ Notifications).
 A worker is an agent the Assistant starts for one job. The **Workers** page shows each one's last report;
 **Open conversation** lets you read along or answer. Only the Assistant starts, steers or stops workers.
 
+A worker ends with `done` and proof: what changed, the checks it ran, proof files and what it didn't check.
+Limeade's code checks it first (files exist, are the worker's, are new; checks marked `rerun` run again) and
+refuses a bad one. **Proof** under a done report shows it; a done sent with `fleet status` says "no proof".
+Shared proof folders: `PROOF_DIRS`.
+
 ## Monitors
 
 A monitor runs a job by itself on a schedule (`weekdays 07:30`) or when a check command's output changes.
 Ask the Assistant to set one up. Runs show on the **Monitors** page; only ones that fail or need you notify.
-A run can call the worker tools `done`, `ask` or `report` to tell the Assistant (that becomes its outcome);
-a quiet run calls none, and one that errors without reporting is told to the Assistant.
+A run tells the Assistant with `done`, `ask` or `report` (its outcome); a quiet run calls none.
 
 ## Roles, runtimes and models
 
@@ -40,8 +44,7 @@ combos. Ask the Assistant ("writers on the local model, Opus for hard work"), or
 - **MCP servers** (GitHub, a database): set up once on the **MCP** page, keys too, and shared by the runtimes.
 - **Local models**: add Ollama models on the **Local models** page. Ones that use tools run inside Claude
   Code or Codex; give Ollama a 32k context. Limeade never downloads a model by itself.
-- **Claude sign-in**: checked every 6 hours; you get one notification when it breaks. Monitors can use a
-  one-year background token from Claude Code's page. `limeade claude-sign-in help`.
+- **Claude sign-in**: checked every 6 hours; one notification when it breaks. `limeade claude-sign-in help`.
 
 ## Phone, settings and files
 
@@ -53,13 +56,12 @@ Settings are in `~/.config/limeade/limeade.env` (then `limeade restart`); chats,
 
 ## Under the hood
 
-- **Control-plane MCP**: the Assistant and every worker get Limeade's MCP server, `limeade`. Workers get `report`, `ask`, `done` and
-  `brief`; the Assistant gets tools for workers, its inbox, tasks, monitors, roles and runtimes. A worker
-  turn that ends without a report gets one nudge, then the Assistant hears it stopped without reporting. Runtimes without MCP use the `fleet` command.
+- **Control-plane MCP** (`limeade`): workers get `report`, `ask`, `done` and `brief`; the Assistant gets tools
+  for workers, inbox, tasks, monitors, roles and runtimes. A worker turn that ends without a report gets
+  one nudge, then the Assistant is told. Runtimes without MCP use the `fleet` command.
 - **Insights** (Settings › Debug): traces of every turn and job (time, tokens, context, checks, judge
   scores). `limeade insights help`.
-- **Playground**: try a role on a runtime and model in a sandboxed scratch folder, skills and MCP servers on
-  or off, and see its context and cost.
+- **Playground**: try a role, runtime and model in a sandboxed folder and see its context and cost.
 
 ## Developing Limeade
 

@@ -16,6 +16,8 @@ import type { StatusLine, WorkerSummary } from '../domain/workers.ts'
 import type { ControlCaller, ControlRecords, FleetLog, FleetRecords, StartWorker, WorkerReport } from '../ports.ts'
 import type { EngineView } from '../domain/roles.ts'
 import { displayFolder } from '../domain/places.ts'
+import { NO_PROOF, doneWhenItems, proofText, shapeProblems, type DoneInput, type ProofRecord } from '../domain/proof.ts'
+import { refusal, type ProofChecker, type ProofContext } from './proof.ts'
 import { HubError } from './conversations.ts'
 import type { RoleView } from './roles.ts'
 import type { AgentEntry, TestResult } from './agent-registry.ts'
@@ -72,7 +74,7 @@ export class ControlTokens {
 /** What the tools need from the workers (HubWorkers). */
 export interface ControlWorkers {
   list(): Promise<WorkerSummary[]>
-  get(id: string): Promise<{ id: string; title: string; state: string; engineLabel?: string; model: string; agent: string; dir: string; lines: StatusLine[]; reply: string; chatId: string } | null>
+  get(id: string): Promise<{ id: string; title: string; state: string; engineLabel?: string; model: string; agent: string; dir: string; lines: (StatusLine & { proof?: ProofRecord | null })[]; reply: string; chatId: string } | null>
   start(o: StartWorker): Promise<{ id: string; title: string; dir: string; model: string; engineLabel?: string; role?: string | null }>
   send(id: string, text: unknown): Promise<void>
   restart(id: string, text: unknown): Promise<void>
@@ -83,6 +85,8 @@ export interface ControlWorkers {
   isOpen(slug: string, chatId: string): boolean
   /** An open worker's chat id, or null. */
   chatOf(slug: string): string | null
+  /** What the proof check needs to know about an open worker (folder, start, brief). */
+  proofContext(slug: string): Promise<ProofContext | null>
 }
 
 /** What the monitor tools need (app/monitors.ts), with its own checks. */
@@ -97,6 +101,8 @@ export interface ControlMonitors {
   isOpen?(id: string, chatId: string): boolean
   /** A monitor's report through the worker tools: kept as the run's outcome, told to the Assistant when it needs it. */
   report?(id: string, chatId: string, r: WorkerReport): Promise<void>
+  /** What the proof check needs to know about this run (or thread): its folder and when it started. */
+  proofContext?(id: string, chatId: string): ProofContext | null
 }
 
 /** What the role tools need (app/roles.ts). */
@@ -132,6 +138,8 @@ export interface ControlPlaneDeps {
   relay: { node: string; script: string; hub: string }
   /** The Assistant's chat id. */
   assistantChat: string
+  /** Checks a done's proof (files, re-runs); without it only the shape is checked. */
+  proof?: ProofChecker | null
   now?: () => number
 }
 
@@ -139,6 +147,7 @@ const ONE_LINE = 240
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 const ok = (text: string): ToolResult => ({ text })
 const no = (text: string): ToolResult => ({ text, isError: true })
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 
 export class ControlPlane {
@@ -206,8 +215,12 @@ export class ControlPlane {
         await w.report(slug, { state: 'needs-decision', question: str(a.question), ...(Array.isArray(a.options) ? { options: a.options as string[] } : {}) })
         return ok('Asked. End your turn now; the answer comes as your next message.')
       case 'done': {
-        await w.report(slug, { state: 'done', outcome: str(a.outcome), leftOpen: a.left_open as string[], ...(Array.isArray(a.links) ? { links: a.links as string[] } : {}) })
-        return ok('Recorded and told the Assistant. End your turn.')
+        const ctx = await w.proofContext(slug)
+        if (!ctx) return no('This worker has been stopped')
+        const checked = await this.checkProof(a, ctx)
+        if (!checked.ok) return no(refusal(checked.problems))
+        await w.report(slug, { state: 'done', outcome: checked.record.summary, leftOpen: a.left_open as string[], ...(Array.isArray(a.links) ? { links: a.links as string[] } : {}), proof: checked.record })
+        return ok(`Recorded with its proof (${plural(checked.record.checks.length, 'check')}, ${plural(checked.record.files.length, 'file')}) and told the Assistant. End your turn.`)
       }
       case 'brief': {
         const b = await w.briefOf(slug)
@@ -220,6 +233,19 @@ export class ControlPlane {
       }
     }
     return no(`No tool ${name}`)
+  }
+
+  /** A done's proof, checked by the hub's code (shape only on a hub without a ProofChecker). */
+  private async checkProof(a: Record<string, unknown>, ctx: ProofContext) {
+    const input: DoneInput = {
+      summary: str(a.summary), checks: (a.checks ?? []) as DoneInput['checks'], proof: (a.proof ?? []) as string[],
+      not_checked: (a.not_checked ?? []) as string[], left_open: (a.left_open ?? []) as string[],
+    }
+    if (this.d.proof) return this.d.proof.check(input, ctx)
+    const problems = shapeProblems(input, doneWhenItems(ctx.brief))
+    return problems.length
+      ? { ok: false as const, problems }
+      : { ok: true as const, record: { at: this.iso(), summary: input.summary.replace(/\s+/g, ' ').trim(), checks: input.checks, files: [], notChecked: input.not_checked } }
   }
 
   // ---------- a monitor's tools (the worker's four) ----------
@@ -237,9 +263,14 @@ export class ControlPlane {
       case 'ask':
         await m.report(id, chatId, { state: 'needs-decision', question: str(a.question), ...(Array.isArray(a.options) ? { options: a.options as string[] } : {}) })
         return ok(run ? 'Asked the Assistant; nobody answers during this run. End it now.' : 'Asked the Assistant. Carry on with the user here.')
-      case 'done':
-        await m.report(id, chatId, { state: 'done', outcome: str(a.outcome), leftOpen: a.left_open as string[], ...(Array.isArray(a.links) ? { links: a.links as string[] } : {}) })
-        return ok(`Recorded and told the Assistant.${run ? ' End your turn.' : ''}`)
+      case 'done': {
+        const ctx = m.proofContext?.(id, chatId) ?? null
+        if (!ctx) return no('This monitor run has ended')
+        const checked = await this.checkProof(a, ctx)
+        if (!checked.ok) return no(refusal(checked.problems))
+        await m.report(id, chatId, { state: 'done', outcome: checked.record.summary, leftOpen: a.left_open as string[], ...(Array.isArray(a.links) ? { links: a.links as string[] } : {}), proof: checked.record })
+        return ok(`Recorded with its proof and told the Assistant.${run ? ' End your turn.' : ''}`)
+      }
       case 'brief': {
         const d = m.get(id)
         const last = d.runs.find((r) => r.status !== 'running')
@@ -264,7 +295,10 @@ export class ControlPlane {
           const reply = v.reply.length > 3000 ? `…${v.reply.slice(-3000)}` : v.reply
           return ok([
             `${v.title} (${v.id}): ${v.state}, ${v.engineLabel ? `${v.engineLabel} · ` : ''}${v.model}${v.agent ? ` as ${v.agent}` : ''}, in ${v.dir}`,
-            ...v.lines.map((l) => `  ${l.at} ${l.state}: ${l.text}`),
+            ...v.lines.flatMap((l) => [
+              `  ${l.at} ${l.state}: ${l.text}`,
+              ...(l.state !== 'done' || l.proof === undefined ? [] : l.proof ? ['    proof:', ...proofText(l.proof, '      ')] : [`    ${NO_PROOF}`]),
+            ]),
             ...(reply ? ['', 'Last reply:', reply] : []),
           ].join('\n'))
         }

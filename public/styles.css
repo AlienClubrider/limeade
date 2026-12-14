@@ -212,6 +212,23 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .meta { color: var(--faint); font-size: 14px }
 .report { margin-bottom: 16px } .report .when { color: var(--faint); font-size: 13px } .report .what { font-size: 15.5px; user-select: text }
 .job { font-size: 17px; font-weight: 500; line-height: 1.4; margin-bottom: 6px }
+/* Proof on done: a quiet link under a done report, and its page one click deeper. */
+.proof-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 0; background: none; border: 0; color: var(--muted); font: inherit; font-size: 13.5px; cursor: pointer }
+.proof-link svg { width: 14px; height: 14px }
+.proof-none { margin-top: 4px; color: var(--faint); font-size: 13px }
+.proof .what { font-size: 16px; line-height: 1.45; user-select: text }
+.proof h3 { margin: 22px 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em }
+.proof-check { padding: 10px 0; border-top: 1px solid var(--line) }
+.proof-check .line1 { display: flex; align-items: center; gap: 8px }
+.proof-check .t { flex: 1; font-size: 15px }
+.proof-check .res { color: var(--muted); font-size: 13px }
+.proof-check code { display: block; margin-top: 6px; font: 400 12.5px/1.45 'IBM Plex Mono', ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere }
+.proof-check .meta { margin-top: 4px; font-size: 13px }
+.proof-check pre { margin: 6px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto; background: var(--surface2); border-radius: 8px; font: 400 12px/1.45 'IBM Plex Mono', ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text }
+.proof-file { display: block; padding: 9px 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none }
+.proof-file .name { display: block; font-size: 15px }
+.proof-file .meta { display: block; font-size: 12.5px; overflow-wrap: anywhere }
+.proof ul { margin: 0; padding-left: 20px; color: var(--text); font-size: 15px; line-height: 1.5 }
 
 /* settings */
 .section { color: var(--faint); font-size: 12px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; padding: 18px 20px 6px }

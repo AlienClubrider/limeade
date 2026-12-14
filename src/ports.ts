@@ -235,6 +235,9 @@ export interface FleetRecords {
   quiet(): Promise<Set<string>>
   /** The implicit ack: the Assistant answered, restarted or stopped this worker, so its handed events are handled. */
   ackWorker(slug: string): Promise<void>
+  /** Proof on done: each proof a worker's done carried, with the status line it wrote (oldest first). */
+  addProof?(slug: string, r: import('./domain/proof.ts').ProofRecord): Promise<void>
+  proofs?(slug: string): Promise<import('./domain/proof.ts').ProofRecord[]>
 }
 
 export interface LocalModels {
@@ -610,7 +613,7 @@ export interface ControlCaller {
 export type WorkerReport =
   | { state: 'working' | 'paused' | 'blocked' | 'failed'; text: string }
   | { state: 'needs-decision'; question: string; options?: string[] }
-  | { state: 'done'; outcome: string; leftOpen: string[]; links?: string[] }
+  | { state: 'done'; outcome: string; leftOpen: string[]; links?: string[]; proof?: Omit<import('./domain/proof.ts').ProofRecord, 'line'> }
 
 /** HubWorkers.report: what a worker's report tool calls. Returns the status line written. */
 export interface WorkerReports {

@@ -13,6 +13,8 @@ import {
 import { NO_REPORT_EVENT, type CheckRunner, type EngineEvent, type MonitorStore, type MonitorThreads, type MonitorTurn, type MonitorTurnResult, type MonitorTurns, type WorkerReport } from '../ports.ts'
 import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 import { askLine, doneLine } from '../domain/control-tools.ts'
+import { proofLine } from '../domain/proof.ts'
+import type { ProofContext } from './proof.ts'
 import { endReason, noReportText, reportsToAssistant } from '../domain/fleet.ts'
 import { HubError } from './conversations.ts'
 import { isAuthFailure } from '../domain/claude-health.ts'
@@ -299,6 +301,17 @@ export class Monitors extends EventEmitter {
     return !!m.threadId && m.threadId === chatId
   }
 
+  /** What the proof check on a done needs: its folder and when this run (or the user's last word in its thread) started. */
+  proofContext(id: string, chatId: string): ProofContext | null {
+    if (!this.isOpen(id, chatId)) return null
+    const m = this.find(id)
+    const runId = chatId.startsWith('run:') ? chatId.slice(4) : null
+    const since = runId
+      ? m.runs.find((r) => r.id === runId)?.startedAt
+      : [...(this.d.threads?.messages(chatId) ?? [])].reverse().find((x) => x.role === 'user')?.at
+    return { slug: id, folder: m.cwd, startedAt: since ? Date.parse(since) || 0 : 0, brief: '' }
+  }
+
   /** A report from one of its sessions: a run keeps it as its outcome; one that needs him goes to the Assistant now. */
   async report(id: string, chatId: string, r: WorkerReport): Promise<void> {
     if (!this.isOpen(id, chatId)) throw new HubError(404, 'This monitor run has ended')
@@ -307,7 +320,8 @@ export class Monitors extends EventEmitter {
     if (!text) throw new HubError(400, 'Say something')
     const live = chatId.startsWith('run:') ? this.live.get(id) : undefined
     if (live && r.state !== 'working') live.reported = r
-    if (reportsToAssistant(r.state, text)) await this.tellAssistant(m, 'reported', `${r.state}: ${text}`, live?.runId)
+    const proof = r.state === 'done' && r.proof ? ` | ${proofLine({ ...r.proof, line: text })}` : ''
+    if (reportsToAssistant(r.state, text)) await this.tellAssistant(m, 'reported', `${r.state}: ${text}${proof}`, live?.runId)
   }
 
   private async tellAssistant(m: Monitor, kind: string, text: string, runId?: string) {

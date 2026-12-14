@@ -8,6 +8,7 @@ import { ackWorker, parseEventLine, parseFleetMode, type FleetMode } from '../do
 import { parseStatus, type StatusLine } from '../domain/workers.ts'
 import type { ChatStore, ControlRecords, FleetLog, FleetModeStore, FleetRecords, InboxStore, KeyValue, Notice, NoticeLog } from '../ports.ts'
 import type { InboxItem } from '../domain/inbox.ts'
+import type { ProofRecord } from '../domain/proof.ts'
 
 async function writeAtomic(path: string, data: string): Promise<void> {
   await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 })
@@ -187,6 +188,24 @@ export class FleetDir implements FleetLog, FleetModeStore, FleetRecords, Control
     await fs.mkdir(join(this.dir, 'status'), { recursive: true, mode: 0o700 })
     await fs.appendFile(join(this.dir, 'status', `${slug}.status`), `${line.at} ${line.state}: ${line.text}\n`, { mode: 0o600 })
     return line
+  }
+
+  /** proof/<slug>.jsonl: one line per done that carried proof. */
+  async addProof(slug: string, r: ProofRecord): Promise<void> {
+    if (!SAFE_ID.test(slug)) throw new Error('bad worker name')
+    await fs.mkdir(join(this.dir, 'proof'), { recursive: true, mode: 0o700 })
+    await fs.appendFile(join(this.dir, 'proof', `${slug}.jsonl`), `${JSON.stringify(r)}\n`, { mode: 0o600 })
+  }
+
+  async proofs(slug: string): Promise<ProofRecord[]> {
+    if (!SAFE_ID.test(slug)) return []
+    return ((await readText(join(this.dir, 'proof', `${slug}.jsonl`))) ?? '').split('\n').flatMap((l) => {
+      try {
+        return l.trim() ? [JSON.parse(l) as ProofRecord] : []
+      } catch {
+        return []
+      }
+    })
   }
 
   async setCursor(seq: number): Promise<void> {

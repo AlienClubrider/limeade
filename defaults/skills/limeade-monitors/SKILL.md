@@ -52,7 +52,7 @@ The run starts from nothing, so the brief must stand alone:
 - **Where results go** if it makes something (a file path), so the user can find it.
 - **How to end**: each run has Limeade's worker tools (`done`, `ask`, `report`), and the brief should say which to use when:
   - nothing worth telling: no tool, just a last line `SUMMARY: <one line>`. Stays quiet.
-  - `done` (outcome, left_open): it found something the Assistant should hear about or act on.
+  - `done` (summary, one check with its output, not_checked, left_open; proof files if it made any): it found something the Assistant should hear about or act on. Limeade checks the proof before recording it.
   - `ask`: the user must decide something (nobody answers during the run, so it ends there).
   - `report` failed or blocked: it couldn't do the job.
   Runtimes without the tools end with `NEEDS-YOU: …` or `FAILED: …` instead.

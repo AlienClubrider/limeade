@@ -97,7 +97,7 @@ test('a worker reports done with fleet status; the Assistant is woken with the e
     await t.workers.watch()
     const events = readFileSync(join(t.dir, 'events.log'), 'utf8').trim().split('\n')
     assert.equal(events.length, 1)
-    assert.match(events[0]!, /^1 \S+Z dark-theme reported: done: dark theme added, tests pass \[developer started by assistant\]$/)
+    assert.match(events[0]!, /^1 \S+Z dark-theme reported: done: dark theme added, tests pass \[no proof: reported with fleet status\] \[developer started by assistant\]$/)
     assert.equal(await t.c.checkFleet(), true)
     await idle(t.c, 'assistant')
     const wake = t.calls.at(-1)!
@@ -208,7 +208,7 @@ test("a worker's news goes to the Assistant, naming its role; a parent in the re
     assert.equal((t.c.get(d.chatId).worker as any).parent, undefined)
     await idle(t.c, d.chatId)
     await t.workers.watch()
-    assert.match(readFileSync(join(t.dir, 'events.log'), 'utf8'), / fmt-tests reported: done: all 4 items \[developer started by assistant\]\n$/)
+    assert.match(readFileSync(join(t.dir, 'events.log'), 'utf8'), / fmt-tests reported: done: all 4 items \[no proof: reported with fleet status\] \[developer started by assistant\]\n$/)
     assert.ok(t.calls.every((c) => !c.prompt.startsWith('[fleet event]') || !c.env?.FLEET_SLUG), 'no worker is woken with another worker\'s news')
   } finally {
     t.done()

@@ -29,12 +29,22 @@ export const WORKER_TOOLS: readonly ToolDef[] = [
   },
   {
     name: 'done',
-    description: 'The job is finished: the outcome, where to see it, and what is left open (empty list for none). Call again after a follow-up.',
+    description: 'Job finished, with proof. The hub checks it (files, re-runs) before recording; if refused, fix and call again.',
     inputSchema: obj({
-      outcome: str('One line: what you did.'),
+      summary: str('What changed, plainly.'),
+      checks: {
+        type: 'array', description: 'Checks you ran (1+).',
+        items: obj({
+          what: str('What it checks.'), command: str('Command.'), result: { type: 'string', enum: ['pass', 'fail'] },
+          output: str('Output excerpt.'), for: str('Done-when item(s): "1", "2,3".'),
+          rerun: { type: 'boolean', description: 'Hub re-runs command (no shell, 120 s); failing refuses done.' }, cwd: str('Re-run folder.'),
+        }, ['what', 'result']),
+      },
+      proof: strs('Proof file paths, made since you started, in your folder, worktree, /tmp/<you> or a shared folder. [] if a check has output.'),
+      not_checked: strs('What you did not check, or ["nothing"]. A skipped Done-when item: "3: why".'),
       left_open: strs('Each unfinished or waiting item and who it waits on; [] for none.'),
       links: strs('Links or full paths to what you made.'),
-    }, ['outcome', 'left_open']),
+    }, ['summary', 'checks', 'proof', 'not_checked', 'left_open']),
   },
   { name: 'brief', description: 'Your brief, your last message from the Assistant and your last report.', inputSchema: obj({}) },
 ]
@@ -124,6 +134,7 @@ export function argProblem(def: ToolDef, args: unknown): string | null {
     if (!p) return `unknown argument ${k}`
     if (v === undefined || v === null) continue
     if (p.type === 'string' && typeof v !== 'string') return `${k} must be text`
+    if (p.type === 'boolean' && typeof v !== 'boolean') return `${k} must be true or false`
     if (p.type === 'integer' && (!Number.isInteger(v) || (p.minimum !== undefined && (v as number) < p.minimum))) return `${k} must be a whole number`
     if (p.type === 'array' && p.items?.type === 'object') {
       if (!Array.isArray(v)) return `${k} must be a list`
