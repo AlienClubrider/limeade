@@ -4,6 +4,15 @@
 /** The line that says Limeade keeps a skill up to date; deleting it keeps the user's own changes. */
 export const KEPT_UP_TO_DATE = '<!-- Limeade keeps this skill up to date.'
 
+/** The line that says Limeade keeps a shipped role (defaults/roles) up to date; deleting it makes the role the user's. */
+export const ROLE_KEPT_UP_TO_DATE = '<!-- Limeade keeps this role up to date.'
+
+/** Whether to write a shipped role: none installed yet, or Limeade's own copy that's out of date. */
+export function shouldWriteRole(installed: string | null, shipped: string): boolean {
+  if (installed === null) return true
+  return installed.includes(ROLE_KEPT_UP_TO_DATE) && installed !== shipped
+}
+
 /** A shipped skill with this install's `limeade` command in place of {{limeade}}. */
 export function renderSkill(text: string, command: string): string {
   return text.replaceAll('{{limeade}}', command)

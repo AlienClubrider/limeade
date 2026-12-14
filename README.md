@@ -35,7 +35,9 @@ Open **Settings** (the gear):
 2. **Notifications**: turn them on for this browser.
 
 Then say hello on the **Assistant** page. A new install gets a default Assistant role in Claude Code and
-Codex (unless you already have one). Pick its model with the chip under the message box.
+Codex (unless you already have one), and a **designer** role for UI work (with Anthropic's `frontend-design`
+skill; it also uses [impeccable](https://impeccable.style) when installed). Pick the Assistant's model with the
+chip under the message box.
 
 Optional: add MCP servers on the **MCP** page, and local models on the **Local models** page.
 

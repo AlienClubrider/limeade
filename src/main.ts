@@ -48,6 +48,7 @@ import { ASSISTANT_ID } from './domain/chat.ts'
 import { DEFAULT_ASSISTANT_MODEL, parseModelId } from './domain/models.ts'
 import { displayFolder } from './domain/places.ts'
 import { launcherScript, renderSkill, shellWord } from './domain/bundled-skills.ts'
+import { SHIPPED_ROLE_COMBOS } from './domain/shipped-roles.ts'
 import { fleetDirProblem, parseOwnerMark, sharedOwner } from './domain/shared-owner.ts'
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
@@ -292,6 +293,7 @@ const agents = new Agents({
     if (agent === 'codex' && ownsShared) quietCodex(cfg.codexHome ?? join(home, '.codex'))
     defaultAssistant()
     bundledSkills()
+    shippedRoles()
   },
 })
 await agents.load()
@@ -507,6 +509,24 @@ const roles = fl.kind === 'builtin'
       runs: new JsonDoc(join(stateDir, 'runs.json')),
     })
   : null
+
+// Roles that ship with Limeade (defaults/roles), into every installed agent when none has one by that id,
+// and kept up to date while they're still Limeade's own; one the user made theirs is never replaced. A role
+// that's new here also gets its starting runtime+model combos (src/domain/shipped-roles.ts).
+function shippedRoles() {
+  if (!ownsShared) return
+  const dir = new URL('../defaults/roles/', import.meta.url)
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('.md'))) {
+    const id = file.slice(0, -3)
+    void shared.installRole(id, readFileSync(new URL(file, dir), 'utf8'))
+      .then(async (did) => {
+        if (did) console.log(`role ${id} ${did === 'added' ? 'added' : 'brought up to date'}`)
+        if (did === 'added' && roles) await roles.seedCombos(id, SHIPPED_ROLE_COMBOS[id] ?? [])
+      })
+      .catch((err) => console.error(`role ${id}: ${(err as Error).message}`))
+  }
+}
+shippedRoles()
 
 const workers = fl.kind === 'scripts'
   ? new FleetWorkers({ claudeDir: fl.claudeDir, forgetBin: fl.forgetBin, machine: cfg.machineName })

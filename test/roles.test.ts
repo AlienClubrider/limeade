@@ -227,3 +227,24 @@ test('roles and the Toolbox list show even when an engine\'s MCP list fails, say
   assert.deepEqual([items.agent.map((i) => i.id), items.mcp, items.problems], [['writer'], [], ["Claude Code's MCP servers can't be read: codex mcp list failed", "Codex's MCP servers can't be read: codex mcp list failed"]])
   assert.deepEqual(await sc.agents(), [{ id: 'writer', name: 'writer', description: 'Writes', has: 'claude' }])
 })
+
+test("a shipped role's starting combos go in only when it has no menu, runnable ones first", async () => {
+  const dir = tempDir('roles-seed')
+  const menus = new JsonDoc<{ roles: Record<string, { combos: { engine: string; model: string; note?: string }[] }> }>(join(dir, 'roles.json'))
+  const noCodex = { claude: agents.claude, codex: { installed: false, signedIn: false } }
+  const roles = new Roles({
+    models: async () => ({ groups: groups(), agents: noCodex }),
+    roles: async () => [{ id: 'designer', name: 'designer', description: 'Designs', has: 'claude' }],
+    menus,
+    runs: new JsonDoc(join(dir, 'runs.json')),
+  })
+  const { SHIPPED_ROLE_COMBOS } = await import('../src/domain/shipped-roles.ts')
+  const shipped = [...SHIPPED_ROLE_COMBOS.designer!].reverse()
+  assert.equal(await roles.seedCombos('designer', shipped), true)
+  assert.deepEqual((await roles.get('designer')).combos.map((x) => [x.engine, x.available]), [['claude', true], ['codex', false]])
+  // A menu the user set (or cleared to one combo) is theirs.
+  await roles.setCombos('designer', [{ engine: 'claude', model: 'claude:sonnet' }])
+  assert.equal(await roles.seedCombos('designer', shipped), false)
+  assert.deepEqual(roles.menu('designer'), [{ engine: 'claude', model: 'claude:sonnet' }])
+  rmSync(dir, { recursive: true, force: true })
+})

@@ -5,8 +5,7 @@
 ## The Assistant and chats
 
 The **Assistant** page is one long conversation. It does small things itself, hands bigger jobs to
-workers and tells you when they finish or need you. Pick its model with the chip under the message box.
-**Chats** are your own conversations with any model, in a folder you pick.
+workers and tells you when they finish or need you. Pick its model with the chip under the message box. **Chats** are your own conversations with any model, in a folder you pick.
 
 The shield chip sets when an agent asks you first. Approvals show as cards and as notifications (Settings ›
 Notifications).
@@ -18,20 +17,21 @@ A worker is an agent the Assistant starts for one job. The **Workers** page show
 
 A worker ends with `done` and proof: what changed, the checks it ran, proof files and what it didn't check.
 Limeade's code checks it first (files exist, are the worker's, are new; checks marked `rerun` run again) and
-refuses a bad one. **Proof** under a done report shows it; a done sent with `fleet status` says "no proof".
+refuses a bad one. **Proof** under a done report shows it.
 Shared proof folders: `PROOF_DIRS`.
 
 ## Monitors
 
 A monitor runs a job by itself on a schedule (`weekdays 07:30`) or when a check command's output changes.
-Ask the Assistant to set one up. Runs show on the **Monitors** page; only ones that fail or need you notify.
+Ask the Assistant for one. Runs show on the **Monitors** page; only ones that fail or need you notify.
 A run tells the Assistant with `done`, `ask` or `report` (its outcome); a quiet run calls none.
 
 ## Roles, runtimes and models
 
 A worker is a **role** + a **runtime** + a **model**, fixed for the whole job.
 
-- **Role**: a `.md` file (the **Roles** page): who the worker is and how it works.
+- **Role**: a `.md` file (the **Roles** page): who the worker is and how it works. Limeade ships a
+  **designer** (Opus by default); delete its first comment line to keep your own edits.
 - **Runtime**: what runs it: Claude Code, Codex, or any agent that speaks ACP (Gemini CLI, OpenCode).
   Agents without ACP connect through an adapter plugin.
 - **Model**: `claude:opus`, a Codex model, `local:<name>` (Ollama) or `agent:<runtime>:<model>`.

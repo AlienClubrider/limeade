@@ -114,6 +114,20 @@ export class Roles extends EventEmitter {
     }
   }
 
+  /**
+   * A shipped role's starting menu, only when it has none yet (one the user set or cleared is theirs). The
+   * combos this computer can run now go first, so the default works on an install with only one runtime.
+   */
+  async seedCombos(id: string, combos: readonly Combo[]): Promise<boolean> {
+    if (!combos.length || this.d.menus.read()?.roles[id]) return false
+    const c = await this.catalog().catch(() => null)
+    const ok = (x: Combo) => !c || !comboProblem(x, c)
+    const menu = [...combos.filter(ok), ...combos.filter((x) => !ok(x))].map((x) => ({ ...x }))
+    this.d.menus.write({ roles: { ...(this.d.menus.read()?.roles ?? {}), [id]: { combos: menu } } })
+    this.emit('roles', {})
+    return true
+  }
+
   // ---------- the run log ----------
 
   private allRuns(): Run[] {

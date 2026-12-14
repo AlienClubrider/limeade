@@ -7,7 +7,7 @@ import {
   SIDES, codexCannot, maskLiterals, unmaskLiterals, describeMcp, frontmatter, keysUsed, liftKeys, pairUp, personaFromMarkdown, personaMarkdown, sameMcp, samePersona,
   sideName, stepFor, validId, whoHas, type Found, type Kind, type McpServer, type Pair, type Side, type Step,
 } from '../domain/shared-config.ts'
-import { KEPT_UP_TO_DATE, shouldWriteSkill } from '../domain/bundled-skills.ts'
+import { KEPT_UP_TO_DATE, ROLE_KEPT_UP_TO_DATE, shouldWriteRole, shouldWriteSkill } from '../domain/bundled-skills.ts'
 import type { AgentShelf, FoundAgent, FoundSkill, KeyStore } from '../ports.ts'
 
 export interface ListItem {
@@ -268,6 +268,31 @@ export class SharedConfig {
       wrote.push(side)
     }
     return wrote
+  }
+
+  /**
+   * A role that ships with Limeade (defaults/roles), for every installed agent: added when none has one by
+   * that id, and brought up to date while every copy is still Limeade's own (it keeps Limeade's line). A copy
+   * that's the user's own is never touched. Returns what it did.
+   */
+  async installRole(id: string, markdown: string): Promise<'added' | 'updated' | null> {
+    const installed = SIDES.filter((s) => this.shelves[s].installed())
+    if (!installed.length) return null
+    const copies = await Promise.all(SIDES.map(async (s) => (await this.shelves[s].agents()).find((a) => a.id === id && !a.plugin)))
+    const have = copies.filter((a): a is FoundAgent => !!a)
+    const persona = personaFromMarkdown(id, markdown)
+    if (have.length) {
+      if (have.some((a) => !(a.markdown ?? a.persona.instructions).includes(ROLE_KEPT_UP_TO_DATE))) return null
+      const stale = SIDES.some((s, i) => {
+        if (!installed.includes(s)) return false
+        const a = copies[i]
+        if (!a) return true
+        return a.markdown !== undefined ? shouldWriteRole(a.markdown, markdown) : !samePersona(a.persona, persona)
+      })
+      if (!stale) return null
+    }
+    for (const side of installed) await this.shelves[side].writeAgent(id, persona, side === 'claude' ? markdown : undefined)
+    return have.length ? 'updated' : 'added'
   }
 
   /**

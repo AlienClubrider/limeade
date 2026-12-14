@@ -11,7 +11,7 @@ import { Bin, ClaudeShelf, CodexShelf } from '../src/adapters/agent-shelves.ts'
 import { KeyFile } from '../src/adapters/agent-keys.ts'
 import { McpKeys } from '../src/adapters/mcp-keys.ts'
 import { SharedConfig } from '../src/app/shared-config.ts'
-import { KEPT_UP_TO_DATE, launcherScript, renderSkill, shellWord, shouldWriteSkill } from '../src/domain/bundled-skills.ts'
+import { KEPT_UP_TO_DATE, ROLE_KEPT_UP_TO_DATE, launcherScript, renderSkill, shellWord, shouldWriteSkill } from '../src/domain/bundled-skills.ts'
 import { onPath } from '../src/adapters/acp-turns.ts'
 import { tempDir } from './fixtures/temp-dir.ts'
 
@@ -381,4 +381,50 @@ test('the launcher runs this install’s CLI with its hub, and quotes paths with
   assert.match(s, /exec \/opt\/node\/bin\/node '\/My Apps\/limeade\/bin\/limeade\.mjs' "\$@"/)
   assert.equal(shellWord("it's"), `'it'\\''s'`)
   assert.ok(shouldWriteSkill(null, 'x'))
+})
+
+test('a shipped role is added on a fresh install, kept up to date, and a role the user already has is never touched', async () => {
+  const shipped = readFileSync(new URL('../defaults/roles/designer.md', import.meta.url), 'utf8')
+  const home = fakeHome()
+  const { sc } = await both(home, join(home, 'no-codex'))
+  const file = join(home, '.claude/agents/designer.md')
+  assert.equal(await sc.installRole('designer', shipped), 'added')
+  assert.equal(readFileSync(file, 'utf8'), shipped)
+  assert.ok((await sc.agents()).some((a) => a.id === 'designer'))
+  // Other runtimes get the same instructions.
+  assert.match((await sc.instructions('designer'))!, /You are the user's product designer/)
+  // Same again: nothing written. A newer Limeade: brought up to date.
+  assert.equal(await sc.installRole('designer', shipped), null)
+  const newer = shipped.replace('Taste (', 'Taste, newer (')
+  assert.equal(await sc.installRole('designer', newer), 'updated')
+  assert.equal(readFileSync(file, 'utf8'), newer)
+  // Made theirs (Limeade's line taken out): never replaced.
+  const mine = newer.replace(/^<!-- Limeade keeps.*\n/m, '') + '\nMy note.\n'
+  writeFileSync(file, mine)
+  assert.equal(await sc.installRole('designer', shipped), null)
+  assert.equal(readFileSync(file, 'utf8'), mine)
+})
+
+test("a user's own role with a shipped role's name is left exactly as it is", async () => {
+  const shipped = readFileSync(new URL('../defaults/roles/designer.md', import.meta.url), 'utf8')
+  const home = fakeHome()
+  const { sc } = await both(home, join(home, 'no-codex'))
+  const own = '---\nname: designer\ndescription: my designer\nmodel: opus\n---\n\nMy own designer.\n'
+  mkdirSync(join(home, '.claude/agents'), { recursive: true })
+  writeFileSync(join(home, '.claude/agents/designer.md'), own)
+  assert.equal(await sc.installRole('designer', shipped), null)
+  assert.equal(readFileSync(join(home, '.claude/agents/designer.md'), 'utf8'), own)
+})
+
+test('the shipped roles are generic, kept up to date and load only the skills Limeade ships or says how to get', () => {
+  const dir = new URL('../defaults/roles/', import.meta.url)
+  const files = readdirSync(dir).filter((f) => f.endsWith('.md'))
+  assert.ok(files.includes('designer.md'))
+  for (const f of files) {
+    const text = readFileSync(new URL(f, dir), 'utf8')
+    assert.doesNotMatch(text, /homelab|\d+\.\d+\.\d+\.\d+|\.com\b|\/home\/|\/Users\/|~\//i)
+    const p = personaFromMarkdown(f.slice(0, -3), text)
+    assert.equal(p.name, f.slice(0, -3))
+    assert.ok(p.description && text.includes(ROLE_KEPT_UP_TO_DATE))
+  }
 })
