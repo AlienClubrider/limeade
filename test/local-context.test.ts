@@ -219,3 +219,13 @@ test('the Assistant hands off at three quarters of its window, and never on an u
   assert.equal(nearlyFull(75_000, 100_000), true)
   assert.equal(nearlyFull(5, 0), false)
 })
+
+test("a local model's fresh agent session gets the recent messages in its prompt; a plain chat gets them as history", async () => {
+  const agent = engine()
+  const chat = engine()
+  const turns = new LocalTurns({ withTools: agent, chatOnly: chat, usesTools: async (m) => m !== 'tiny-1b' })
+  await turns.run(req({ prompt: 'what did you say?', recap: '(recent)\n\n' }))
+  assert.equal(agent.calls[0]!.prompt, '(recent)\n\nwhat did you say?')
+  await turns.run(req({ model: 'tiny-1b', prompt: 'what did you say?', recap: '(recent)\n\n' }))
+  assert.equal(chat.calls[0]!.prompt, 'what did you say?')
+})

@@ -15,8 +15,10 @@ export class LocalTurns implements TurnEngine {
   async run(req: TurnRequest): Promise<TurnResult> {
     const turn = async () => {
       if (req.plainChat || !(await this.o.usesTools(req.model))) return this.o.chatOnly.run(req)
-      if (!this.o.fit) return this.o.withTools.run(req)
-      const plan = await this.o.fit.plan(req)
+      // An agent session: it keeps no history of ours, so a fresh one is told the conversation in its prompt.
+      const agentReq = req.recap ? { ...req, prompt: req.recap + req.prompt } : req
+      if (!this.o.fit) return this.o.withTools.run(agentReq)
+      const plan = await this.o.fit.plan(agentReq)
       if ('error' in plan) return { text: '', sessionId: req.sessionId, error: plan.error }
       // A reply that opens with "{" may be the server's refusal passed on as text: held until the turn ends,
       // so a refusal shows as the plain error alone, not as raw JSON before it.

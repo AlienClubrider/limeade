@@ -55,6 +55,8 @@ import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers } from './app/workers.ts'
 import { owedHeader } from './domain/owed.ts'
+import { openItemLines } from './domain/carry-over.ts'
+import { parseBacklog } from './domain/backlog.ts'
 import { ControlPlane, ControlTokens } from './app/control-plane.ts'
 import { ProofChecker } from './app/proof.ts'
 import { runCheck } from './adapters/check-runner.ts'
@@ -500,6 +502,13 @@ const conversations = new Conversations({
   workersNotify: cfg.workersNotify,
   traces,
   monitorPrimer: (id): string | null => monitors.primer(id),
+  // What a fresh Assistant session is told besides its recent messages: its handoff note and open items.
+  handoffNote: async () => {
+    if (!fl.handoff) return null
+    const at = statSync(fl.handoff, { throwIfNoEntry: false })?.mtime
+    return at ? { path: displayFolder(home, fl.handoff), text: await readFile(fl.handoff, 'utf8'), at: at.toISOString() } : null
+  },
+  openItems: async (): Promise<string[]> => openItemLines(parseBacklog(await fleet.backlog()), await workers.list()),
   // How the Assistant reaches its workers, as it's told in its instructions.
   fleetNotes: fl.kind === 'builtin'
     ? { kind: 'builtin', handoff: fl.handoff ? displayFolder(home, fl.handoff) : null }

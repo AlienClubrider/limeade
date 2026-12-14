@@ -111,6 +111,11 @@ export interface TurnRequest {
   /** Local models: a plain chat (no agent, tools or folder), even with a model that can call tools. */
   plainChat?: boolean
   /**
+   * Local models starting a session in a chat that already has a conversation: the recent messages, as text
+   * to put before the prompt when the turn runs as an agent (a plain chat sends `history` as messages instead).
+   */
+  recap?: string
+  /**
    * Local models on Codex, for a small context window: start with only what a conversation needs (no skill
    * catalog, MCP servers, web search, subagents, goals, or the sandbox and collaboration notes).
    */

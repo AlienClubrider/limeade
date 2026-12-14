@@ -4,10 +4,11 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import {
-  ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, handoverPrompt, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
+  ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
 import { eventMarker, eventsToWake, isHandled, noticeKindFor, noticeTitle, parseEventLine, stillUnhandled, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
+import { CARRY_BUDGET, CARRY_BUDGET_LOCAL, carryOverText, type HandoffNote } from '../domain/carry-over.ts'
 import { DEFAULT_ASSISTANT_MODEL, agentLabel, agentOfEngine, historyFor, isAgent, parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
 import { questionLine, readNeeds, reaskPrompt, type InboxItem } from '../domain/inbox.ts'
 import { MAX_FILE_BYTES, attachmentIds, type Attachment, type StoredAttachment } from '../domain/attachments.ts'
@@ -234,6 +235,10 @@ interface Deps {
   traces?: TraceCollector | null
   /** A monitor thread's opening when its latest run's session can't be carried on: the monitor's job and last runs. */
   monitorPrimer?: (monitorId: string) => string | null
+  /** The Assistant's handoff note (none written: null), carried into its fresh sessions with its recent messages. */
+  handoffNote?: () => Promise<HandoffNote | null>
+  /** The Assistant's open items (jobs not done, live workers), one line each, for its fresh sessions. */
+  openItems?: () => Promise<string[]>
   now?: () => Date
 }
 
@@ -953,24 +958,40 @@ export class Conversations extends EventEmitter {
       // Everything before this turn's own message (later queued messages aren't history yet).
       const upTo = userMessageId ? chat.messages.findIndex((m) => m.id === userMessageId) : chat.messages.length
       const history = chat.messages.slice(0, upTo < 0 ? chat.messages.length : upTo).filter((m) => m.role === 'user' || m.role === 'assistant')
-      // The other agent's session is no use to this one: start a new one that's told what was said (the
-      // Assistant less of it: its thread is long, and its handoff carries the rest).
+      // The other agent's session is no use to this one: start a new one that's told what was said.
       const sessionAgent = chat.sessionAgent ?? 'claude'
       const handover = sessionAgent !== agent
       const session = handover ? null : chat.claudeSession
       const fleet = this.d.fleetNotes
       // A monitor's thread that can't carry on its run's session starts one told the job and its last runs.
       const primer = chat.monitor ? this.d.monitorPrimer?.(chat.monitor.id) ?? null : null
-      const firstPrompt = handover ? handoverPrompt(history, prompt, this.labelOf(sessionAgent), ...(isAssistant ? [20, 1500] : [])) : prompt
+      // A session started in a chat that already has a conversation (a swap: context full, a new session asked
+      // for, a lost session, another runtime) is told it from the hub's record, word for word, and the
+      // Assistant its handoff note and open items. A local model gets it through the engine, which sends a
+      // plain chat's history as messages of its own.
+      const local = parsed?.engine === 'local'
+      // (A monitor's thread has its own: the primer, its job and last runs.)
+      const swapped = !primer && history.some((m) => m.role === 'assistant' && m.text.trim())
+      const carry = async () => {
+        if (!swapped) return { recap: '', note: null }
+        const [note, items] = isAssistant
+          ? await Promise.all([this.d.handoffNote?.().catch(() => null) ?? null, this.d.openItems?.().catch(() => []) ?? []])
+          : [null, []]
+        const recap = carryOverText({ history, ...(handover ? { from: this.labelOf(sessionAgent) } : {}), budget: local ? CARRY_BUDGET_LOCAL : CARRY_BUDGET, handoff: note, openItems: items })
+        return { recap, note }
+      }
       const opening = (p: string) => (primer ? `${primer}\n\n${p}` : p)
       trace.tap = this.traceTurn(chat, { key: replyId, at: trace.at, agent, model: parsed.name, source, events, promptId: userMessageId ?? null, asked: source === 'chat' ? said : null, sessionId: session })
       // Limeade's own tools for this session: the Assistant's, or this worker's or monitor's (none for plain chats).
       // A monitor's thread gets the worker's four, as that monitor.
       const caller: ControlCaller | null = isAssistant ? { kind: 'assistant', slug: 'assistant' } : chat.worker ? { kind: 'worker', slug: chat.worker.slug } : chat.monitor ? { kind: 'monitor', slug: chat.monitor.id, chatId: chat.id } : null
       const controlPlane = caller ? this.d.limeadeServer?.(caller) ?? null : null
-      const attempt = (sessionId: string | null) =>
-        engine.run({
-          prompt: sessionId ? prompt : isAssistant ? freshStart(fleet, !!controlPlane) + firstPrompt : opening(firstPrompt),
+      const attempt = async (sessionId: string | null) => {
+        const { recap, note } = sessionId ? { recap: '', note: null } : await carry()
+        const firstPrompt = local ? prompt : recap + prompt
+        return engine.run({
+          prompt: sessionId ? prompt : isAssistant ? freshStart(note && fleet ? { ...fleet, handoff: null } : fleet, !!controlPlane) + firstPrompt : opening(firstPrompt),
+          ...(local && recap ? { recap } : {}),
           ...(attachments.length ? { attachments } : {}),
           history: historyFor(parsed.engine, history),
           model: parsed.name,
@@ -1000,6 +1021,7 @@ export class Conversations extends EventEmitter {
           onSteerable: (steer) => this.steers.set(id, steer),
           onSteerReturned: (messageId) => void this.requeueSteered(id, messageId),
         })
+      }
       const result = await attempt(session)
       const lost = result.sessionLost && !this.closing
       if (lost) this.kept.delete(id)

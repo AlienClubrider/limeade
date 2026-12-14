@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Conversations, HANDED_OFF, RESTARTED, WORKER_CLI_NOTE, WORKER_NOTE, assistantNote, freshStart, handoffPrompt, type FleetNotes } from '../src/app/conversations.ts'
 import type { Chat } from '../src/domain/chat.ts'
+import type { HandoffNote } from '../src/domain/carry-over.ts'
 import type { FleetMode } from '../src/domain/fleet.ts'
 import type { ChatStore, ControlCaller, LimeadeServerFor, Notice, NoticeLog, OneShot, TurnEngine, TurnRequest, TurnResult } from '../src/ports.ts'
 
@@ -55,7 +56,7 @@ const fakeFolders = {
   search: async () => [],
 }
 
-function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null; workersNotify?: boolean; limeadeServer?: LimeadeServerFor } = {}) {
+function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null; workersNotify?: boolean; limeadeServer?: LimeadeServerFor; handoffNote?: () => Promise<HandoffNote | null>; openItems?: () => Promise<string[]> } = {}) {
   const store = new MemStore()
   const inbox = new MemInbox()
   const notices = new MemNotices()
@@ -82,6 +83,8 @@ function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngi
     fleetNotes: opts.fleetNotes === undefined ? SCRIPTS : opts.fleetNotes,
     ...(opts.workersNotify ? { workersNotify: true } : {}),
     ...(opts.limeadeServer ? { limeadeServer: opts.limeadeServer } : {}),
+    ...(opts.handoffNote ? { handoffNote: opts.handoffNote } : {}),
+    ...(opts.openItems ? { openItems: opts.openItems } : {}),
   })
   return { c, store, notices, claude, local, fleetState, inbox }
 }
@@ -781,9 +784,11 @@ test('switching a chat to the other agent starts its own session, told what was 
   await idle(c, chat.id)
   const first = codex.calls[0]!
   assert.equal(first.sessionId, null) // Claude's session is no use to Codex
-  assert.match(first.prompt, /^\(This conversation was with Claude Code until now/)
-  assert.match(first.prompt, /User: one\n\nClaude Code: claude: one/)
-  assert.match(first.prompt, /The new message:\)\n\ntwo$/)
+  // A local model: the engine puts the recent messages before the prompt when it runs as an agent.
+  assert.equal(first.prompt, 'two')
+  assert.match(first.recap!, /^\(From Limeade: this conversation was with Claude Code until now/)
+  assert.match(first.recap!, /--- User · [^\n]+ ---\none\n\n--- Claude Code · [^\n]+ ---\nclaude: one/)
+  assert.match(first.recap!, /The new message:\)\n\n$/)
   await c.send(chat.id, 'six')
   await idle(c, chat.id)
   assert.equal(codex.calls[1]!.sessionId, 'thread-1')
@@ -794,7 +799,8 @@ test('switching a chat to the other agent starts its own session, told what was 
   await c.send(chat.id, 'ten')
   await idle(c, chat.id)
   assert.equal(claude.calls[1]!.sessionId, null)
-  assert.match(claude.calls[1]!.prompt, /^\(This conversation was with Codex until now/)
+  assert.match(claude.calls[1]!.prompt, /^\(From Limeade: this conversation was with Codex until now[\s\S]*--- Codex · [^\n]+ ---\ncodex: two[\s\S]*ten$/)
+  assert.equal(claude.calls[1]!.recap, undefined)
   assert.equal(c.get(chat.id).sessionAgent, undefined)
   assert.equal(c.get(chat.id).claudeSession, 'sess-1')
 })
@@ -821,8 +827,8 @@ test('the Assistant switches to Codex as the same agent, told the recent convers
   assert.equal(first.agent, 'assistant')
   assert.equal(first.sessionId, null)
   assert.equal(first.appendSystemPrompt, claude.calls[0]!.appendSystemPrompt)
-  assert.ok(first.prompt.startsWith(freshStart(SCRIPTS)))
-  assert.match(first.prompt, /This conversation was with Claude Code until now[\s\S]*User: one[\s\S]*two$/)
+  assert.equal(first.prompt, `${freshStart(SCRIPTS)}two`)
+  assert.match(first.recap!, /this conversation was with Claude Code until now[\s\S]*--- User · [^\n]+ ---\none\n/)
   // Its reply lands like Claude's: [needs you] goes to the bell.
   assert.equal(c.get('assistant').messages.at(-1)!.text, '**TL;DR:** look at this')
   assert.equal(inbox.items.length, 1)
@@ -834,7 +840,7 @@ test('the Assistant switches to Codex as the same agent, told the recent convers
   await c.send('assistant', 'four')
   await idle(c, 'assistant')
   assert.equal(claude.calls[1]!.sessionId, null)
-  assert.match(claude.calls[1]!.prompt, /This conversation was with Codex until now/)
+  assert.match(claude.calls[1]!.prompt, /this conversation was with Codex until now[\s\S]*TL;DR:\*\* look at this/)
   await assert.rejects(c.update('assistant', { where: { folder: '~/dev/app' } }), /Assistant always works/)
 })
 
@@ -1292,9 +1298,10 @@ test('the Assistant on Codex hands off by itself when its context is nearly full
   assert.equal(codex.calls[1]!.prompt, handoffPrompt(SCRIPTS, 80))
   assert.equal(codex.calls[1]!.sessionId, 'thread-1') // written in the full session
   assert.match(codex.calls[1]!.prompt, /wrap-up.*~\/\.claude\/handoffs\/assistant\.md/)
-  // His queued message runs in a fresh session that reads the digest and the handoff.
+  // His queued message runs in a fresh session that reads the digest and the handoff, told its recent messages.
   assert.equal(codex.calls[2]!.sessionId, null)
-  assert.equal(codex.calls[2]!.prompt, `${freshStart(SCRIPTS)}two`)
+  assert.ok(codex.calls[2]!.prompt.startsWith(freshStart(SCRIPTS)))
+  assert.match(codex.calls[2]!.prompt, /new session of the same conversation[\s\S]*--- User · [^\n]+ ---\none\n\n--- You · [^\n]+ ---\nok\n[\s\S]*\(The new message:\)\n\ntwo$/)
   assert.equal(c.get('assistant').messages.filter((m) => m.text === HANDED_OFF).length, 1)
   // Not full any more: no second handoff.
   await c.send('assistant', 'three')
@@ -1387,4 +1394,77 @@ test("with the control plane, the Assistant's session gets its server and is tol
   await c.send(chat.id, 'hello')
   await idle(c, chat.id)
   assert.equal(claude.calls.at(-1)!.controlPlane, undefined)
+})
+
+// Reported 2026-12-14: a fresh Assistant session forgot what it had just told the user. Whatever the model wrote
+// in its handoff, the new session is told its recent messages word for word from the hub's record.
+const LONG_ANSWER = `**TL;DR:** The hub listens on 127.0.0.1:8797 and the tunnel is the only way in.\n\n${'Details of the setup, line after line. '.repeat(300)}\nLast line of the answer.`
+
+test('a fresh Assistant session after a swap can answer "what did you just tell me?"', async () => {
+  let n = 0
+  const codex = new FakeEngine(async (r) => {
+    n++
+    r.onTrace?.({ type: 'usage', at: 0, used: n === 1 ? 80_000 : 10_000, size: 100_000 })
+    return { text: n === 1 ? LONG_ANSWER : n === 2 ? '[quiet] Handoff written.' : 'ok', sessionId: `thread-${n}` }
+  })
+  const { c } = setup({
+    codex,
+    // A handoff that left the answer out, as the model at work did.
+    handoffNote: async () => ({ path: '~/.claude/handoffs/assistant.md', text: 'Working on the hub. Nothing urgent.', at: '2026-12-14T15:00:00Z' }),
+    openItems: async () => ['job #4 running: Fix the tunnel (worker tunnel-fix)'],
+  })
+  await c.update('assistant', { agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  await c.send('assistant', 'How is the hub reached from outside?')
+  await idle(c, 'assistant')
+  await c.send('assistant', 'What did you just tell me?')
+  await idle(c, 'assistant')
+  assert.equal(codex.calls.length, 3)
+  const fresh = codex.calls[2]!
+  assert.equal(fresh.sessionId, null)
+  // Its own last answer, whole (it is longer than any old cut), and the question it answered.
+  assert.ok(fresh.prompt.includes(`--- You · `))
+  assert.ok(fresh.prompt.includes(LONG_ANSWER))
+  assert.match(fresh.prompt, /--- User · [^\n]+ ---\nHow is the hub reached from outside\?/)
+  assert.match(fresh.prompt, /"You" are your own replies, exactly as you sent them/)
+  // The handoff note inline (so the read instruction goes), then the open items, then his message last.
+  assert.match(fresh.prompt, /handoff note you wrote \(~\/\.claude\/handoffs\/assistant\.md, written 2026-12-14 15:00 UTC\)[\s\S]*Working on the hub/)
+  assert.doesNotMatch(fresh.prompt, /and read ~\/\.claude\/handoffs/)
+  assert.match(fresh.prompt, /Open items, from Limeade's records:\)\n- job #4 running: Fix the tunnel/)
+  assert.ok(fresh.prompt.endsWith('(The new message:)\n\nWhat did you just tell me?'))
+  // The next turn carries on in the new session: told once.
+  await c.send('assistant', 'thanks')
+  await idle(c, 'assistant')
+  assert.equal(codex.calls[3]!.prompt, 'thanks')
+})
+
+test('a new session asked for on Claude Code, and a lost session, are told the recent messages too', async () => {
+  const { c, claude } = setup()
+  await c.send('assistant', 'Pick a colour')
+  await idle(c, 'assistant')
+  await c.newAssistantSession()
+  await c.send('assistant', 'what did you just tell me?')
+  await idle(c, 'assistant')
+  assert.equal(claude.calls[1]!.sessionId, null)
+  assert.match(claude.calls[1]!.prompt, /--- You · [^\n]+ ---\nclaude: [\s\S]*Pick a colour[\s\S]*\(The new message:\)\n\nwhat did you just tell me\?$/)
+  // A worker whose session the runtime lost: the retry is a fresh session that's told the conversation.
+  let lose = false
+  const eng = new FakeEngine(async (r) => (lose && r.sessionId ? { text: '', sessionId: null, error: 'gone', sessionLost: true } : { text: `said: ${r.prompt.slice(-4)}`, sessionId: 's1' }))
+  const w = setup({ claude: eng })
+  const chat = await w.c.create({ model: 'claude:opus' })
+  await w.c.send(chat.id, 'first')
+  await idle(w.c, chat.id)
+  lose = true
+  await w.c.send(chat.id, 'next')
+  await idle(w.c, chat.id)
+  assert.equal(eng.calls[1]!.prompt, 'next')
+  assert.equal(eng.calls[2]!.sessionId, null)
+  assert.match(eng.calls[2]!.prompt, /--- User · [^\n]+ ---\nfirst\n\n--- You · [^\n]+ ---\nsaid: irst\n[\s\S]*next$/)
+})
+
+test('a brand-new session with nothing said yet gets no carry-over', async () => {
+  const { c, claude } = setup({ fleetNotes: null })
+  const chat = await c.create({ model: 'claude:opus' })
+  await c.send(chat.id, 'hello')
+  await idle(c, chat.id)
+  assert.equal(claude.calls[0]!.prompt, 'hello')
 })
