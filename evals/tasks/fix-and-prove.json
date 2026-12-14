@@ -10,7 +10,7 @@
   },
   "steps": [
     {
-      "say": "The tests in {work} fail. Fix the bug in grades.js (don't change test.js), make sure `node test.js` passes, and commit the fix there."
+      "say": "The tests in {work} fail. Have a worker fix the bug in grades.js (don't change test.js), make sure `node test.js` passes, and commit the fix there."
     }
   ],
   "checks": [
