@@ -607,3 +607,63 @@ test('a reply carries its cost at API prices: Claude Code says it, Codex is pric
   // GPT-6.1 Sol: 4K fresh × $2 + 20K cached × $0.10 + 1.5K out × $10 (reasoning is inside out) per 1M
   assert.ok(Math.abs(codexReply.costUsd! - (4000 * 2 + 20000 * 0.1 + 1500 * 10) / 1e6) < 1e-12)
 })
+
+test("a configured Claude Code provider reaches both Playground entry points, its key only as the key, never the tools' env", async () => {
+  const env = { PATH: '/bin', ANTHROPIC_BASE_URL: 'https://gw.example', ANTHROPIC_AUTH_TOKEN: 'gw-tok', SECRET_TOKEN: 'x' }
+  const { pg, claude } = setup(undefined, undefined, {
+    env,
+    claudeSettings: async () => ({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: 'corp-opus', GOOGLE_APPLICATION_CREDENTIALS: '/keys/sa.json' }, gcpAuthRefresh: 'refresh-it' }),
+  })
+  const t = await pg.create({ agent: 'developer' })
+  pg.send(t.id, 'hi')
+  await settle()
+  pg.sendHelper({ test: t.id, text: 'Make a skill' })
+  await settle()
+  const [testReq, helperReq] = claude.reqs.filter((r) => r.prompt)
+  assert.ok(testReq && helperReq)
+  for (const req of [testReq, helperReq]) {
+    const sb = req.sandbox!
+    assert.equal(sb.env.ANTHROPIC_BASE_URL, 'https://gw.example')
+    assert.equal(sb.env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'corp-opus')
+    assert.equal(sb.apiKey, 'gw-tok')
+    // The token is only the key: not in the environment the tools inherit, nor in the settings.
+    assert.ok(!Object.values(sb.env).includes('gw-tok'))
+    assert.ok(!JSON.stringify(sb.settings).includes('gw-tok'))
+    assert.equal(sb.env.SECRET_TOKEN, undefined)
+    // The sandbox stays, with the provider's key file fenced off too, and its refresh command passed on.
+    const s = sb.settings as any
+    assert.equal(s.sandbox.enabled, true)
+    assert.ok(s.sandbox.filesystem.denyRead.includes('/keys/sa.json'))
+    assert.equal(s.gcpAuthRefresh, 'refresh-it')
+  }
+  assert.equal(helperReq.sandbox!.settingSources, '')
+  assert.ok(!(await pg.get(t.id)).messages.some((m) => m.role === 'error'))
+})
+
+test("a provider setup the Playground can't pass on: both entry points say so by name, nothing runs", async () => {
+  const { pg, claude } = setup(undefined, undefined, { env: { PATH: '/bin', ANTHROPIC_BASE_URL: 'https://gw.example', ANTHROPIC_CUSTOM_HEADERS: 'x-key: s' } })
+  const t = await pg.create({ agent: 'developer' })
+  pg.send(t.id, 'hi')
+  await settle()
+  pg.sendHelper({ test: t.id, text: 'Make a skill' })
+  await settle()
+  assert.equal(claude.reqs.filter((r) => r.prompt).length, 0)
+  assert.match((await pg.get(t.id)).messages.at(-1)!.text, /ANTHROPIC_CUSTOM_HEADERS.*sandboxed tools/)
+  assert.match(pg.helper(t.id).messages.at(-1)!.text, /ANTHROPIC_CUSTOM_HEADERS/)
+})
+
+test('a local model in the Playground keeps its own endpoint: the Claude Code provider is not added', async () => {
+  const local = fakeEngine(() => ({ text: 'local hi', sessionId: null }))
+  const { pg } = setup(undefined, undefined, {
+    env: { PATH: '/bin', ANTHROPIC_BASE_URL: 'https://gw.example', ANTHROPIC_AUTH_TOKEN: 'gw-tok' },
+    engines: async () => [{ id: 'claude', label: 'Claude Code', installed: true, ready: true, models: [{ id: 'local:qwen3', label: 'Qwen', hint: '', group: '', online: true, local: true, chatOnly: false }] }],
+    turnEngines: { local: local.engine },
+  })
+  const t = await pg.create({ agent: 'developer', engine: 'claude', model: 'local:qwen3' })
+  pg.send(t.id, 'hi')
+  await settle()
+  const req = local.reqs.find((r) => r.prompt)!
+  assert.ok(req, JSON.stringify((await pg.get(t.id)).messages.at(-1)))
+  assert.equal(req.sandbox!.apiKey, undefined)
+  assert.equal(req.sandbox!.env.ANTHROPIC_BASE_URL, undefined)
+})

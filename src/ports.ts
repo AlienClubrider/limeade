@@ -136,6 +136,11 @@ export interface TurnRequest {
     settingSources?: string
     /** MCP servers this run may use (Claude's JSON shape, keys filled in through `env`); none when absent. */
     mcpServers?: Record<string, unknown>
+    /**
+     * Claude Code: the key for the user's own model provider (domain/claude-provider.ts). It reaches Claude Code
+     * through a key helper reading a file in the turn's folder, never its environment, which its tools inherit.
+     */
+    apiKey?: string
   }
   /** Context in use (tokens) at each top-level model call, as the engine reports it; engines that can't tell never call it. */
   onContext?: (used: number) => void

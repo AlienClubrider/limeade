@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { ASSISTANT_ID, handoverPrompt, isEffort, titleFrom, turnParts, type Effort, type Step } from '../domain/chat.ts'
 import { CODEX_RUN_HOME, codexRunConfig, runEnv } from '../domain/experiments.ts'
+import { claudeProvider, type ClaudeProvider, type ClaudeUserSettings } from '../domain/claude-provider.ts'
 import { parseModelId, turnEngine } from '../domain/models.ts'
 import {
   HELPER_NOTE, MCP_GUESS_TOKENS, TEST_NOTE,
@@ -95,6 +96,11 @@ export interface PlaygroundDeps {
   engineWindows?(): Promise<Record<string, number>>
   /** The Assistant panel's model (Claude Code). */
   helperModel?: string
+  /**
+   * Claude Code's user settings (settings.json in its config folder), for the provider set up there; null when
+   * there are none. Absent: only the hub's environment says which provider Claude Code uses.
+   */
+  claudeSettings?(): Promise<ClaudeUserSettings | null>
   now?: () => number
   log?: (line: string) => void
   turnTimeoutMs?: number
@@ -462,7 +468,7 @@ export class Playground extends EventEmitter {
       const setupNow = setupKey({ agent: t.agent, engine: t.engine, skillsOn: skillsOn.map((s) => s.id), mcpsOn: mcpsOn.map((m) => m.id) })
       const resume = t.sessionId && t.sessionSetup === setupNow ? t.sessionId : null
       if (t.messages.length && !resume) return null
-      const req = await this.claudeRequest({ name: eng.name, agentId: t.agent, skillsOn, mcpsOn, work, sessionId: resume, effort: t.effort }, c)
+      const req = await this.claudeRequest({ name: eng.name, agentId: t.agent, skillsOn, mcpsOn, work, sessionId: resume, effort: t.effort, local: 'key' in eng && eng.key === 'local' }, c)
       return parseClaudeReport(await this.d.claudeContext!(req))
     })()
       .catch(() => null)
@@ -683,21 +689,39 @@ export class Playground extends EventEmitter {
   }
 
   /**
+   * The model provider the user set up for Claude Code (domain/claude-provider.ts), for a sandboxed run, whose
+   * environment is filtered and whose user settings don't load. Throws, naming it, when it can't be passed on.
+   */
+  private async provider(): Promise<ClaudeProvider> {
+    const p = claudeProvider(this.d.env, (await this.d.claudeSettings?.().catch(() => null)) ?? null)
+    if (!p.ok) throw new PlaygroundError(409, p.problem)
+    return p.provider
+  }
+
+  /** A sandboxed Claude Code run's settings and key: the test sandbox, the provider's own helpers and files fenced off. */
+  private claudeSandbox(provider: ClaudeProvider | null): { settings: Record<string, unknown>; apiKey?: string } {
+    const settings = { ...claudeTestSettings(this.d.home, [...this.denied(), ...(provider?.denyRead ?? [])]), ...provider?.settings }
+    return { settings, ...(provider?.key ? { apiKey: provider.key } : {}) }
+  }
+
+  /**
    * Claude Code's request for a test turn (or its /context): the agent file and skills on written into the
    * scratch folder, the MCP servers on, the sandbox.
    */
-  private async claudeRequest(o: { name: string; agentId: string | null; skillsOn: readonly FoundSkillFile[]; mcpsOn: readonly { id: string; server: McpServer }[]; work: string; sessionId: string | null; effort: Effort }, c: Catalog) {
+  private async claudeRequest(o: { name: string; agentId: string | null; skillsOn: readonly FoundSkillFile[]; mcpsOn: readonly { id: string; server: McpServer }[]; work: string; sessionId: string | null; effort: Effort; local?: boolean }, c: Catalog) {
     const agentFile = o.agentId ? c.agentFiles.find((a) => a.id === o.agentId) : undefined
     await this.d.folders.setUp(o.work, agentFile ? { id: agentFile.id, text: testAgentFile(agentFile.markdown) } : null, o.skillsOn.map((s) => ({ id: s.id, folder: s.folder })))
     const mcp = claudeMcpConfig(o.mcpsOn, this.d.keyValue)
     if (mcp.missing.length) throw new Error(`An MCP server is missing a key: ${mcp.missing.join('; ')}. Add it on the MCP page, or switch that server off.`)
+    // A local model keeps its own endpoint; Claude itself goes wherever the user's Claude Code goes.
+    const provider = o.local ? null : await this.provider()
     return {
       model: o.name, effort: o.effort, mode: 'acceptEdits' as const, sessionId: o.sessionId, cwd: o.work,
       ...(agentFile ? { agent: agentFile.id } : {}),
       appendSystemPrompt: TEST_NOTE,
       sandbox: {
-        settings: claudeTestSettings(this.d.home, this.denied()),
-        env: { ...runEnv(this.d.env), ...mcp.env },
+        ...this.claudeSandbox(provider),
+        env: { ...runEnv(this.d.env), ...provider?.env, ...mcp.env },
         settingSources: 'project',
         ...(o.mcpsOn.length ? { mcpServers: mcp.servers } : {}),
       },
@@ -751,7 +775,7 @@ export class Playground extends EventEmitter {
       })
       return { result, setupNow, local, name: eng.name }
     }
-    const req = await this.claudeRequest({ name: eng.name, agentId: o.agentId, skillsOn, mcpsOn, work, sessionId: o.sessionId, effort: o.effort }, c)
+    const req = await this.claudeRequest({ name: eng.name, agentId: o.agentId, skillsOn, mcpsOn, work, sessionId: o.sessionId, effort: o.effort, local: eng.key === 'local' }, c)
     const result = await eng.engine.run({ ...base, ...req, prompt: o.prompt, onTrace })
     return { result, setupNow, local, name: eng.name }
   }
@@ -1005,6 +1029,7 @@ export class Playground extends EventEmitter {
       if (problem) throw new Error(problem)
       const engine = this.d.turnEngines.claude
       if (!engine) throw new Error("The Assistant panel runs on Claude Code, which isn't set up on this hub")
+      const provider = await this.provider()
       const dest = join(this.d.dir, h.id, 'run')
       const work = join(dest, 'work')
       if (!(await this.d.folders.exists(work))) await this.d.folders.prepare(dest)
@@ -1023,7 +1048,7 @@ export class Playground extends EventEmitter {
         sessionId: h.sessionId,
         cwd: work,
         appendSystemPrompt: HELPER_NOTE,
-        sandbox: { settings: claudeTestSettings(this.d.home, this.denied()), env: runEnv(this.d.env), settingSources: '' },
+        sandbox: { ...this.claudeSandbox(provider), env: { ...runEnv(this.d.env), ...provider.env }, settingSources: '' },
         timeoutMs: this.d.turnTimeoutMs ?? DEFAULT_TIMEOUT_MS,
         signal: ctl.signal,
         onEvent: (e) => {

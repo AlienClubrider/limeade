@@ -112,11 +112,26 @@ export function endpointSettings(name: string, endpoint: LocalEndpoint): { apiKe
   return { apiKeyHelper: '', env: endpointEnv(name, endpoint), permissions: { allow: [...LOCAL_ALLOW] } }
 }
 
-/** The turn's --settings: a local endpoint's, a sandboxed run's, or both (the sandbox's env added to the endpoint's). */
-export function turnSettings(req: Pick<TurnRequest, 'model' | 'sandbox'>, endpoint: LocalEndpoint | undefined): Record<string, unknown> | null {
+/**
+ * The turn's --settings: a local endpoint's, a sandboxed run's, or both (the sandbox's env added to the endpoint's).
+ * A sandboxed run with a provider key (and no endpoint) gets a key helper that reads `keyFile`.
+ */
+export function turnSettings(req: Pick<TurnRequest, 'model' | 'sandbox'>, endpoint: LocalEndpoint | undefined, keyFile?: string): Record<string, unknown> | null {
   const ep = endpoint ? endpointSettings(req.model, endpoint) : null
   if (!req.sandbox) return ep
-  return { ...req.sandbox.settings, ...(ep ? { apiKeyHelper: ep.apiKeyHelper, env: ep.env } : {}) }
+  const key = !ep && req.sandbox.apiKey && keyFile ? { apiKeyHelper: `cat '${keyFile.replaceAll("'", `'\\''`)}'` } : {}
+  return { ...req.sandbox.settings, ...key, ...(ep ? { apiKeyHelper: ep.apiKeyHelper, env: ep.env } : {}) }
+}
+
+/** A sandboxed turn's provider key file, beside its settings in the turn folder (which its tools can't read). */
+const KEY_FILE = 'provider-key'
+
+/** Writes the sandboxed turn's provider key (if any) into its folder; the file the key helper reads, or undefined. */
+function writeKey(dir: string, req: Pick<TurnRequest, 'sandbox'>, endpoint: LocalEndpoint | undefined): string | undefined {
+  if (endpoint || !req.sandbox?.apiKey) return undefined
+  const file = join(dir, KEY_FILE)
+  writeFileSync(file, req.sandbox.apiKey, { mode: 0o600 })
+  return file
 }
 
 /**
@@ -270,7 +285,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
       writeLimit(dir, req.timeoutMs)
       allowSteers(dir)
       // A file, not inline JSON, so an endpoint key isn't in the process list.
-      const settings = turnSettings(req, this.o.endpoint)
+      const settings = turnSettings(req, this.o.endpoint, writeKey(dir, req, this.o.endpoint))
       if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
       if (mcp) writeFileSync(join(dir, MCP_FILE), JSON.stringify(mcp), { mode: 0o600 })
     } catch (err) {
@@ -563,6 +578,8 @@ export class ClaudeCli implements TurnEngine, OneShot {
    * of that session waits for it (briefly). The folder goes once the CLI has exited.
    */
   private tidy(dir: string, session: string | null) {
+    // No more model calls: the provider key (if any) goes now, whatever the CLI still has to do.
+    rmSync(join(dir, KEY_FILE), { force: true })
     const exitFile = join(dir, KEEPER_FILES.exit)
     if (existsSync(exitFile)) return rmSync(dir, { recursive: true, force: true })
     try {
@@ -595,7 +612,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
     let args: string[]
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 })
-      const settings = turnSettings(req, this.o.endpoint)
+      const settings = turnSettings(req, this.o.endpoint, writeKey(dir, req, this.o.endpoint))
       if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
       if (req.sandbox?.mcpServers) writeFileSync(join(dir, MCP_FILE), JSON.stringify({ mcpServers: req.sandbox.mcpServers }), { mode: 0o600 })
       args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined), '--no-session-persistence']

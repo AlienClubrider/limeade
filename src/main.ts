@@ -699,6 +699,8 @@ const playground = new Playground({
   home,
   env: process.env,
   denyRead: [stateDir, configDir],
+  // The provider set up for Claude Code there (a gateway, Bedrock, Vertex) reaches its sandboxed turns too.
+  claudeSettings: async () => JSON.parse(await readFile(join(process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'settings.json'), 'utf8').catch(() => 'null')),
   engines: async () => (roles ? roles.engines() : []),
   agents: async () => (await claudeShelf.agents()).map((a) => ({ id: a.id, markdown: a.markdown ?? '' })),
   skills: async () => Promise.all((await claudeShelf.skills()).map(async (s) => ({
