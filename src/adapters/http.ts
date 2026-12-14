@@ -9,7 +9,7 @@ import { isFleetMode } from '../domain/fleet.ts'
 import { owedLine } from '../domain/owed.ts'
 import { FailedAuthBan, SlidingWindowLimit, keyMatches } from '../domain/limits.ts'
 import { HubError, type Conversations } from '../app/conversations.ts'
-import type { AgentSetup, FleetModeStore, HomeFiles, HomeFolders, KeyValue, LocalModels, NoticeLog, OneShot, WorkerSource } from '../ports.ts'
+import type { AgentSetup, FleetModeStore, HomeFiles, HomeFolders, KeyValue, LocalModels, NoticeLog, OneShot, Voice, WorkerSource } from '../ports.ts'
 import { displayFolder, machines, recentFolders, sourceRef } from '../domain/places.ts'
 import { fileProblemPage, isText, sourcePage } from './file-pages.ts'
 import { draftPrompt, isToolKind, parseDraft } from '../domain/toolbox-draft.ts'
@@ -32,6 +32,8 @@ import type { MachineModels } from '../app/machine-models.ts'
 import type { Agents } from '../app/agents.ts'
 import type { AgentEntry, AgentRegistry } from '../app/agent-registry.ts'
 import { homedir } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { SpeechTexts } from '../domain/speech.ts'
 import type { ClaudeHealth } from '../app/claude-health.ts'
 import type { SharedConfig } from '../app/shared-config.ts'
 import type { Monitors } from '../app/monitors.ts'
@@ -108,6 +110,8 @@ export interface HttpOptions {
   webDir?: string | null
   /** Web Push for Limeade. */
   push?: { publicKey: string; subscribers: SubscriberFile; out: PushOut; watchers?: ChatWatchers } | null
+  /** Reads replies aloud as audio the page plays (the speaker button); without it the browser's own voice reads. */
+  voice?: Voice | null
   /** Models for Toolbox drafts with a chosen model. */
   oneShot: { claude: OneShot; local: OneShot }
   version: string
@@ -138,6 +142,9 @@ export function createHub(o: HttpOptions): Server {
   const turns = new SlidingWindowLimit({ max: o.turnsPerHour ?? 200, windowMs: 3_600_000, now })
   const uploads = new SlidingWindowLimit({ max: o.uploadsPerHour ?? 120, windowMs: 3_600_000, now })
   const streams = new Set<ServerResponse>()
+  const speech = new SpeechTexts({ newId: randomUUID, now })
+  const readAloud = new SlidingWindowLimit({ max: 300, windowMs: 3_600_000, now })
+  let speaking = 0
   const c = o.conversations
   const text = o.text ?? new InsightsText({ chat: (id) => c.get(id), files: o.files })
 
@@ -302,6 +309,9 @@ export function createHub(o: HttpOptions): Server {
           return json(res, 200, { ok: true })
         }
       }
+      // Read aloud: the page posts a reply's plain text, then plays /speech/<id>.mp3 in an <audio> element, so it
+      // goes wherever the phone's media goes (Bluetooth, the car). 503 when there's no voice: the browser reads.
+      if (parts[0] === 'speech') return await speechRoute(parts, m ?? '', req, res)
       if (parts[0] === 'inbox') {
         if (parts.length === 1 && m === 'GET') return json(res, 200, { items: c.inboxItems() })
         if (parts[1] === 'test' && m === 'POST') return json(res, 201, await c.testInboxItem())
@@ -690,6 +700,33 @@ export function createHub(o: HttpOptions): Server {
   }
 
   /** Web Push: the public key, subscribe with toggles, status, unsubscribe, test, and "showing the chat". */
+  async function speechRoute(p: string[], m: string, req: IncomingMessage, res: ServerResponse) {
+    if (!o.voice?.ready()) throw new HubError(503, 'No voice on this computer (limeade voice installs one)')
+    if (p.length === 1 && m === 'POST') {
+      if (!readAloud.tryTake()) throw new HubError(429, 'Too much read aloud this hour')
+      const id = speech.add(String((await readJson(req, SMALL * 2)).text ?? ''))
+      if (!id) throw new HubError(400, 'Nothing to read')
+      return json(res, 201, { id, url: `/speech/${id}.mp3` })
+    }
+    const lines = p.length === 2 && m === 'GET' ? speech.get(p[1]!.replace(/\.mp3$/, '')) : null
+    if (!lines) throw new HubError(404, 'Nothing to read here (it may have expired)')
+    // A couple at once at most: each runs its own voice process.
+    if (speaking >= 2) throw new HubError(429, 'Already reading aloud')
+    speaking++
+    const stop = new AbortController()
+    res.on('close', () => stop.abort())
+    try {
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' })
+      for await (const chunk of o.voice.speak(lines, stop.signal)) {
+        if (stop.signal.aborted) break
+        if (!res.write(chunk)) await new Promise((r) => res.once('drain', r).once('close', r))
+      }
+      res.end()
+    } finally {
+      speaking--
+    }
+  }
+
   async function pushRoute(what: string, m: string, req: IncomingMessage, res: ServerResponse) {
     const p = o.push!
     if (what === 'key' && m === 'GET') return json(res, 200, { publicKey: p.publicKey })

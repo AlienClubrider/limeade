@@ -8,6 +8,7 @@
 //   limeade claude-sign-in [check | failed …] is Claude's sign-in working? (src/cli/claude-sign-in.ts)
 //   limeade insights …                       traces and boards behind Debug mode (src/cli/insights.ts)
 //   limeade check …                          check the web app in a headless browser, read-only (src/cli/check.ts)
+//   limeade voice                            install the offline read-aloud voice (Piper; needs python3 and ffmpeg)
 // Plain JavaScript on purpose: npx runs this from node_modules, where Node won't run TypeScript. The app
 // itself is copied out to its own folder and runs from there. Only Node 24 (with its npm) is needed.
 
@@ -297,6 +298,40 @@ function uninstall(all) {
   say('Claude Code, Codex and their sign-ins are left as they are.')
 }
 
+/**
+ * The read-aloud voice: Piper (offline text to speech) in its own Python venv, and one English voice from
+ * Piper's voice library, checked against its known SHA-256. Nothing else is downloaded; nothing phones home.
+ * The hub finds them in VOICE_DIR (src/config.ts) on the next tap; no restart needed.
+ */
+const PIPER = 'piper-tts==1.9.1'
+const VOICE = { name: 'en_US-lessac-medium', base: 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium',
+  sha256: { onnx: '5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f', 'onnx.json': 'efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0' } }
+
+async function voice() {
+  const dir = process.env.VOICE_DIR || join(HOME, '.local', 'share', 'limeade', 'voice')
+  for (const tool of ['python3', 'ffmpeg']) {
+    if (run(tool, ['-version'], { ok: true, quiet: true }).error) die(`limeade voice needs ${tool}; install it first`)
+  }
+  mkdirSync(dir, { recursive: true })
+  const pip = join(dir, 'venv', 'bin', 'pip')
+  if (!existsSync(pip)) run('python3', ['-m', 'venv', join(dir, 'venv')])
+  say(`Installing Piper (${PIPER})…`)
+  run(pip, ['install', '--quiet', '--disable-pip-version-check', PIPER], { env: { ...process.env, PIP_DISABLE_PIP_VERSION_CHECK: '1' } })
+  const { createHash } = await import('node:crypto')
+  for (const [ext, sum] of Object.entries(VOICE.sha256)) {
+    const file = join(dir, `${VOICE.name}.${ext}`)
+    if (existsSync(file) && createHash('sha256').update(readFileSync(file)).digest('hex') === sum) continue
+    say(`Downloading the ${VOICE.name} voice (${ext})…`)
+    const r = await fetch(`${VOICE.base}/${VOICE.name}.${ext}`)
+    if (!r.ok) die(`Couldn't download the voice: ${r.status}`)
+    const bytes = Buffer.from(await r.arrayBuffer())
+    if (createHash('sha256').update(bytes).digest('hex') !== sum) die('The downloaded voice is not the expected file; not using it')
+    writeFileSync(`${file}.part`, bytes)
+    renameSync(`${file}.part`, file)
+  }
+  say(`Read aloud now uses Piper's ${VOICE.name} voice (${dir}).`)
+}
+
 const argv = process.argv.slice(2)
 // Options alone (npx … --port 8898) mean install.
 const [cmd = 'install', ...rest] = argv[0]?.startsWith('-') ? ['install', ...argv] : argv
@@ -339,6 +374,9 @@ switch (cmd) {
   case 'uninstall':
     uninstall(rest.includes('--all'))
     break
+  case 'voice':
+    await voice()
+    break
   case 'monitor':
   case 'monitors':
   case 'agents':
@@ -357,5 +395,5 @@ switch (cmd) {
     process.exit(r.status ?? 1)
   }
   default:
-    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | monitor … | agents … | roles … | runtimes | runs … | insights … | check … | claude-sign-in …')
+    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | voice | monitor … | agents … | roles … | runtimes | runs … | insights … | check … | claude-sign-in …')
 }

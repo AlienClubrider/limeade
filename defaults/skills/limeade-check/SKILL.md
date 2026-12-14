@@ -27,7 +27,7 @@ Each argument is one step. It prints PASS/FAIL per step and any page errors, sto
 
 Steps:
 - `open <page> [text]`: assistant, workers, worker, worker-chat, monitors, monitor, playground, test, insights, traces, experiments, trace, trace-timeline, trace-checks, trace-details, settings, models, mcp, skills, agents. `[text]` picks the row with that text (`open worker "Fix login"`); without it, the first row (for `trace`, the first worker job).
-- `tap <text>` (or `tap css=<selector>`), `reload` (checks the same page and the pages over it come back), `back`, `forward`, `goto <#hash or /path>` (a fresh load), `expect <text>`, `expect not <text>`, `expect url <part>`, `shot <name>`, `wait <ms>`.
+- `tap <text>` (or `tap css=<selector>`), `reload` (checks the same page and the pages over it come back), `back`, `forward`, `goto <#hash or /path>` (a fresh load), `expect <text>`, `expect not <text>`, `expect url <part>`, `expect playing` (read aloud: an `<audio>` on the page has started), `shot <name>`, `wait <ms>`.
 
 Options: `--phone` (412x915, default) or `--desktop`; `--light`, `--dark` (both runs twice); `--public <dir>` serves the web app from a checkout's public/ folder; `--hub <url>`; `--out <dir>`; `--timeout <ms>` (default 5000); `--no-debug` (Insights shows in the drawer only in Debug mode, on by default here, in this browser only).
 

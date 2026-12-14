@@ -671,3 +671,40 @@ test('playground routes: options, tests (201 when a change makes a new one), mes
     h.close()
   }
 })
+
+test('read aloud: post the text, then stream its MP3; 503 without a voice', async () => {
+  const heard: string[][] = []
+  const voice = {
+    ready: () => true,
+    async *speak(lines: readonly string[]) { heard.push([...lines]); yield new Uint8Array([0xff, 0xfb, 1]); yield new Uint8Array([2, 3]) },
+  }
+  const h = await start({ voice })
+  try {
+    assert.equal((await h.call('/speech', { method: 'POST', body: JSON.stringify({ text: '  ' }) })).status, 400)
+    const made = await h.call('/speech', { method: 'POST', body: JSON.stringify({ text: 'Hello.\n\nBye.' }) })
+    assert.equal(made.status, 201)
+    const { url } = await made.json()
+    assert.match(url, /^\/speech\/[\w-]+\.mp3$/)
+    const audio = await h.call(url)
+    assert.equal(audio.status, 200)
+    assert.equal(audio.headers.get('content-type'), 'audio/mpeg')
+    assert.deepEqual([...new Uint8Array(await audio.arrayBuffer())], [0xff, 0xfb, 1, 2, 3])
+    assert.deepEqual(heard, [['Hello.', 'Bye.']])
+    assert.equal((await h.call('/speech/nope.mp3')).status, 404)
+    assert.equal((await h.call('/speech/x.mp3', {}, 'wrong')).status, 401)
+  } finally {
+    h.close()
+  }
+  const off = await start({ voice: { ready: () => false, speak: voice.speak } })
+  try {
+    assert.equal((await off.call('/speech', { method: 'POST', body: JSON.stringify({ text: 'hi' }) })).status, 503)
+  } finally {
+    off.close()
+  }
+  const none = await start()
+  try {
+    assert.equal((await none.call('/speech', { method: 'POST', body: JSON.stringify({ text: 'hi' }) })).status, 503)
+  } finally {
+    none.close()
+  }
+})

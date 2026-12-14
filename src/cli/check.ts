@@ -302,6 +302,15 @@ async function step(r: Run, s: Step, shots: (name: string) => string): Promise<s
       try { await l.waitFor({ state: 'visible', timeout: r.o.timeout }) } catch { throw new Error(`not on screen after ${r.o.timeout} ms`) }
       return ''
     }
+    case 'playing': {
+      // Read aloud: an <audio> on the page has started playing (headless Chromium plays to a silent output).
+      const t0 = Date.now()
+      try {
+        await p.waitForFunction(() => [...document.querySelectorAll('audio')].some((a) => !a.paused && a.currentTime > 0), undefined, { timeout: r.o.timeout })
+      } catch { throw new Error(`no audio playing after ${r.o.timeout} ms`) }
+      const a = await p.evaluate(() => { const x = [...document.querySelectorAll('audio')].find((a) => !a.paused)!; return { src: new URL(x.currentSrc).pathname, at: x.currentTime } })
+      return `${a.src} playing (${a.at.toFixed(2)} s in) ${Date.now() - t0} ms after this step began`
+    }
     case 'shot': {
       const f = shots(s.name)
       await p.screenshot({ path: f })

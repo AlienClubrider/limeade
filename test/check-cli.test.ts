@@ -18,6 +18,7 @@ test('steps parse as written', () => {
   assert.deepEqual(parseStep('expect not url playground'), { op: 'expect', url: 'playground', not: true })
   assert.deepEqual(parseStep("expect 'No workers yet'"), { op: 'expect', text: 'No workers yet' })
   assert.deepEqual(parseStep('expect not Error'), { op: 'expect', text: 'Error', not: true })
+  assert.deepEqual(parseStep('expect playing'), { op: 'playing' })
   assert.deepEqual(parseStep('shot 03-worker.png'), { op: 'shot', name: '03-worker' })
   assert.deepEqual(parseStep('goto #/workers/worker:gone'), { op: 'goto', to: '#/workers/worker:gone' })
   assert.deepEqual(parseStep('wait 500'), { op: 'wait', ms: 500 })
@@ -43,6 +44,7 @@ test('options: phone and dark unless told, steps from arguments and a JSON file'
 test('only reads reach the hub', () => {
   assert.ok(allowRequest('GET', '/workers'))
   assert.ok(allowRequest('POST', '/insights/query'))
+  assert.ok(allowRequest('POST', '/speech'))
   assert.ok(allowRequest('POST', '/monitors/m1/thread'), 'opening a monitor thread')
   for (const [m, p] of [['PUT', '/monitors/m1/thread'], ['POST', '/monitors/m1/thread/x'], ['POST', '/monitors/a/b/thread'], ['POST', '/monitors//thread'], ['POST', '/chats/c1/messages'], ['POST', '/playground/tests'], ['POST', '/monitors/m/run'], ['PUT', '/settings'], ['DELETE', '/workers/w']]) assert.equal(allowRequest(m!, p!), false, `${m} ${p}`)
 })
@@ -78,5 +80,5 @@ test('the limeade-check skill ships with Limeade and names every page and step',
   assert.match(skill, /^---\nname: limeade-check\n/)
   assert.match(skill, /\{\{limeade\}\} check map/)
   for (const p of PAGES) assert.ok(skill.includes(p), p)
-  for (const s of ['tap', 'reload', 'back', 'forward', 'goto', 'expect url', 'shot', 'wait']) assert.ok(skill.includes(`\`${s}`), s)
+  for (const s of ['tap', 'reload', 'back', 'forward', 'goto', 'expect url', 'expect playing', 'shot', 'wait']) assert.ok(skill.includes(`\`${s}`), s)
 })

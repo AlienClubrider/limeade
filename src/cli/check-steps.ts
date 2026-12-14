@@ -19,6 +19,7 @@ export type Step =
   | { op: 'reload' | 'back' | 'forward' }
   | { op: 'goto'; to: string }
   | { op: 'expect'; text?: string; url?: string; not?: boolean }
+  | { op: 'playing' }
   | { op: 'shot'; name: string }
   | { op: 'wait'; ms: number }
 
@@ -62,6 +63,7 @@ export function parseStep(line: string): Step {
       if (!rest) throw new UsageError('goto needs a hash (#/workers) or a path (/?tab=monitors)')
       return { op, to: rest }
     case 'expect': {
+      if (rest === 'playing') return { op: 'playing' }
       const not = /^not\s/.test(rest)
       const what = not ? rest.slice(4).trim() : rest
       if (/^url\s/.test(what)) return { op, url: unquote(what.slice(4)), ...(not ? { not } : {}) }
@@ -135,20 +137,22 @@ export function stepText(s: Step): string {
     case 'expect': return `expect ${s.not ? 'not ' : ''}${s.url !== undefined ? `url ${s.url}` : `"${s.text}"`}`
     case 'shot': return `shot ${s.name}`
     case 'wait': return `wait ${s.ms}`
+    case 'playing': return 'expect playing'
     default: return s.op
   }
 }
 
 /**
- * Whether a request to the hub may go through: reads only, so a check never changes anything. Two POSTs
- * may: a query over traces (it only reads), and opening a monitor's thread, which hands back the thread's id.
+ * Whether a request to the hub may go through: reads only, so a check never changes anything. Three POSTs
+ * may: a query over traces (it only reads), a reply's text to read aloud (the hub only makes its audio), and
+ * opening a monitor's thread, which hands back the thread's id.
  * The first time, the hub makes that thread from the runs it keeps (it makes it after the next run anyway);
  * it sends nothing and starts nothing. A stub couldn't do: the page then reads the thread by that id.
  */
 export function allowRequest(method: string, pathname: string): boolean {
   if (method === 'GET' || method === 'HEAD') return true
   if (method !== 'POST') return false
-  return pathname === '/insights/query' || /^\/monitors\/[^/]+\/thread$/.test(pathname)
+  return pathname === '/insights/query' || pathname === '/speech' || /^\/monitors\/[^/]+\/thread$/.test(pathname)
 }
 
 const SERVED = new Set(['.js', '.css', '.html', '.png', '.svg', '.ico', '.woff2', '.ttf', '.webmanifest', '.json'])

@@ -648,3 +648,11 @@ export interface ControlRecords {
   /** backlog.tsv, written whole. */
   setBacklog(text: string): Promise<void>
 }
+
+/** A voice on this computer that reads text aloud as audio (MP3), sent as it's made. */
+export interface Voice {
+  /** Whether it's installed (else the page falls back to the browser's own voice). */
+  ready(): boolean
+  /** MP3 bytes for the lines, in order, starting on the first line straight away. Aborting stops it. */
+  speak(lines: readonly string[], signal: AbortSignal): AsyncIterable<Uint8Array>
+}

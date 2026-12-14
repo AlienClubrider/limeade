@@ -526,16 +526,64 @@ function paintBadges() {
   set('#bell-count', S.inbox.length)
 }
 
+// Read aloud. The hub's voice makes MP3 that plays in an <audio> element, as media: it goes wherever the
+// phone's media goes (Bluetooth, Android Auto) and shows in the media controls. Without a voice on the hub
+// the browser's own speechSynthesis reads (on Android it doesn't play as media, and long text can fail).
 let speaking = null
-function speak(m, btn) {
-  if (!('speechSynthesis' in window)) return toast("This browser can't read aloud")
-  speechSynthesis.cancel()
-  if (speaking === m.id) { speaking = null; return paintThreads() }
-  const u = new SpeechSynthesisUtterance(window.md.plain(m.text))
-  u.onend = () => { speaking = null; paintThreads() }
+const player = new Audio()
+player.preload = 'auto'
+player.hidden = true
+document.body.append(player) // on the page, so checks (and devtools) can find it
+const doneSpeaking = () => { if (speaking === null) return; speaking = null; paintThreads(); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none' }
+player.addEventListener('ended', doneSpeaking)
+player.addEventListener('error', () => { if (player.getAttribute('src')) { toast("Couldn't read that aloud"); stopSpeaking() } })
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => player.play().catch(() => {}))
+  navigator.mediaSession.setActionHandler('pause', () => player.pause())
+  navigator.mediaSession.setActionHandler('stop', () => stopSpeaking())
+}
+
+function stopSpeaking() {
+  player.pause()
+  player.removeAttribute('src')
+  player.load()
+  if ('speechSynthesis' in window) speechSynthesis.cancel()
+  doneSpeaking()
+}
+
+async function speak(m) {
+  if (speaking === m.id) return stopSpeaking()
+  stopSpeaking()
+  const text = window.md.plain(m.text)
   speaking = m.id
-  speechSynthesis.speak(u)
   paintThreads()
+  let url = null
+  try {
+    url = (await api('POST', '/speech', { text })).url
+  } catch (err) {
+    if (err.status !== 503) { toast(err.message); speaking = null; return paintThreads() }
+  }
+  if (speaking !== m.id) return // tapped again (or another reply) while the hub got ready
+  if (!url) return speakInBrowser(m, text)
+  player.src = url
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: text.slice(0, 80), artist: 'Limeade', album: S.openChat ? 'Chat' : 'Assistant',
+      artwork: [{ src: '/icons/192.png?v=2', sizes: '192x192', type: 'image/png' }, { src: '/icons/512.png?v=2', sizes: '512x512', type: 'image/png' }],
+    })
+    navigator.mediaSession.playbackState = 'playing'
+  }
+  player.play().catch((err) => { if (err.name !== 'AbortError') { toast("Couldn't play it: " + err.message); stopSpeaking() } })
+}
+
+/** The fallback: the browser's own voice. Chrome drops an utterance spoken right after cancel(), so it waits a tick. */
+function speakInBrowser(m, text) {
+  if (!('speechSynthesis' in window)) { speaking = null; paintThreads(); return toast("This browser can't read aloud") }
+  const u = new SpeechSynthesisUtterance(text.slice(0, 3900)) // Android's voices refuse more than 4000 characters
+  u.lang = document.documentElement.lang || 'en-US'
+  u.onend = u.onerror = () => { if (speaking === m.id) doneSpeaking() }
+  speakInBrowser.last = u // kept, or Chrome can collect it and never call onend
+  setTimeout(() => { if (speaking === m.id) speechSynthesis.speak(u) }, 50)
 }
 
 /**

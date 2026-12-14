@@ -43,6 +43,8 @@ export interface HubConfig {
   devLogin: boolean
   pushSubject: string
   webDir: string | null
+  /** Piper and its voice for read aloud (`limeade voice` installs them here). */
+  voiceDir: string
   /** LiteLLM in front of the Ollama machines (a server setup), or straight to one Ollama (the default). */
   localModels:
     | { kind: 'litellm'; url: string; machinesFile: string; modelsFile: string; sync: boolean }
@@ -107,6 +109,7 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     devLogin: env.DEV_LOGIN === '1',
     pushSubject: env.PUSH_SUBJECT?.trim() || DEFAULT_PUSH_SUBJECT,
     webDir: path(env.WEB_DIR, join(appDir, 'public')),
+    voiceDir: path(env.VOICE_DIR, join(home, '.local/share/limeade/voice')),
     localModels: env.LITELLM_URL
       ? {
           kind: 'litellm',

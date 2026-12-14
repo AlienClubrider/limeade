@@ -39,7 +39,10 @@ Codex (unless you already have one), and a **designer** role for UI work (with A
 skill; it also uses [impeccable](https://impeccable.style) when installed). Pick the Assistant's model with the
 chip under the message box.
 
-Optional: add MCP servers on the **MCP** page, and local models on the **Local models** page.
+Optional: add MCP servers on the **MCP** page, and local models on the **Local models** page. For the speaker
+button under replies to play as normal media audio (Bluetooth, the car), run `limeade voice`: it installs
+[Piper](https://github.com/OHF-Voice/piper1-gpl), an offline voice (about 100 MB, needs `python3` and `ffmpeg`).
+Without it, the browser's own voice reads.
 
 ## Learn more
 
