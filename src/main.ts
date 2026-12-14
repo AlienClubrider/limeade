@@ -72,6 +72,7 @@ import { InsightsBoards } from './app/insights-boards.ts'
 import { ClaudeHealth } from './app/claude-health.ts'
 import { ClaudeProbe } from './adapters/claude-probe.ts'
 import { ClaudeTokenFile } from './adapters/claude-token-file.ts'
+import { EvalRecords } from './adapters/eval-records.ts'
 import { isAuthFailure } from './domain/claude-health.ts'
 import { TraceStore } from './adapters/trace-store.ts'
 import { Insights } from './app/insights.ts'
@@ -464,7 +465,7 @@ const insights = (() => {
     problem = (err as Error).message
     console.error(`traces: can't open traces.db: ${problem}`)
   }
-  return new Insights({ store, problem, settings })
+  return new Insights({ store, problem, settings, evalRecords: new EvalRecords(join(stateDir, 'evals')) })
 })()
 insights.start()
 // The text traces point at: chats, brief files and workers' report lines (GET /insights/text, checks, the judge).

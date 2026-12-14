@@ -221,8 +221,8 @@ export function dayBounds(day: string): [number, number] {
 // ---- Views and queries (boards, checks, the CLI) ----
 
 export type FieldType = 'text' | 'number' | 'time' | 'list'
-export type ViewName = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores'
-export const VIEW_NAMES: readonly ViewName[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores']
+export type ViewName = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores' | 'evals'
+export const VIEW_NAMES: readonly ViewName[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores', 'evals']
 
 const T = 'text' as const
 const N = 'number' as const
@@ -249,11 +249,16 @@ export const VIEWS: Record<ViewName, Record<string, FieldType>> = {
   },
   checks: { traceId: T, title: T, role: T, engine: T, model: T, project: T, start: TM, check: T, name: T, result: T, reason: T, at: TM },
   scores: { traceId: T, title: T, role: T, engine: T, model: T, project: T, start: TM, judge: T, rubric: N, score: N, thumbs: N },
+  // One orchestration eval run (docs/designs/orchestration-evals.md); pass is 1 or 0, so avg:pass is the pass rate.
+  evals: {
+    suite: T, task: T, tier: T, model: T, mode: T, instructions: T, combo: T, start: TM, durationMs: N, pass: N, score: N, end: T,
+    failed: T, tokensIn: N, tokensOut: N, llmCalls: N, workers: N, questions: N, record: T,
+  },
 }
 
 /** The fields a view can be grouped by: its text fields, a job's skills, and day/hour (except daily: day). */
 export function groupByFields(view: ViewName): string[] {
-  const text = Object.entries(VIEWS[view]).filter(([k, t]) => t === 'text' && !['traceId', 'spanId', 'title', 'name', 'day', 'reason'].includes(k)).map(([k]) => k)
+  const text = Object.entries(VIEWS[view]).filter(([k, t]) => t === 'text' && !['traceId', 'spanId', 'title', 'name', 'day', 'reason', 'failed', 'record'].includes(k)).map(([k]) => k)
   if (view === 'jobs') text.push('skill')
   return [...text, ...(view === 'daily' ? ['day'] : ['day', 'hour'])]
 }

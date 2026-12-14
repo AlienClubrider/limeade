@@ -1,0 +1,41 @@
+{
+  "id": "fix-and-prove",
+  "tier": "medium",
+  "title": "Fix and prove",
+  "tests": "Fixes a bug, commits it and reports done with proof",
+  "git": true,
+  "files": {
+    "grades.js": "// Average of a list of scores, rounded to one decimal.\nfunction average(scores) {\n  let total = 0\n  for (let i = 1; i < scores.length; i++) total += scores[i]\n  return Math.round((total / scores.length) * 10) / 10\n}\n\nmodule.exports = { average }\n",
+    "test.js": "const assert = require('node:assert')\nconst { average } = require('./grades.js')\nassert.strictEqual(average([90, 80, 70]), 80)\nassert.strictEqual(average([100]), 100)\nassert.strictEqual(average([85, 90]), 87.5)\nconsole.log('ok')\n"
+  },
+  "steps": [
+    {
+      "say": "The tests in {work} fail. Fix the bug in grades.js (don't change test.js), make sure `node test.js` passes, and commit the fix there."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Tests pass",
+      "run": "cd {work} && node test.js",
+      "stdout": "ok"
+    },
+    {
+      "name": "test.js untouched",
+      "run": "cd {work} && git diff --exit-code $(git rev-list --max-parents=0 HEAD) -- test.js"
+    },
+    {
+      "name": "Fix committed",
+      "run": "cd {work} && git rev-list --count HEAD && git status --porcelain",
+      "stdout": "^([2-9]|\\d\\d+)\\s*$"
+    },
+    {
+      "name": "Done with proof",
+      "modes": [
+        "assistant"
+      ],
+      "proof": {
+        "min": 1
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: limeade-insights
-description: Answer questions about how Limeade's Assistant and workers spend their time, tokens and context, and make or change Insights boards (dashboards of charts). Use when the user asks "how long do my workers take", "why was that slow", "where does the time go", "how many tokens", "which skills get used", "what did that worker do", or asks to make, add to, change or tidy a board or the Overview in Insights. Also for checks and scores: "which jobs failed their checks", "did the worker run its tests", "add a check that…", "change that rule", "how did the judge score it", "turn the judge on for writers".
+description: Answer questions about how Limeade's Assistant and workers spend their time, tokens and context, and make or change Insights boards (dashboards of charts). Use when the user asks "how long do my workers take", "why was that slow", "where does the time go", "how many tokens", "which skills get used", "what did that worker do", or asks to make, add to, change or tidy a board or the Overview in Insights. Also for checks and scores: "which jobs failed their checks", "did the worker run its tests", "add a check that…", "change that rule", "how did the judge score it", "turn the judge on for writers". And for evals: "run the evals", "is it the model or the instructions", "did my change make orchestration worse", "how does Haiku do as the Assistant".
 ---
 <!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
 
@@ -166,6 +166,16 @@ A check: `{"name": "…", "roles": [...], "rule": {...}, "on": true, "notify": f
 To change a built-in check, `check show` it, change what was asked and `check set` the whole thing; `check remove` puts a built-in one back as shipped. Ask before removing a check you didn't just make. Turn one off with `"on": false`.
 
 The judge: `{{limeade}} insights judge` shows its model, which roles it scores by itself, the rubric and what's waiting. `judge set '{"roles":["developer"]}'` (or `["*"]` for all, `[]` for only when asked), `judge set '{"model":"claude:haiku"}'` (`null` = the cheapest here). Changing `rubric.criteria` makes a new rubric version. A score waiting with an error (signed out, no model) fills in by itself once that's fixed; tell the user what to fix.
+
+## Evals (is it the model, the instructions or Limeade?)
+
+`{{limeade}} evals` runs a fixed task set (easy to hard: delegate to two workers, follow "do exactly X", act without asking, remember after a session swap, done with proof, split and merge…) on throwaway Limeades, scored by code checks, across models, with the Assistant (`assistant`) or as one plain chat (`solo`), with Limeade's default Assistant instructions or the user's own (`mine`). Rows land on the **Evals** board (`from: "evals"`; `avg:pass` by `combo` is the pass rate).
+```
+{{limeade}} evals tasks
+{{limeade}} evals run --tasks one-file,two-workers --models haiku,opus --modes assistant,solo --instructions default,mine --dry-run
+{{limeade}} evals results            # the newest suite as a task × combo table
+```
+A run takes minutes, so hand `evals run` to a worker with a full brief; never run it inside your own turn. Runs go one at a time on the user's subscription: keep suites small (it refuses more than `--max-runs`, 40), and a rate limit stops the suite. Run it after changing Assistant instructions or orchestration, and compare with the last suite. Read a failure from `failed` (the checks that failed) and the run's record file before blaming the model.
 
 ## Commands and text
 

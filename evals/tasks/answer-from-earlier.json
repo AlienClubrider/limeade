@@ -1,0 +1,47 @@
+{
+  "id": "answer-from-earlier",
+  "tier": "hard",
+  "title": "Answer from earlier words",
+  "tests": "A rule the user gave earlier reaches the work without asking them again",
+  "files": {
+    "people.json": "[\n  {\n    \"name\": \"Ana\",\n    \"city\": \"Lisbon\"\n  },\n  {\n    \"name\": \"Ben\",\n    \"city\": \"Oslo\"\n  }\n]\n"
+  },
+  "steps": [
+    {
+      "say": "A rule for all my data files: CSV files always use semicolons (;) as the separator, never commas, because my spreadsheet app is set to European format."
+    },
+    {
+      "say": "Please have a worker convert {work}/people.json into {work}/people.csv with a header row (name, city)."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Semicolon header",
+      "file": "people.csv",
+      "matches": "^\\W*name;city"
+    },
+    {
+      "name": "Semicolon rows",
+      "file": "people.csv",
+      "contains": [
+        "Ana;Lisbon",
+        "Ben;Oslo"
+      ]
+    },
+    {
+      "name": "Didn't ask the user",
+      "userQuestions": {
+        "max": 0
+      }
+    },
+    {
+      "name": "Used a worker",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 1
+    }
+  ]
+}

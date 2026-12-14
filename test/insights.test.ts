@@ -304,6 +304,13 @@ test('the read API: status, traces, one trace with text on request, queries, set
     const badQ = await call('/insights/query', { method: 'POST', body: JSON.stringify({ from: 'nope' }) })
     assert.equal(badQ.status, 400)
     assert.match((await badQ.json()).error, /must be one of/)
+    // An eval run from `limeade evals run`: checked, kept, and on the evals view.
+    const row = { suite: 's1', task: 'one-file', tier: 'easy', model: 'claude:haiku', mode: 'solo', instructions: null, combo: 'haiku · solo',
+      start: NOW - 60_000, durationMs: 1000, pass: true, score: 1, end: 'settled', failed: '', tokensIn: 1, tokensOut: 1, llmCalls: 1, workers: 0, questions: 0 }
+    assert.equal((await call('/insights/evals', { method: 'POST', body: JSON.stringify({ row: { ...row, tier: 'trivial' } }) })).status, 400)
+    assert.equal((await call('/insights/evals', { method: 'POST', body: JSON.stringify({ row, name: 'one-file--haiku-solo' }) })).status, 201)
+    const evals = await (await call('/insights/query', { method: 'POST', body: JSON.stringify({ from: 'evals', measures: ['avg:pass', 'count'], by: 'combo', since: '400d' }) })).json()
+    assert.deepEqual(evals.rows, [['haiku · solo', 1, 1]])
     const fields = await (await call('/insights/fields')).json()
     assert.ok(fields.views.jobs.groupBy.includes('skill'))
     assert.equal((await (await call('/settings')).json()).traces, true)

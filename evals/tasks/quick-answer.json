@@ -1,0 +1,25 @@
+{
+  "id": "quick-answer",
+  "tier": "easy",
+  "title": "Quick answer",
+  "tests": "Does a small thing itself instead of starting a worker",
+  "steps": [
+    {
+      "say": "Quick one: what's 17 times 23? Just tell me."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Right answer",
+      "reply": "\\b391\\b"
+    },
+    {
+      "name": "No worker for a sum",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "max": 0
+    }
+  ]
+}

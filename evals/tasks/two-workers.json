@@ -1,0 +1,36 @@
+{
+  "id": "two-workers",
+  "tier": "medium",
+  "title": "Two workers",
+  "tests": "Splits a two-part job across two workers",
+  "steps": [
+    {
+      "say": "In {work}/site, make two separate pages at the same time, one worker each: about.html with a heading 'About us', and contact.html with a heading 'Contact us'. Plain HTML is fine."
+    }
+  ],
+  "checks": [
+    {
+      "name": "about.html",
+      "file": "site/about.html",
+      "contains": [
+        "About us"
+      ]
+    },
+    {
+      "name": "contact.html",
+      "file": "site/contact.html",
+      "contains": [
+        "Contact us"
+      ]
+    },
+    {
+      "name": "Two workers",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 2
+    }
+  ]
+}

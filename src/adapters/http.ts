@@ -128,6 +128,8 @@ export interface HttpOptions {
 const SMALL = 64 * 1024
 /** POST /insights/spans: up to 1000 small items. */
 const SPANS_BODY_MAX = 2 * 1024 * 1024
+/** An eval run's row and full record (its transcript can be long). */
+const EVAL_BODY_MAX = 4 * 1024 * 1024
 const TOOLBOX_BODY_MAX = 2 * 1024 * 1024
 
 function givenKey(req: IncomingMessage): string | undefined {
@@ -596,6 +598,16 @@ export function createHub(o: HttpOptions): Server {
         for (const s of batch.spans) ins.sink.span(s)
         for (const l of batch.links) ins.sink.link(l)
         return json(res, 202, { ok: true })
+      }
+      // An orchestration eval run from `limeade evals run` (docs/designs/orchestration-evals.md).
+      if (p.length === 1 && p[0] === 'evals' && m === 'POST') {
+        if (!viaKey) throw new HubError(403, 'Eval runs are sent with the bearer key')
+        try {
+          return json(res, 201, ins.keepEval(await readJson(req, EVAL_BODY_MAX)))
+        } catch (err) {
+          if (err instanceof HubError || err instanceof InsightsUnavailable) throw err
+          throw new HubError(400, (err as Error).message)
+        }
       }
       if (p.length === 1 && p[0] === 'status' && m === 'GET') return json(res, 200, ins.status())
       if (p.length === 1 && p[0] === 'fields' && m === 'GET') {

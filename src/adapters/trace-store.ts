@@ -12,6 +12,7 @@ import {
   type TraceInput, type TraceLink, type TraceSettings,
 } from '../domain/traces.ts'
 import type { CheckResult, JudgeScore, Thumbs } from '../domain/insights-checks.ts'
+import type { EvalRow } from '../domain/evals.ts'
 
 const SCHEMA_VERSION = 2
 
@@ -55,6 +56,14 @@ CREATE TABLE IF NOT EXISTS daily (
   PRIMARY KEY (day, kind, role, engine, model)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Orchestration evals (docs/designs/orchestration-evals.md): one row per run, kept until deleted (no prune).
+CREATE TABLE IF NOT EXISTS eval_runs (
+  suite TEXT NOT NULL, task TEXT NOT NULL, tier TEXT NOT NULL, model TEXT NOT NULL, mode TEXT NOT NULL, instructions TEXT,
+  combo TEXT NOT NULL, start_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, pass INTEGER NOT NULL, score REAL NOT NULL,
+  end_reason TEXT NOT NULL, failed TEXT NOT NULL DEFAULT '', tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL,
+  llm_calls INTEGER NOT NULL, workers INTEGER NOT NULL, questions INTEGER NOT NULL, record TEXT,
+  PRIMARY KEY (suite, task, combo)
+);
 CREATE TABLE IF NOT EXISTS annotations (
   trace_id TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL, span_id TEXT, value REAL, label TEXT, reason TEXT,
   detail TEXT, version TEXT, data TEXT, at_ms INTEGER NOT NULL,
@@ -126,6 +135,8 @@ const VIEW_SQL = {
   checks: `SELECT a.trace_id AS traceId, t.title AS title, t.role AS role, t.engine AS engine, t.model AS model, t.project AS project,
     t.start_ms AS start, a.name AS "check", json_extract(a.data, '$.name') AS name, a.label AS result, a.reason AS reason, a.at_ms AS at
     FROM annotations a JOIN traces t ON t.trace_id = a.trace_id WHERE a.source = 'check'`,
+  evals: `SELECT suite, task, tier, model, mode, instructions, combo, start_ms AS start, duration_ms AS durationMs, pass, score,
+    end_reason AS "end", failed, tokens_in AS tokensIn, tokens_out AS tokensOut, llm_calls AS llmCalls, workers, questions, record FROM eval_runs`,
   scores: `SELECT t.trace_id AS traceId, t.title AS title, t.role AS role, t.engine AS engine, t.model AS model, t.project AS project,
     t.start_ms AS start, json_extract(j.data, '$.model') AS judge, CAST(j.version AS INTEGER) AS rubric, j.value AS score, th.value AS thumbs
     FROM traces t LEFT JOIN annotations j ON j.trace_id = t.trace_id AND j.source = 'judge' AND j.label = 'done'
@@ -372,6 +383,14 @@ export class TraceStore implements TraceSink {
 
   meta(key: string): string | null {
     return ((this.reader.prepare('SELECT value FROM meta WHERE key = ?').get(key) as Row | undefined)?.value as string) ?? null
+  }
+
+  /** An eval run's row (a re-run of the same task and combo in the same suite replaces it). */
+  addEvalRun(r: EvalRow, record: string | null): void {
+    this.db.prepare(`INSERT OR REPLACE INTO eval_runs (suite, task, tier, model, mode, instructions, combo, start_ms, duration_ms, pass, score,
+      end_reason, failed, tokens_in, tokens_out, llm_calls, workers, questions, record) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(r.suite, r.task, r.tier, r.model, r.mode, r.instructions, r.combo, Math.round(r.start), Math.round(r.durationMs), r.pass ? 1 : 0, r.score,
+        r.end, r.failed, Math.round(r.tokensIn), Math.round(r.tokensOut), Math.round(r.llmCalls), Math.round(r.workers), Math.round(r.questions), record)
   }
 
   status(): StoreStatus {

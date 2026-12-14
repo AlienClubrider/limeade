@@ -8,6 +8,7 @@
 //   limeade claude-sign-in [check | failed …] is Claude's sign-in working? (src/cli/claude-sign-in.ts)
 //   limeade insights …                       traces and boards behind Debug mode (src/cli/insights.ts)
 //   limeade check …                          check the web app in a headless browser, read-only (src/cli/check.ts)
+//   limeade evals …                          orchestration evals on throwaway hubs (src/cli/evals.ts)
 //   limeade voice [piper]                    install the offline read-aloud voice (Kokoro, or the lighter Piper; needs python3 and ffmpeg)
 // Plain JavaScript on purpose: npx runs this from node_modules, where Node won't run TypeScript. The app
 // itself is copied out to its own folder and runs from there. Only Node 24 (with its npm) is needed.
@@ -36,7 +37,7 @@ const UNIT_FILE = join(xdg('XDG_CONFIG_HOME', '.config'), 'systemd', 'user', UNI
 const LOG = MAC ? join(HOME, 'Library', 'Logs', 'Limeade', 'limeade.log') : null
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '..')
 /** What the app needs to run; tests, docs and the like stay behind. */
-const APP_FILES = ['package.json', 'npm-shrinkwrap.json', 'bin', 'src', 'public', 'defaults', 'README.md', 'docs', 'LICENSE']
+const APP_FILES = ['package.json', 'npm-shrinkwrap.json', 'bin', 'src', 'public', 'defaults', 'evals', 'README.md', 'docs', 'LICENSE']
 
 const say = (line = '') => process.stdout.write(`${line}\n`)
 function die(msg) {
@@ -401,14 +402,15 @@ switch (cmd) {
   case 'runs':
   case 'insights':
   case 'check':
+  case 'evals':
   case 'claude-sign-in': {
     // Node runs the TypeScript from the installed copy (or a checkout), not from npx's node_modules.
     const env = { ...process.env, LIMEADE_HUB: process.env.LIMEADE_HUB || `http://127.0.0.1:${port()}` }
     const roles = cmd === 'roles' || cmd === 'runtimes' || cmd === 'engines' || cmd === 'runs'
-    const file = cmd === 'claude-sign-in' ? 'claude-sign-in.ts' : cmd === 'insights' ? 'insights.ts' : cmd === 'check' ? 'check.ts' : cmd === 'agents' ? 'agents.ts' : roles ? 'roles.ts' : 'monitor.ts'
+    const file = cmd === 'claude-sign-in' ? 'claude-sign-in.ts' : cmd === 'insights' ? 'insights.ts' : cmd === 'check' ? 'check.ts' : cmd === 'evals' ? 'evals.ts' : cmd === 'agents' ? 'agents.ts' : roles ? 'roles.ts' : 'monitor.ts'
     const r = spawnSync(process.execPath, [join(HERE, 'src', 'cli', file), ...(roles ? [cmd] : []), ...rest], { stdio: 'inherit', env })
     process.exit(r.status ?? 1)
   }
   default:
-    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | voice [piper] | monitor … | agents … | roles … | runtimes | runs … | insights … | check … | claude-sign-in …')
+    say('limeade [install] [--port N] | status | start | stop | restart | logs | open | phone <name> | uninstall [--all] | voice [piper] | monitor … | agents … | roles … | runtimes | runs … | insights … | check … | evals … | claude-sign-in …')
 }

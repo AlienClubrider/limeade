@@ -38,11 +38,13 @@
     const f = fieldOf(col)
     if (f === 'start' || f === 'end') return new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     if (isDuration(f)) return duration(v)
+    // Evals: pass (1/0, so its average is the pass rate) and score (0-1) read as percentages.
+    if (f === 'pass' || f === 'score') return `${Math.round(v * 100)}%`
     return compact(v)
   }
 
   /** What a counted row is, per view. */
-  const NOUN = { jobs: 'jobs', turns: 'turns', spans: 'calls', skills: 'loads', daily: 'days' }
+  const NOUN = { jobs: 'jobs', turns: 'turns', spans: 'calls', skills: 'loads', daily: 'days', evals: 'runs' }
   /** Short words for fields after a number ("96 model calls", "31k out"). */
   const WORD = {
     waitYouMs: 'on you', waitMs: 'waiting', modelMs: 'model', toolMs: 'tools', activeMs: 'active', spawnMs: 'to start',
@@ -61,6 +63,7 @@
     if (agg === 'p90') return `p90 ${val}`
     if (agg === 'sum' && f === 'waitYouMs') return `+${val} on you`
     const tail = isDuration(f) ? (WORD[f] && f !== 'durationMs' ? ` ${WORD[f]}` : '') : ` ${words(f)}`
+    if (agg === 'avg' && f === 'pass') return `${val} pass`
     if (agg === 'avg') return `avg ${val}${tail}`
     if (agg === 'min' || agg === 'max') return `${agg} ${val}${tail}`
     return `${val}${tail}`

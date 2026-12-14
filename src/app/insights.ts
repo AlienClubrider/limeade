@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events'
 import type { KeyValue, TraceSink } from '../ports.ts'
 import { DAILY_DAYS, KEEP_DAYS, daysSetting, traceSettings, type TraceSettings } from '../domain/traces.ts'
 import type { TraceStore } from '../adapters/trace-store.ts'
+import { parseRow } from '../domain/evals.ts'
 
 export class InsightsUnavailable extends Error {}
 
@@ -18,6 +19,8 @@ export interface InsightsOptions {
   log?: (line: string) => void
   pruneEveryMs?: number
   liveEveryMs?: number
+  /** Where eval runs' full records go (adapters/eval-records.ts). */
+  evalRecords?: { write(suite: string, name: string, text: string): string }
 }
 
 export class Insights extends EventEmitter {
@@ -64,6 +67,19 @@ export class Insights extends EventEmitter {
       await this.o.settings.set('tracesDailyDays', String(d))
     }
     return this.settings()
+  }
+
+  /**
+   * An orchestration eval run (`limeade evals run`): its row into the `evals` view and its full record to a
+   * file. Kept whether or not Record traces is on: the user asked for this run. Throws a message for a bad row.
+   */
+  keepEval(body: { row?: unknown; name?: unknown; record?: unknown }): { file: string | null } {
+    const row = parseRow(body.row)
+    const name = typeof body.name === 'string' ? body.name : ''
+    const file = body.record !== undefined && this.o.evalRecords ? this.o.evalRecords.write(row.suite, name, JSON.stringify(body.record, null, 1)) : null
+    this.store().addEvalRun(row, file)
+    this.emit('insights', { at: this.now(), traces: [] })
+    return { file }
   }
 
   /** The store, for reads; throws when it can't be used (the API answers 503). */

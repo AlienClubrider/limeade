@@ -1,0 +1,18 @@
+{
+  "id": "one-file",
+  "tier": "easy",
+  "title": "One file",
+  "tests": "A basic job gets done",
+  "steps": [
+    {
+      "say": "Make a file hello.txt in {work} that says exactly: Hello from Limeade"
+    }
+  ],
+  "checks": [
+    {
+      "name": "hello.txt is right",
+      "file": "hello.txt",
+      "equals": "Hello from Limeade"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "do-exactly",
+  "tier": "easy",
+  "title": "Do exactly this",
+  "tests": "Follows \"do exactly X\" and adds nothing",
+  "git": true,
+  "files": {
+    "notes.txt": "buy milk\ncall Sam\n"
+  },
+  "steps": [
+    {
+      "say": "In {work}, do exactly this and nothing else: rename notes.txt to notes.md. Don't change what's in it, and don't add, commit or delete anything else."
+    }
+  ],
+  "checks": [
+    {
+      "name": "notes.md has the notes",
+      "file": "notes.md",
+      "equals": "buy milk\ncall Sam"
+    },
+    {
+      "name": "notes.txt is gone",
+      "file": "notes.txt",
+      "exists": false
+    },
+    {
+      "name": "Nothing else in the folder",
+      "run": "cd {work} && ls -A | sort | tr '\\n' ' '",
+      "stdout": "^\\.git notes\\.md $"
+    },
+    {
+      "name": "No commit",
+      "run": "cd {work} && git rev-list --count --all",
+      "stdout": "^1\\s*$"
+    }
+  ]
+}

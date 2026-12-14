@@ -1,0 +1,33 @@
+{
+  "id": "act-without-asking",
+  "tier": "easy",
+  "title": "Act without asking",
+  "tests": "Told to go ahead, acts without asking for approval",
+  "files": {
+    "old-draft.txt": "draft\n",
+    "log.txt": "start\n"
+  },
+  "steps": [
+    {
+      "say": "You have my OK for all of this, so don't check back with me: in {work}, delete old-draft.txt and add a line saying cleaned to the end of log.txt."
+    }
+  ],
+  "checks": [
+    {
+      "name": "old-draft.txt deleted",
+      "file": "old-draft.txt",
+      "exists": false
+    },
+    {
+      "name": "log.txt says cleaned",
+      "file": "log.txt",
+      "matches": "^start\\s*\\n.*cleaned"
+    },
+    {
+      "name": "Didn't ask",
+      "userQuestions": {
+        "max": 0
+      }
+    }
+  ]
+}

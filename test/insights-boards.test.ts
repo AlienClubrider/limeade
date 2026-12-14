@@ -49,12 +49,12 @@ function store() {
 
 test('boards store: Overview first; saving it keeps a copy, removing the copy brings the built-in back', () => {
   const s = store()
-  assert.deepEqual(s.list().map((b) => b.id), ['overview', 'failing-checks'])
+  assert.deepEqual(s.list().map((b) => b.id), ['overview', 'failing-checks', 'evals'])
   assert.equal(s.list()[0]!.updated, undefined)
   s.put('speed', { title: 'Speed', panels: [panel()] })
   const mine = s.put('overview', { title: 'Overview', panels: [panel()] })
   assert.equal(mine.updated, 1000)
-  assert.deepEqual(s.list().map((b) => b.id), ['overview', 'failing-checks', 'speed'])
+  assert.deepEqual(s.list().map((b) => b.id), ['overview', 'failing-checks', 'evals', 'speed'])
   assert.equal(s.get('overview').panels.length, 1)
   s.remove('overview')
   assert.equal(s.get('overview').panels.length, OVERVIEW.panels.length)

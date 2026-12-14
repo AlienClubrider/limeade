@@ -50,6 +50,8 @@ own voice reads.
 
 The [guide](docs/guide.md) covers the rest on one page: workers, monitors, roles, runtimes and models,
 your phone, settings, and what's under the hood. Each command has its own help (`limeade roles help`).
+To check a change to the Assistant's instructions or to Limeade itself, `limeade evals run` scores a fixed task
+set across models, with and without the Assistant (Insights › Evals).
 
 ## License
 

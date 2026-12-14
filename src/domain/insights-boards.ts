@@ -3,7 +3,7 @@
 // Pure rules only. The query's fields are checked by the trace store when the panel runs (a bad one shows as
 // that panel's error), so a board stays valid when traces later learn new fields.
 
-export type View = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores'
+export type View = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores' | 'evals'
 export type Chart = 'number' | 'line' | 'bar' | 'table' | 'stack' | 'jobs' | 'failing'
 
 /** The query a panel runs (DESIGN-insights.md §5). Only its shape is checked here. */
@@ -47,9 +47,9 @@ export const FAILING_ID = 'failing-checks'
 export const MAX_BOARDS = 50
 export const MAX_PANELS = 24
 
-const VIEWS: readonly View[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores']
+const VIEWS: readonly View[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores', 'evals']
 const CHARTS: readonly Chart[] = ['number', 'line', 'bar', 'table', 'stack', 'jobs', 'failing']
-const GROUPS = ['role', 'engine', 'model', 'project', 'skill', 'tool', 'category', 'op', 'kind', 'status', 'outcome', 'day', 'hour', 'checks', 'check', 'result', 'judge']
+const GROUPS = ['role', 'engine', 'model', 'project', 'skill', 'tool', 'category', 'op', 'kind', 'status', 'outcome', 'day', 'hour', 'checks', 'check', 'result', 'judge', 'suite', 'task', 'tier', 'mode', 'instructions', 'combo', 'end']
 const ID = /^[a-z0-9-]{1,40}$/
 const MEASURE = /^(count|(sum|avg|min|max|p50|p90):[A-Za-z]{1,40})$/
 const FIELD = /^[A-Za-z]{1,40}$/
@@ -269,5 +269,52 @@ export const FAILING: Board = {
   ],
 }
 
+export const EVALS_ID = 'evals'
+
+/** Orchestration evals (docs/designs/orchestration-evals.md): `limeade evals run` fills it. avg:pass is the pass rate. */
+export const EVALS: Board = {
+  id: EVALS_ID,
+  title: 'Evals',
+  panels: [
+    {
+      id: 'combos',
+      title: 'Pass rate by combo',
+      chart: 'bar',
+      note: '30 days',
+      query: { from: 'evals', measures: ['avg:pass'], by: 'combo', since: '30d', order: { field: 'avg:pass', dir: 'desc' } },
+    },
+    {
+      id: 'combo-costs',
+      title: 'Time and tokens by combo',
+      chart: 'table',
+      note: '30 days',
+      query: { from: 'evals', measures: ['count', 'avg:pass', 'p50:durationMs', 'avg:tokensOut', 'avg:llmCalls'], by: 'combo', since: '30d' },
+    },
+    {
+      id: 'tasks',
+      title: 'Pass rate by task',
+      chart: 'table',
+      note: '30 days',
+      width: 'half',
+      query: { from: 'evals', measures: ['avg:pass', 'count'], by: 'task', since: '30d', order: { field: 'avg:pass', dir: 'asc' } },
+    },
+    {
+      id: 'tiers',
+      title: 'Pass rate by tier',
+      chart: 'bar',
+      note: '30 days',
+      width: 'half',
+      query: { from: 'evals', measures: ['avg:pass'], by: 'tier', since: '30d' },
+    },
+    {
+      id: 'failures',
+      title: 'Latest failures',
+      chart: 'table',
+      note: 'which check failed',
+      query: { from: 'evals', fields: ['start', 'task', 'combo', 'failed', 'end'], where: { pass: 0 }, since: '30d', limit: 30 },
+    },
+  ],
+}
+
 /** The boards that ship, in the order they're listed. */
-export const BUILT_IN_BOARDS: readonly Board[] = [OVERVIEW, FAILING]
+export const BUILT_IN_BOARDS: readonly Board[] = [OVERVIEW, FAILING, EVALS]

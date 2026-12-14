@@ -12,6 +12,7 @@
     "src",
     "public",
     "defaults",
+    "evals",
     "README.md",
     "docs",
     "LICENSE",

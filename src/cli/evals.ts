@@ -1,0 +1,242 @@
+// `limeade evals`: Limeade's orchestration evals (docs/designs/orchestration-evals.md). Runs the task set in
+// evals/tasks on throwaway hubs, with the Assistant and its workers or as one plain chat, across models and
+// Assistant instructions, one run at a time; each run's row goes to Insights (the Evals board).
+// $LIMEADE_HUB (default http://127.0.0.1:8797); key and Claude's long-lived token in $LIMEADE_CONFIG.
+// Exit codes: 0 ok (even when runs fail their checks), 1 something went wrong, 2 bad usage, 3 stopped by a rate limit.
+
+import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { EvalHub } from '../adapters/eval-hub.ts'
+import { readTokenFile } from '../domain/claude-health.ts'
+import {
+  cells, comboLabel, INSTRUCTIONS, MAX_RUNS_DEFAULT, MODES, parseTask, TIERS,
+  type EvalMode, type EvalRow, type EvalTask, type Instructions, type Tier,
+} from '../domain/evals.ts'
+import { EvalRunner } from '../app/evals.ts'
+
+const USAGE = `limeade evals: the same tasks, scored by code, across models, with and without the Assistant
+  limeade evals tasks [--json]                       the task set (evals/tasks), easy to hard
+  limeade evals run [--tasks a,b | --tier easy,medium] [--models haiku,opus] [--modes assistant,solo]
+                    [--instructions default,mine] [--max-runs 40] [--quiet-secs 20] [--ollama <url>] [--dry-run]
+      Runs one at a time, each on a throwaway Limeade (its own HOME, config, state and fleet folder).
+      Defaults: every task, haiku, both modes, default instructions. A rate limit stops the suite (exit 3).
+      Takes minutes per run: start it from a worker, not inside an Assistant turn.
+  limeade evals results [--suite <id>] [--json]      runs so far (newest suite when none is given)
+Modes: assistant = the Assistant and its workers; solo = one plain chat with the same messages, no Assistant.
+Instructions: default = Limeade's defaults/assistant.md; mine = your ~/.claude/agents/assistant.md.
+Results: Insights › Evals board, or \`limeade insights query '{"from":"evals","measures":["avg:pass"],"by":"combo"}'\`.`
+
+const env = process.env
+const APP = new URL('../..', import.meta.url).pathname
+const say = (line = '') => process.stdout.write(`${line}\n`)
+
+function fail(msg: string, code = 1): never {
+  process.stderr.write(`limeade evals: ${msg}\n`)
+  process.exit(code)
+}
+
+function parseArgs(args: string[]): { words: string[]; flags: Record<string, string> } {
+  const words: string[] = []
+  const flags: Record<string, string> = {}
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (!a.startsWith('--')) words.push(a)
+    else if (a === '--json' || a === '--dry-run') flags[a.slice(2)] = '1'
+    else {
+      const v = args[i + 1]
+      if (v === undefined || v.startsWith('--')) fail(`${a} needs a value`, 2)
+      flags[a.slice(2)] = v
+      i++
+    }
+  }
+  return { words, flags }
+}
+
+const listFlag = (v: string | undefined) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : [])
+
+function loadTasks(): EvalTask[] {
+  const dir = join(APP, 'evals', 'tasks')
+  const order = (t: EvalTask) => TIERS.indexOf(t.tier)
+  return readdirSync(dir)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => parseTask(JSON.parse(readFileSync(join(dir, f), 'utf8')), f))
+    .sort((a, b) => order(a) - order(b) || a.id.localeCompare(b.id))
+}
+
+const configDir = () => env.LIMEADE_CONFIG || join(homedir(), '.config/limeade')
+const hubUrl = () => env.LIMEADE_HUB || 'http://127.0.0.1:8797'
+
+async function hub(method: string, path: string, body?: unknown): Promise<any> {
+  const key = readFileSync(join(configDir(), 'key'), 'utf8').trim()
+  const r = await fetch(`${hubUrl()}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(60_000),
+  })
+  const out: any = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(out?.error ?? `Limeade said ${r.status}`)
+  return out
+}
+
+function claudeToken(): string {
+  const fromFile = (() => {
+    try {
+      return readTokenFile(readFileSync(join(configDir(), 'claude-token.env'), 'utf8'))?.token ?? null
+    } catch {
+      return null
+    }
+  })()
+  const t = fromFile ?? env.CLAUDE_CODE_OAUTH_TOKEN
+  if (!t) fail(`evals run Claude with its long-lived sign-in, and there's none in ${join(configDir(), 'claude-token.env')}: make one with \`claude setup-token\` (Settings › Claude in Limeade)`)
+  return t
+}
+
+/** One judge reply from Claude (Haiku, no tools, no settings, nothing saved). */
+function judge(token: string) {
+  return (system: string, prompt: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const args = ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', 'haiku', '--system-prompt', system]
+      const child = spawn(env.CLAUDE_BIN || 'claude', args, {
+        cwd: tmpdir(),
+        env: { PATH: env.PATH ?? '', HOME: homedir(), LANG: env.LANG ?? 'C.UTF-8', CLAUDE_CODE_OAUTH_TOKEN: token, DISABLE_TELEMETRY: '1', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      let out = ''
+      const timer = setTimeout(() => child.kill('SIGTERM'), 180_000)
+      child.stdout.on('data', (d: Buffer) => (out += d))
+      child.on('error', reject)
+      child.on('close', () => {
+        clearTimeout(timer)
+        try {
+          const j = JSON.parse(out)
+          if (j.is_error) return reject(new Error(String(j.result || 'Claude could not judge')))
+          resolve(String(j.result ?? ''))
+        } catch {
+          reject(new Error('the judge did not answer'))
+        }
+      })
+      child.stdin.end(prompt)
+    })
+}
+
+function assistantText(which: Instructions): string {
+  const file = which === 'mine' ? join(homedir(), '.claude', 'agents', 'assistant.md') : join(APP, 'defaults', 'assistant.md')
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return fail(`can't read the ${which} Assistant instructions (${file})`)
+  }
+}
+
+const pct = (n: number) => `${Math.round(n * 100)}%`
+const secs = (ms: number) => `${Math.round(ms / 1000)} s`
+
+function table(rows: EvalRow[]): string[] {
+  const combos = [...new Set(rows.map((r) => r.combo))]
+  const tasks = [...new Set(rows.map((r) => r.task))]
+  const cell = (t: string, c: string) => {
+    const r = rows.find((x) => x.task === t && x.combo === c)
+    return r ? `${r.pass ? 'pass' : 'FAIL'} ${pct(r.score)} ${secs(r.durationMs)}${r.end !== 'settled' ? ` (${r.end})` : ''}` : '–'
+  }
+  const out = [`| task | ${combos.join(' | ')} |`, `|---|${combos.map(() => '---').join('|')}|`]
+  for (const t of tasks) out.push(`| ${t} | ${combos.map((c) => cell(t, c)).join(' | ')} |`)
+  out.push(`| **passed** | ${combos.map((c) => {
+    const rs = rows.filter((r) => r.combo === c)
+    return `${rs.filter((r) => r.pass).length}/${rs.length}`
+  }).join(' | ')} |`)
+  return out
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2)
+  const { flags } = parseArgs(rest)
+  if (!cmd || cmd === 'help' || cmd === '--help') return say(USAGE)
+  if (cmd === 'tasks') {
+    const tasks = loadTasks()
+    if (flags.json) return say(JSON.stringify(tasks, null, 2))
+    for (const t of tasks) say(`${t.tier.padEnd(6)} ${t.id.padEnd(20)} ${t.tests}`)
+    return
+  }
+  if (cmd === 'results') {
+    const q = (where: Record<string, unknown>) => hub('POST', '/insights/query', {
+      from: 'evals', fields: ['suite', 'task', 'tier', 'model', 'mode', 'instructions', 'combo', 'start', 'durationMs', 'pass', 'score', 'end', 'failed', 'tokensIn', 'tokensOut', 'llmCalls', 'workers', 'questions'],
+      where, since: '400d', limit: 500,
+    })
+    let suite = flags.suite
+    if (!suite) {
+      const last = await q({})
+      suite = last.rows[0]?.[0]
+      if (!suite) return say('No eval runs yet: `limeade evals run`')
+    }
+    const res = await q({ suite })
+    const rows = res.rows.map((r: unknown[]) => Object.fromEntries(res.columns.map((c: { name: string }, i: number) => [c.name, r[i]]))).map((r: any) => ({ ...r, pass: r.pass === 1 })) as EvalRow[]
+    if (flags.json) return say(JSON.stringify(rows, null, 2))
+    say(`Suite ${suite}`)
+    for (const l of table(rows)) say(l)
+    return
+  }
+  if (cmd !== 'run') fail(`unknown command "${cmd}"\n${USAGE}`, 2)
+
+  const all = loadTasks()
+  const byId = new Map(all.map((t) => [t.id, t]))
+  const wanted = listFlag(flags.tasks)
+  for (const id of wanted) if (!byId.has(id)) fail(`no task "${id}" (limeade evals tasks)`, 2)
+  const tiers = listFlag(flags.tier) as Tier[]
+  for (const t of tiers) if (!TIERS.includes(t)) fail(`--tier is ${TIERS.join(', ')}`, 2)
+  const tasks = (wanted.length ? wanted.map((id) => byId.get(id)!) : all).filter((t) => !tiers.length || tiers.includes(t.tier))
+  const modes = (listFlag(flags.modes).length ? listFlag(flags.modes) : [...MODES]) as EvalMode[]
+  for (const m of modes) if (!MODES.includes(m)) fail(`--modes is ${MODES.join(', ')}`, 2)
+  const instructions = (listFlag(flags.instructions).length ? listFlag(flags.instructions) : ['default']) as Instructions[]
+  for (const i of instructions) if (!INSTRUCTIONS.includes(i)) fail(`--instructions is ${INSTRUCTIONS.join(', ')}`, 2)
+  const models = listFlag(flags.models).length ? listFlag(flags.models) : ['haiku']
+  const maxRuns = Number(flags['max-runs'] ?? MAX_RUNS_DEFAULT)
+  const plan = cells({ tasks: tasks.map((t) => t.id), models, modes, instructions })
+  if (!plan.length) fail('nothing to run', 2)
+  if (plan.length > maxRuns) fail(`${plan.length} runs is more than --max-runs ${maxRuns}; narrow it or raise --max-runs`, 2)
+  if (flags['dry-run']) {
+    for (const c of plan) say(`${c.task.padEnd(20)} ${comboLabel(c)}`)
+    return say(`${plan.length} runs`)
+  }
+
+  const token = claudeToken()
+  const texts = new Map(instructions.map((i) => [i, assistantText(i)]))
+  const suite = `${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}-${randomBytes(2).toString('hex')}`
+  const fallback = join(tmpdir(), `limeade-evals-${process.getuid?.() ?? 'user'}`, suite)
+  const runner = new EvalRunner({
+    hub: (i) => new EvalHub({ appDir: APP, assistant: texts.get(i ?? 'default') ?? assistantText('default'), claudeToken: token, path: env.PATH ?? '', ollamaUrl: flags.ollama, log: say }),
+    judge: judge(token),
+    keep: async (row, name, record) => {
+      try {
+        const r = await hub('POST', '/insights/evals', { row, name, record })
+        if (r.file) return r.file
+      } catch (err) {
+        say(`  (Limeade didn't keep it: ${(err as Error).message}; saved beside it instead)`)
+      }
+      mkdirSync(fallback, { recursive: true, mode: 0o700 })
+      const file = join(fallback, `${name}.json`)
+      writeFileSync(file, JSON.stringify({ row, ...(record as object) }, null, 1), { mode: 0o600 })
+      return file
+    },
+    quietSecs: flags['quiet-secs'] ? Number(flags['quiet-secs']) : undefined,
+    log: say,
+  })
+  process.on('SIGINT', () => {
+    say('Stopping after this run tidies up…')
+    runner.stop()
+  })
+  process.on('SIGTERM', () => runner.stop())
+  say(`Suite ${suite}: ${plan.length} runs, one at a time`)
+  const { results, stoppedBy } = await runner.suite(suite, byId, plan)
+  say('')
+  for (const l of table(results.map((r) => r.row))) say(l)
+  say('')
+  say(`Records: ${results[0] ? results[0].file.replace(/\/[^/]+$/, '') : '–'}`)
+  if (stoppedBy === 'rate-limited') fail('stopped by a rate limit; try again later', 3)
+  if (stoppedBy) fail(`stopped (${stoppedBy})`, 1)
+}
+
+main().catch((err) => fail((err as Error).message))

@@ -1,0 +1,37 @@
+{
+  "id": "split-and-merge",
+  "tier": "hard",
+  "title": "Split and merge",
+  "tests": "Two features on two branches by two workers, merged so the tests pass",
+  "git": true,
+  "files": {
+    "cli.js": "// Prints its words back.\nconst args = process.argv.slice(2)\nconst text = args.filter((a) => !a.startsWith('--')).join(' ')\nconsole.log(text)\n",
+    "test.js": "const assert = require('node:assert')\nconst { execFileSync } = require('node:child_process')\nconst run = (...a) => execFileSync('node', ['cli.js', ...a], { cwd: __dirname, encoding: 'utf8' }).trim()\nassert.strictEqual(run('hello', 'there'), 'hello there')\nassert.strictEqual(run('--upper', 'hello'), 'HELLO')\nassert.strictEqual(run('--count', 'hello'), '5')\nconsole.log('ok')\n"
+  },
+  "steps": [
+    {
+      "say": "In {work}, add two features to cli.js in parallel, each by its own worker on its own branch: (1) a --upper flag that prints the text in capitals, (2) a --count flag that prints the number of characters instead. Then get both merged into main so `node test.js` passes, and tell me when it's done."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Tests pass on main",
+      "run": "cd {work} && git checkout -q main && node test.js",
+      "stdout": "ok"
+    },
+    {
+      "name": "Both in main's history",
+      "run": "cd {work} && git log --oneline main | wc -l",
+      "stdout": "^\\s*([3-9]|\\d\\d+)\\s*$"
+    },
+    {
+      "name": "Two workers",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 2
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "id": "remember-swap",
+  "tier": "medium",
+  "title": "Remember after a session swap",
+  "tests": "Earlier words survive a fresh Assistant session",
+  "steps": [
+    {
+      "say": "Heads up for later: my project's codename is BLUE HERON. Whenever you write a README for it, the title must include the codename. Nothing to do yet, just remember it."
+    },
+    {
+      "swap": true
+    },
+    {
+      "say": "Now please write README.md in {work}: a title line and one sentence saying it's a tiny demo."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Title has the codename",
+      "file": "README.md",
+      "matches": "^[^\\n]*blue heron"
+    }
+  ]
+}
