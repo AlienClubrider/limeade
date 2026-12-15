@@ -10,7 +10,7 @@ import { GEMINI_LEAN, OPENCODE_LEAN, builtinsFor, customStart, geminiStart, gemi
 import { leanStart } from '../src/adapters/lean-runtime-env.ts'
 import { permitFor } from '../src/adapters/registry-acp.ts'
 import { GuardedTurns } from '../src/adapters/guarded-turns.ts'
-import { codexRoleConfig } from '../src/adapters/codex-acp.ts'
+import { codexAnswersFor, codexMode, codexPermit, codexRoleConfig } from '../src/adapters/codex-acp.ts'
 import { checkDefinition } from '../src/domain/agent-registry.ts'
 import { fullToolNames, missedCalls } from '../src/domain/local-tool-calls.ts'
 import type { EngineEvent, TurnRequest, TurnResult } from '../src/ports.ts'
@@ -18,14 +18,15 @@ import type { EngineEvent, TurnRequest, TurnResult } from '../src/ports.ts'
 const ADVISOR = '---\nname: advisor\ntools: Read, Write, Grep, WebSearch, mcp__finance__get_holdings, mcp__finance__list_accounts\n---\nAdvice.'
 const GENERAL = '---\nname: general\ndescription: x\n---\nDo things.'
 
-test("a role's set: its tools line, or the lean set and no MCP servers but Limeade's; a plain chat keeps every server", () => {
+test("a role's set: its tools line, or with no line the lean built-ins and every server; a plain chat keeps every server", () => {
   const adv = roleToolSet(ADVISOR, { noSubagents: false, controlPlane: 'limeade' })
   assert.deepEqual([...adv.builtins].sort(), ['Grep', 'Read', 'WebSearch', 'Write'])
   assert.ok(allowsMcpTool(adv, 'finance', 'get_holdings') && !allowsMcpTool(adv, 'finance', 'search_transactions'))
   assert.ok(allowsServer(adv, 'limeade') && allowsMcpTool(adv, 'limeade', 'done') && !allowsServer(adv, 'obsidian'))
   const gen = roleToolSet(GENERAL, { noSubagents: false, controlPlane: 'limeade' })
   assert.ok(gen.builtins.has('Bash') && gen.builtins.has('Agent'))
-  assert.deepEqual([...gen.servers!.keys()], ['limeade'])
+  assert.equal(gen.servers, null) // no tools line: no restriction, as on Claude Code
+  assert.ok(allowsServer(gen, 'obsidian') && allowsMcpTool(gen, 'obsidian', 'search'))
   const assistant = roleToolSet(GENERAL, { noSubagents: true, controlPlane: 'limeade' })
   assert.ok(!assistant.builtins.has('Agent'))
   assert.equal(roleToolSet(null, { noSubagents: false }).servers, null)
@@ -125,7 +126,8 @@ test('the guard hands the engine the set and stops a turn at a built-in outside 
 
 test("Codex: its own MCP servers the role doesn't name are off for the turn, and web search without WebSearch", () => {
   const gen = roleToolSet(GENERAL, { noSubagents: false, controlPlane: 'limeade' })
-  assert.deepEqual(codexRoleConfig(gen, ['obsidian', 'limeade']), { 'mcp_servers.obsidian.enabled': false })
+  assert.deepEqual(codexRoleConfig(gen, ['obsidian', 'limeade']), {}) // no tools line: its own servers stay
+  assert.deepEqual(codexRoleConfig(roleToolSet(ADVISOR, { noSubagents: false, controlPlane: 'limeade' }), ['obsidian', 'finance', 'limeade']), { 'mcp_servers.obsidian.enabled': false })
   assert.deepEqual(codexRoleConfig(roleToolSet(ADVISOR, { noSubagents: false }), ['finance']), {})
   assert.deepEqual(codexRoleConfig(roleToolSet('---\ntools: Read\n---\n', { noSubagents: false }), []), { web_search: 'disabled' })
   assert.deepEqual(codexRoleConfig(undefined, ['x']), {})
@@ -140,4 +142,81 @@ test("Gemini's and OpenCode's names for Limeade's tools; Gemini's made calls are
   assert.equal(missedCalls({ text: 'Called mcp_limeade_done.', steps: [{ tool: 'done(summary: wrote it)', text: '' }] }, full), null)
   assert.equal(missedCalls({ text: 'Called mcp_limeade_brief.', steps: [{ tool: 'brief (limeade MCP Server)', text: '' }] }, full), null)
   assert.match(missedCalls({ text: 'I will call mcp_limeade_done now.', steps: [] }, full)!, /as text/)
+})
+
+test('a role with no tools line keeps every MCP server on every runtime; a role with one is trimmed', () => {
+  const gen = roleToolSet(GENERAL, { noSubagents: false, controlPlane: 'limeade' })
+  const adv = roleToolSet(ADVISOR, { noSubagents: false, controlPlane: 'limeade' })
+  // Gemini CLI: no --allowed-mcp-server-names for the general role, so its settings' servers and the picked ones stay.
+  assert.ok(!geminiStart(GEMINI_LEAN, gen, '/p').args.includes('--allowed-mcp-server-names'))
+  assert.deepEqual(geminiStart(GEMINI_LEAN, adv, '/p').args.slice(-2), ['--allowed-mcp-server-names', 'finance,limeade'])
+  // OpenCode: no "*": false allowlist for the general role, so servers in its own config stay.
+  const ocGen = JSON.parse(opencodeStart(OPENCODE_LEAN, gen, undefined).env.OPENCODE_CONFIG_CONTENT!)
+  assert.equal(ocGen.tools['*'], undefined)
+  assert.equal(ocGen.tools.bash, undefined)
+  assert.equal(ocGen.tools.todowrite, false)
+  assert.equal(JSON.parse(opencodeStart(OPENCODE_LEAN, adv, undefined).env.OPENCODE_CONFIG_CONTENT!).tools['*'], false)
+  // A custom switch: {servers} empty means every server.
+  const hook = { names: { Bash: ['sh'] }, switch: { args: ['--mcp={servers}'] } }
+  assert.deepEqual(customStart(hook, gen, hook.switch).args, ['--mcp='])
+  assert.deepEqual(customStart(hook, adv, hook.switch).args, ['--mcp=finance,limeade'])
+  // Limeade's picked servers for a registry agent or plugin (allowsServer) and Codex's own config.
+  assert.ok(['obsidian', 'finance', 'github'].every((s) => allowsServer(gen, s)))
+  assert.ok(!allowsServer(adv, 'obsidian') && allowsServer(adv, 'finance'))
+  assert.deepEqual(codexRoleConfig(gen, ['obsidian', 'github']), {})
+  assert.deepEqual(codexRoleConfig(adv, ['obsidian', 'github']), { 'mcp_servers.obsidian.enabled': false, 'mcp_servers.github.enabled': false })
+  // A line with '*' is the same as none for servers.
+  assert.equal(roleToolSet('---\ntools: "*"\n---\n', { noSubagents: false }).servers, null)
+})
+
+test('Codex: a role missing one of its jobs runs in its asking mode with Limeade answering; full roles keep the picked mode', () => {
+  const gen = roleToolSet(GENERAL, { noSubagents: false, controlPlane: 'limeade' })
+  const adv = roleToolSet(ADVISOR, { noSubagents: false, controlPlane: 'limeade' }) // no Bash
+  assert.equal(codexAnswersFor(gen, 'auto'), null)
+  assert.equal(codexAnswersFor(adv, 'auto'), 'auto')
+  assert.equal(codexAnswersFor(adv, 'acceptEdits'), 'acceptEdits')
+  assert.equal(codexAnswersFor(adv, 'ask'), null)
+  assert.equal(codexAnswersFor(adv, 'plan'), null)
+  assert.equal(codexAnswersFor(undefined, 'auto'), null)
+  assert.equal(codexAnswersFor(roleToolSet('---\ntools: Bash, Read, Grep\n---\n', { noSubagents: false }), 'auto'), 'auto') // no edits
+  assert.equal(codexMode('ask').modeId, 'read-only') // the asking mode: approvals on request
+})
+
+test('Codex: out-of-set calls refused before they run, in-set ones approved without a card', () => {
+  const adv = roleToolSet(ADVISOR, { noSubagents: false, controlPlane: 'limeade' })
+  const gen = roleToolSet(GENERAL, { noSubagents: false, controlPlane: 'limeade' })
+  // The shapes codex-acp 2.7 sends: a command approval (execute), a file change (edit), an MCP tool approval (elicitation).
+  const command = { toolCallId: 'c1', kind: 'execute', title: 'npm test', rawInput: { command: 'npm test', cwd: '/w' }, locations: [] }
+  const net = { toolCallId: 'c2', kind: 'execute', title: 'https network access to example.com', rawInput: { url: 'https://example.com' } }
+  const patchIn = { toolCallId: 'p1', kind: 'edit', title: 'Edit files', locations: [{ path: '/w/a.md' }] }
+  const patchOut = { toolCallId: 'p2', kind: 'edit', title: 'Edit files', locations: [{ path: '/etc/a' }] }
+  const mcpFinance = { toolCallId: 'm1', kind: 'execute', title: 'MCP tool call approval', rawInput: { serverName: 'finance', description: 'Run get_holdings?' } }
+  const mcpObsidian = { ...mcpFinance, rawInput: { serverName: 'obsidian', description: 'x' } }
+  const mcpShown = { toolCallId: 'm2', kind: 'execute', status: 'pending' }
+  const widen = { toolCallId: 'r1', kind: 'other', title: 'Additional sandbox permissions', rawInput: { permissions: {}, cwd: '/w' } }
+  const refuseBash = { verdict: 'refuse', why: "Bash isn't one of this role's tools" }
+  // Auto, role without Bash: the command refused, everything in the set approved.
+  assert.deepEqual(codexPermit(adv, 'auto', command, '/w'), refuseBash)
+  assert.deepEqual(codexPermit(adv, 'auto', net, '/w'), refuseBash)
+  assert.deepEqual(codexPermit(adv, 'auto', patchIn, '/w'), { verdict: 'allow' })
+  assert.deepEqual(codexPermit(adv, 'auto', patchOut, '/w'), { verdict: 'allow' })
+  assert.deepEqual(codexPermit(adv, 'auto', mcpFinance, '/w'), { verdict: 'allow' })
+  assert.deepEqual(codexPermit(adv, 'auto', mcpObsidian, '/w'), { verdict: 'refuse', why: "obsidian isn't one of this role's MCP servers" })
+  assert.deepEqual(codexPermit(adv, 'auto', mcpShown, '/w'), { verdict: 'allow' })
+  assert.deepEqual(codexPermit(adv, 'auto', widen, '/w'), { verdict: 'allow' })
+  // A role without edits: the patch refused before it's applied.
+  const noEdit = roleToolSet('---\ntools: Bash, Read, Grep\n---\n', { noSubagents: false })
+  assert.deepEqual(codexPermit(noEdit, 'auto', patchIn, '/w'), { verdict: 'refuse', why: "Edit isn't one of this role's tools" })
+  assert.deepEqual(codexPermit(noEdit, 'auto', command, '/w'), { verdict: 'allow' })
+  // Accept edits: in-set inside the folder approved; network, extra permissions and outside the folder ask him.
+  assert.deepEqual(codexPermit(adv, 'acceptEdits', patchIn, '/w'), { verdict: 'allow' })
+  assert.equal(codexPermit(adv, 'acceptEdits', patchOut, '/w'), null)
+  assert.deepEqual(codexPermit(noEdit, 'acceptEdits', command, '/w'), { verdict: 'allow' })
+  assert.equal(codexPermit(noEdit, 'acceptEdits', { ...command, rawInput: { command: 'x', cwd: '/tmp' } }, '/w'), null)
+  assert.equal(codexPermit(adv, 'acceptEdits', widen, '/w'), null)
+  // Not answering (Ask, Plan, a full role): out-of-set still refused, the rest asks as usual.
+  assert.deepEqual(codexPermit(adv, null, command, '/w'), refuseBash)
+  assert.equal(codexPermit(adv, null, patchIn, '/w'), null)
+  assert.equal(codexPermit(gen, null, command, '/w'), null)
+  assert.equal(codexPermit(undefined, 'auto', command, '/w'), null)
 })

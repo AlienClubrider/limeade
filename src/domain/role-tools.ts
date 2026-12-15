@@ -11,21 +11,23 @@ export interface RoleToolSet {
   /** Built-ins the role may use, in Claude Code's names (Bash, Read, Edit…). */
   builtins: ReadonlySet<string>
   /**
-   * MCP servers the role may use, each with all its tools ('*') or some. Null: every server (no role: a plain
-   * chat keeps the servers picked for its runtime; or a role whose line has `*`). Limeade's own is always in.
+   * MCP servers the role may use, each with all its tools ('*') or some. Null: every server, as on Claude Code
+   * (no role: a plain chat; a role with no `tools:` line, which restricts nothing; or a line with `*`).
+   * Limeade's own is always in.
    */
   servers: ReadonlyMap<string, '*' | ReadonlySet<string>> | null
 }
 
 /**
- * The role's set from its agent file (null: no role, a plain chat). A role with no `tools:` line gets the lean
- * built-ins and no MCP servers but Limeade's own: it names none (docs/designs/lean-runtime-tools.md).
+ * The role's set from its agent file (null: no role, a plain chat). A role with no `tools:` line restricts
+ * nothing: the lean built-ins and every MCP server, the runtime's own and the ones picked for it in Limeade,
+ * as on Claude Code. Trimming servers applies only to a role that lists its tools (docs/designs/lean-runtime-tools.md).
  */
 export function roleToolSet(markdown: string | null, o: { noSubagents: boolean; controlPlane?: string }): RoleToolSet {
   const lean = o.noSubagents ? LEAN_ASSISTANT_TOOLS : LEAN_TOOLS
   const listed = markdown ? listOf(frontmatter(markdown).tools) : []
-  if (!markdown || listed.includes('*')) return { builtins: new Set(lean), servers: null }
-  const builtins = new Set<string>(listed.length ? [] : lean)
+  if (!markdown || !listed.length || listed.includes('*')) return { builtins: new Set(lean), servers: null }
+  const builtins = new Set<string>()
   const servers = new Map<string, '*' | Set<string>>()
   for (const t of listed) {
     const m = /^mcp__(.+?)(?:__(.+))?$/.exec(t)

@@ -7,6 +7,7 @@ import { AcpReplyReader, approvalFor, optionFor } from '../src/adapters/acp-turn
 import { CodexAcp, codexCause, codexConfig, codexFailure, codexMode, codexTool, soloCatalog, soloLauncher, type OllamaModel } from '../src/adapters/codex-acp.ts'
 import type { EngineEvent, Steer, TurnRequest } from '../src/ports.ts'
 import { tempDir } from './fixtures/temp-dir.ts'
+import { roleToolSet } from '../src/domain/role-tools.ts'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
 const codexIn = (turnsDir: string, log: string, local?: (name: string) => Promise<OllamaModel | null>, persona?: (id: string) => Promise<string | null>) =>
@@ -140,6 +141,27 @@ test("a Codex turn sends Codex's config, mode and folders, streams, and answers 
   assert.deepEqual(msgs.find((m) => m.method === 'session/set_config_option')!.params, { sessionId: 'fake-acp-sess', configId: 'collaboration_mode', value: 'default' })
   // A Claude handle is not Codex's to pick up.
   assert.equal(await codexIn(dir, log).reattach('acp-00000000-0000-0000-0000-000000000000', req([])), null)
+})
+
+test("a role missing one of Codex's jobs: Codex asks (read-only) and Limeade answers, refusing outside the role and approving inside it without a card", async () => {
+  const dir = tmp()
+  const log = join(dir, 'fake.log')
+  const noBash = roleToolSet('---\ntools: Read, Edit, Grep\n---\n', { noSubagents: false })
+  const events: EngineEvent[] = []
+  const r = await codexIn(dir, log).run(req(events, { prompt: 'ask', cwd: dir, mode: 'auto', toolSet: noBash }))
+  assert.equal(r.text, 'one two three four five six (reject)')
+  assert.ok(!events.some((e) => e.type === 'approval'))
+  assert.ok(events.some((e) => e.type === 'step' && e.step.tool === 'Refused'))
+  assert.equal(sent(log).find((m) => m.method === 'session/set_mode')!.params.modeId, 'read-only')
+  const noEdit = roleToolSet('---\ntools: Bash, Read, Grep\n---\n', { noSubagents: false })
+  const later: EngineEvent[] = []
+  const ok = await codexIn(dir, join(dir, 'fake2.log')).run(req(later, { prompt: 'ask', cwd: dir, mode: 'auto', toolSet: noEdit }))
+  assert.equal(ok.text, 'one two three four five six (allow-once)')
+  assert.ok(!later.some((e) => e.type === 'approval'))
+  // A role with all of Codex's jobs keeps the picked mode.
+  const full = roleToolSet('---\nname: general\n---\n', { noSubagents: false })
+  await codexIn(dir, join(dir, 'fake3.log')).run(req([], { cwd: dir, mode: 'auto', toolSet: full }))
+  assert.equal(sent(join(dir, 'fake3.log')).find((m) => m.method === 'session/set_mode')!.params.modeId, 'agent')
 })
 
 test('a local model in Codex runs on its Ollama machine; one no machine has fails plainly', async () => {

@@ -1,6 +1,6 @@
 # Lean tools (`leanTools`)
 
-Limeade always cuts what it hands a runtime (Limeade's own tools and the MCP servers picked for it) to the turn's role. A runtime's **built-ins**, and the MCP servers in its own config, can only be cut through a switch of its own. The `leanTools` block tells Limeade what that switch is:
+Limeade always cuts what it hands a runtime (Limeade's own tools and the MCP servers picked for it) to the turn's role. A role with no `tools:` line restricts nothing: it keeps every MCP server, the picked ones and the runtime's own, as on Claude Code. A runtime's **built-ins**, and the MCP servers in its own config, can only be cut through a switch of its own. The `leanTools` block tells Limeade what that switch is:
 
 ```json
 "leanTools": {

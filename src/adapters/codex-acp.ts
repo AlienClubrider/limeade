@@ -9,7 +9,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Mode } from '../domain/chat.ts'
 import { withControlPlane } from '../domain/agent-mcp.ts'
-import { allowsServer, type RoleToolSet } from '../domain/role-tools.ts'
+import { allowsBuiltin, allowsServer, BUILTIN_STEPS, type RoleToolSet } from '../domain/role-tools.ts'
 import type { TurnRequest } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { AcpTurns, packageEntry, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
@@ -56,6 +56,52 @@ export function codexRoleConfig(set: RoleToolSet | undefined, servers: readonly 
     ...(set.builtins.has('WebSearch') ? {} : { web_search: 'disabled' }),
     ...Object.fromEntries(servers.filter((n) => !allowsServer(set, n)).map((n) => [`mcp_servers.${n}.enabled`, false])),
   }
+}
+
+/** Codex's own jobs: what it does through its shell and patches without asking in its workspace and agent modes. */
+const CODEX_JOBS = ['Bash', 'Edit', 'Read', 'Grep'] as const
+
+/**
+ * The picked mode Limeade answers Codex's approvals for, or null to run the picked mode as it is. A role that
+ * leaves out one of Codex's own jobs (its shell, file edits, reading or searching) runs in Codex's asking mode
+ * (read-only, approvals on request): every write, escalation and network use comes to Limeade first, which
+ * refuses a call outside the role before it runs and approves one inside it (codexPermit), so in-set calls
+ * never reach the person as a card. Ask and Plan, and roles with all of Codex's jobs, are unchanged.
+ */
+export function codexAnswersFor(set: RoleToolSet | undefined, mode: Mode): Mode | null {
+  if (!set || (mode !== 'auto' && mode !== 'acceptEdits')) return null
+  return CODEX_JOBS.every((t) => allowsBuiltin(set, t)) ? null : mode
+}
+
+/** What a Codex permission request is about: an MCP server's tool (Codex asks through an elicitation) or a built-in. */
+function codexRequestTool(call: any): { mcp: string | null } | { builtin: string } {
+  const raw = call?.rawInput ?? call?.input
+  if (typeof raw?.serverName === 'string') return { mcp: raw.serverName }
+  // An approval for an MCP call already shown carries only its id and kind: no title, no input.
+  if (call?.kind === 'execute' && !call?.title && !raw) return { mcp: null }
+  return { builtin: codexTool(call)?.name ?? '' }
+}
+
+const insideFolder = (path: unknown, cwd: string) => typeof path === 'string' && (path === cwd || path.startsWith(cwd.endsWith('/') ? cwd : `${cwd}/`))
+
+/**
+ * A Codex permission request against the role's tools: a built-in or MCP server outside them refused; with
+ * Limeade answering for the picked mode (codexAnswersFor), in-set calls approved: all of them for Auto; for
+ * Accept edits those inside the turn's folder, while network use, extra sandbox permissions and anything
+ * outside the folder still ask, as Codex's workspace mode would. Null: ask as usual.
+ */
+export function codexPermit(set: RoleToolSet | undefined, answersFor: Mode | null, call: any, cwd: string): { verdict: 'allow' | 'refuse'; why?: string } | null {
+  if (!set) return null
+  const t = codexRequestTool(call)
+  if ('builtin' in t && BUILTIN_STEPS.has(t.builtin) && !allowsBuiltin(set, t.builtin)) return { verdict: 'refuse', why: `${t.builtin} isn't one of this role's tools` }
+  if ('mcp' in t && t.mcp && !allowsServer(set, t.mcp)) return { verdict: 'refuse', why: `${t.mcp} isn't one of this role's MCP servers` }
+  if (answersFor === 'auto') return { verdict: 'allow' }
+  if (answersFor !== 'acceptEdits') return null
+  const raw = call?.rawInput ?? call?.input
+  const network = typeof raw?.url === 'string' || /network access/i.test(String(call?.title ?? ''))
+  const widens = !!raw?.additionalPermissions || !!raw?.permissions
+  const paths = [...(call?.locations ?? []).map((l: any) => l?.path), ...(typeof raw?.cwd === 'string' ? [raw.cwd] : [])]
+  return !network && !widens && paths.every((p) => insideFolder(p, cwd)) ? { verdict: 'allow' } : null
 }
 
 /** The adapter's own entry point, from the installed package. */
@@ -241,6 +287,8 @@ async function replaceFile(path: string, text: string, mode = 0o644): Promise<vo
 }
 
 function codexAgent(o: CodexAcpOptions): AcpAgent {
+  // Per turn: the role's set and the picked mode Limeade answers approvals for (codexAnswersFor).
+  const answering = new WeakMap<TurnRequest, Mode | null>()
   return {
     name: 'Codex',
     handlePrefix: CODEX_HANDLE_PREFIX,
@@ -250,7 +298,10 @@ function codexAgent(o: CodexAcpOptions): AcpAgent {
       if (o.local && !local) throw new Error(`${req.model} isn't on any of your machines now`)
       const persona = req.agent ? ((await o.persona?.(req.agent)) ?? null) : null
       if (req.agent && !persona) throw new Error(`Codex has no ${req.agent} agent on this box: add it on the Agents page`)
-      const { modeId, config } = codexMode(req.mode)
+      const answersFor = codexAnswersFor(req.toolSet, req.mode)
+      answering.set(req, answersFor)
+      // Limeade answering for Auto or Accept edits: Codex asks (read-only, on request), outside Plan's notes.
+      const { modeId, config } = codexMode(answersFor ? 'ask' : req.mode)
       const env = { ...process.env, ...o.env }
       // No subagents: Codex starts on a catalog without multi-agent models, read fresh each turn (it's quick)
       // so it never lags Codex's own list. A local model isn't in the catalog.
@@ -277,6 +328,7 @@ function codexAgent(o: CodexAcpOptions): AcpAgent {
       }
     },
     tool: codexTool,
+    permit: (call, req) => codexPermit(req.toolSet, answering.get(req) ?? null, call, req.cwd ?? o.cwd),
     noise: codexNoise,
     failure: (e) => codexFailure(e, { ...process.env, ...o.env }),
   }
