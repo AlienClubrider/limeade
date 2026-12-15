@@ -511,7 +511,12 @@ const conversations = new Conversations({
     const at = statSync(fl.handoff, { throwIfNoEntry: false })?.mtime
     return at ? { path: displayFolder(home, fl.handoff), text: await readFile(fl.handoff, 'utf8'), at: at.toISOString() } : null
   },
-  openItems: async (): Promise<string[]> => openItemLines(parseBacklog(await fleet.backlog()), await workers.list()),
+  // Jobs and workers, then monitor problems still open (needs the user with its bell item open, or failing
+  // again and again), so a fresh session knows them without having been told.
+  openItems: async (): Promise<string[]> => [
+    ...openItemLines(parseBacklog(await fleet.backlog()), await workers.list()),
+    ...monitors.problems((id) => conversations.inboxItems().some((i) => i.kind === 'monitor' && i.monitorId === id)),
+  ],
   // How the Assistant reaches its workers, as it's told in its instructions.
   fleetNotes: fl.kind === 'builtin'
     ? { kind: 'builtin', handoff: fl.handoff ? displayFolder(home, fl.handoff) : null }

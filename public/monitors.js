@@ -1,9 +1,9 @@
 // Monitors: the words and colours for the Monitors page (a monitor's trigger, its next run, its runs).
 'use strict'
 ;(function () {
-  const WORDS = { running: 'Running', ok: 'OK', failed: 'Failed', 'needs-you': 'Needs you', skipped: 'Skipped' }
+  const WORDS = { running: 'Running', ok: 'OK', failed: 'Failed', 'needs-you': 'Needs you', skipped: 'Skipped', interrupted: 'Interrupted' }
   /** The dot classes Workers already uses, so a status means the same colour on both pages. */
-  const DOTS = { running: 'st-working', ok: 'st-done', failed: 'st-failed', 'needs-you': 'st-needs', skipped: 'st-idle' }
+  const DOTS = { running: 'st-working', ok: 'st-done', failed: 'st-failed', 'needs-you': 'st-needs', skipped: 'st-idle', interrupted: 'st-idle' }
 
   function statusWord(status) { return WORDS[status] || status || 'Not run yet' }
   function dotClass(status) { return DOTS[status] || 'st-idle' }

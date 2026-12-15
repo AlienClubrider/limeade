@@ -1,21 +1,24 @@
 // Monitors: recurring, unattended agent jobs the Assistant sets up. Each firing runs one agent turn (no
 // chat, nobody to approve anything) and keeps its outcome, a one-line summary, the brief it got and the full
 // log, which the Monitors page shows as a conversation. Runs that fail or need the user put one item in the
-// bell (with a notification) that opens the run there; runs that went fine stay quiet. Nothing goes to the
-// Assistant's chat. The schedule lives in the monitor's file, so a restarted hub carries on from it.
+// bell (with a notification) that opens the run there; runs that went fine stay quiet. A run's failures are
+// the monitor's own: the Assistant hears only what the run asks or hands it, and a monitor failing
+// FAILING_AFTER runs in a row (once). A run cut short by the computer sleeping, going offline or the hub
+// restarting is interrupted, not failed, and runs again once. The schedule lives in the monitor's file, so a
+// restarted hub carries on from it.
 
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import {
-  addRun, lastRun, statusReport, latestSession, monitorId, monitorNote, nextDue, recentReplies, repliesNote, runConversation, runMarkId, runOutcome, runThreadMessages, threadPrimer, triggerFrom,
+  AFTER_REPORT_MS, ASLEEP_AFTER_MS, FAILING_AFTER, RETRY_AFTER_MS, addRun, failStreak, lastRun, monitorProblems, networkLoss, statusReport, latestSession, monitorId, monitorNote, nextDue, recentReplies, repliesNote, runConversation, runMarkId, runOutcome, runThreadMessages, threadPrimer, triggerFrom,
   type Monitor, type MonitorRun, type Trigger,
 } from '../domain/monitors.ts'
-import { NO_REPORT_EVENT, type CheckRunner, type EngineEvent, type MonitorStore, type MonitorThreads, type MonitorTurn, type MonitorTurnResult, type MonitorTurns, type WorkerReport } from '../ports.ts'
+import { type CheckRunner, type EngineEvent, type MonitorStore, type MonitorThreads, type MonitorTurn, type MonitorTurnResult, type MonitorTurns, type WorkerReport } from '../ports.ts'
 import type { AcpMcpServer } from '../domain/agent-mcp.ts'
 import { askLine, doneLine } from '../domain/control-tools.ts'
 import { proofLine } from '../domain/proof.ts'
 import type { ProofContext } from './proof.ts'
-import { endReason, noReportText, reportsToAssistant } from '../domain/fleet.ts'
+import { reportsToAssistant } from '../domain/fleet.ts'
 import { HubError } from './conversations.ts'
 import { isAuthFailure } from '../domain/claude-health.ts'
 import type { Message } from '../domain/chat.ts'
@@ -59,6 +62,11 @@ interface Live {
   askedApproval: boolean
   /** Its last report through the tools that wasn't "working": the run's outcome. */
   reported: WorkerReport | null
+  /** Why it was cut short when it was interrupted (the computer slept): it runs again, it didn't fail. */
+  interrupted: string | null
+  /** Stopped because it had already asked or given up and didn't end by itself: its report is its outcome. */
+  settled: boolean
+  afterReport: ReturnType<typeof setTimeout> | null
 }
 
 export type RunView = Omit<MonitorRun, 'handle'>
@@ -95,6 +103,8 @@ export class Monitors extends EventEmitter {
   private ticking = false
   private nudge: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
+  /** When the clock was last looked at (heartbeat), to see a computer that slept. */
+  private lastBeat: number | null = null
   /** Threads being made, so two callers never make two. */
   private making = new Map<string, Promise<string>>()
 
@@ -118,14 +128,32 @@ export class Monitors extends EventEmitter {
       if (m.enabled && !m.nextRunAt) m.nextRunAt = this.iso(nextDue(m.trigger, new Date(this.now())).getTime())
       for (const run of m.runs.filter((r) => r.status === 'running')) {
         if (run.handle && !this.live.has(m.id)) this.execute(m, run, '', run.handle)
-        else await this.finish(m, run, { status: 'failed', summary: 'The hub restarted during this run' }, '')
+        else await this.finish(m, run, this.interruption(m, run, 'the hub restarted during this run'), '')
       }
     }
   }
 
   /** Looks for due monitors every `everyMs` (default 15 s). */
   start(everyMs = 15_000): void {
-    this.timer ??= setInterval(() => void this.tick().catch((err) => this.say(`monitors: ${(err as Error).message}`)), everyMs)
+    this.timer ??= setInterval(() => void this.heartbeat().catch((err) => this.say(`monitors: ${(err as Error).message}`)), everyMs)
+  }
+
+  /**
+   * The regular look: a gap since the last one far longer than the interval means the computer slept (a
+   * laptop's lid closed) or the hub was frozen. Runs going across it have lost their connections: they are
+   * stopped as interrupted and run again, rather than hanging until their time limit and counting as failed.
+   */
+  async heartbeat(): Promise<void> {
+    const now = this.now()
+    const slept = this.lastBeat !== null && now - this.lastBeat > ASLEEP_AFTER_MS
+    this.lastBeat = now
+    if (slept) {
+      for (const live of this.live.values()) {
+        live.interrupted ??= 'the computer was asleep'
+        live.ctl.abort()
+      }
+    }
+    await this.tick()
   }
 
   stop(): void {
@@ -145,6 +173,12 @@ export class Monitors extends EventEmitter {
       const now = this.now()
       const checks: Promise<void>[] = []
       for (const m of this.all.values()) {
+        // An interrupted run's one retry (dropped when paused); its schedule carries on as before.
+        if (m.retryAt && Date.parse(m.retryAt) <= now) {
+          m.retryAt = null
+          if (m.enabled && !this.live.has(m.id)) await this.fire(m, 'retry')
+          await this.save(m)
+        }
         if (!m.enabled || !m.nextRunAt || Date.parse(m.nextRunAt) > now) continue
         // A run missed while the hub was off happens once, now; the next one counts from now.
         m.nextRunAt = this.iso(nextDue(m.trigger, new Date(now)).getTime())
@@ -204,7 +238,7 @@ export class Monitors extends EventEmitter {
 
   /** Runs the turn (or follows one an earlier hub started) to its end, then records how it went. */
   private execute(m: Monitor, run: MonitorRun, prompt: string, handle?: string): void {
-    const live: Live = { runId: run.id, ctl: new AbortController(), log: '', askedApproval: false, reported: null }
+    const live: Live = { runId: run.id, ctl: new AbortController(), log: '', askedApproval: false, reported: null, interrupted: null, settled: false, afterReport: null }
     this.live.set(m.id, live)
     const on = this.d.runsOn?.()
     const tap = this.d.traces?.turn({
@@ -240,23 +274,24 @@ export class Monitors extends EventEmitter {
         result = { text: '', sessionId: null, error: (err as Error).message }
       }
       if (!result) result = { text: '', sessionId: null, error: 'The hub restarted during this run and it could not be picked up' }
+      if (live.afterReport) clearTimeout(live.afterReport)
       tap?.end({ error: result.error ?? null, stopped: live.ctl.signal.aborted, sessionId: result.sessionId })
-      if (live.ctl.signal.aborted && !result.error) result.error = 'Stopped'
+      if (live.settled) delete result.error
+      // Cut short by sleep, the network or a restart: not a failure of its job.
+      const lost = live.interrupted ?? (result.error && !live.reported && !live.ctl.signal.aborted && !isAuthFailure(result.error) ? networkLoss(result.error) : null)
+      if (live.ctl.signal.aborted && !result.error && !live.settled) result.error = 'Stopped'
       // Engines that don't stream (or not all of it) still hand back the reply: the log ends with it.
       const reply = result.text.trim()
       if (reply && !live.log.trimEnd().endsWith(reply)) live.log = live.log.trim() ? `${live.log.trimEnd()}\n\n${reply}` : reply
       if (!live.reported) await this.fromFleetStatus(m, run).catch((err) => this.say(`monitor ${m.id}: couldn't read its fleet status: ${(err as Error).message}`))
-      const outcome = live.reported && !result.error ? reportedOutcome(live.reported) : runOutcome(result.text || live.log, result.error, live.askedApproval)
-      const log = result.error ? `${live.log}\n\n${result.error}`.trim() : live.log
+      const outcome = lost ? this.interruption(m, run, lost)
+        : live.reported && !result.error ? reportedOutcome(live.reported) : runOutcome(result.text || live.log, result.error, live.askedApproval)
+      const log = lost ? `${live.log}\n\nInterrupted: ${lost}`.trim() : result.error ? `${live.log}\n\n${result.error}`.trim() : live.log
       if (this.live.get(m.id) === live) this.live.delete(m.id)
       // Only the turn's error, never what the run itself wrote (a monitor may well talk about sign-ins).
       if (result.error && isAuthFailure(result.error)) this.d.authFailed?.({ id: m.id, name: m.name })
       if (result.sessionId && result.ranOn) run.session = { id: result.sessionId, ...result.ranOn }
-      // A run that errored without reporting is news for the Assistant (not one he stopped, nor a sign-in
-      // failure, which the sign-in check reports); one that ended normally without the tools stays quiet.
-      if (result.error && !live.reported && !live.ctl.signal.aborted && !isAuthFailure(result.error)) {
-        await this.tellAssistant(m, NO_REPORT_EVENT, noReportText(endReason(result.error), live.log), run.id)
-      }
+      // A run that errored stays the monitor's own news (its runs, its thread, the bell): see finish.
       await this.finish(m, run, outcome, log)
     })().catch((err) => this.say(`monitor ${m.id}: ${(err as Error).message}`))
   }
@@ -294,6 +329,22 @@ export class Monitors extends EventEmitter {
       const title = `${m.name}: ${run.status === 'failed' ? 'failed' : 'needs you'}`
       await this.d.alert(m.id, { runId: run.id, title, body: run.summary }).catch((err) => this.say(`monitor ${m.id}: couldn't alert: ${(err as Error).message}`))
     }
+    // Failing again and again is the Assistant's news, once per streak (sign-in failures are the sign-in check's).
+    if (run.status === 'failed' && failStreak(m.runs) === FAILING_AFTER && !isAuthFailure(run.summary)) {
+      await this.tellAssistant(m, 'failing', `failed ${FAILING_AFTER} runs in a row, latest: ${run.summary}. It keeps its schedule; each run is on the Monitors page. Look into it or tell the user once; you won't hear again until it has run fine.`, run.id)
+    }
+  }
+
+  /** An interrupted run's outcome; it runs again in a minute, unless it was that retry already. */
+  private interruption(m: Monitor, run: MonitorRun, why: string): { status: MonitorRun['status']; summary: string } {
+    const again = run.reason !== 'retry' && m.enabled
+    if (again) m.retryAt = this.iso(this.now() + RETRY_AFTER_MS)
+    return { status: 'interrupted', summary: `Interrupted: ${why}. ${again ? 'It runs again in a minute.' : 'It runs again at its next time.'}` }
+  }
+
+  /** Open monitor problems for a fresh Assistant session (see monitorProblems). */
+  problems(bellOpen: (id: string) => boolean): string[] {
+    return monitorProblems([...this.all.values()], bellOpen)
   }
 
   // ---------- reports through the worker tools ----------
@@ -325,8 +376,18 @@ export class Monitors extends EventEmitter {
     if (!text) throw new HubError(400, 'Say something')
     const live = chatId.startsWith('run:') ? this.live.get(id) : undefined
     if (live && r.state !== 'working') live.reported = r
+    // Asked or gave up: nobody answers during a run, so one that doesn't end by itself is stopped soon after.
+    if (live && (r.state === 'needs-decision' || r.state === 'failed' || r.state === 'blocked') && !live.afterReport) {
+      live.afterReport = setTimeout(() => {
+        live.settled = true
+        live.ctl.abort()
+      }, AFTER_REPORT_MS)
+      live.afterReport.unref?.()
+    }
     const proof = r.state === 'done' && r.proof ? ` | ${proofLine({ ...r.proof, line: text })}` : ''
-    if (reportsToAssistant(r.state, text)) await this.tellAssistant(m, 'reported', `${r.state}: ${text}${proof}`, live?.runId)
+    // From a run, only what the user must act on or what it hands over (ask, done); its failures are its own.
+    const runNews = !chatId.startsWith('run:') || r.state === 'needs-decision' || r.state === 'done'
+    if (runNews && reportsToAssistant(r.state, text)) await this.tellAssistant(m, 'reported', `${r.state}: ${text}${proof}`, live?.runId)
   }
 
   /** The run's last `fleet status` line that isn't working (the tools' fallback), reported as if through them. */

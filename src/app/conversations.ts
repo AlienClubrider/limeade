@@ -925,8 +925,9 @@ export class Conversations extends EventEmitter {
     const replyId = randomUUID()
     const isAssistant = chat.kind === 'assistant'
     const said = prompt
-    // The Assistant off Claude Code: the hub watches how full its context gets (Claude Code hands off by itself).
-    const watchContext = isAssistant && (chat.agent ?? 'claude') !== 'claude'
+    // The hub watches how full the Assistant's context gets, on any runtime, and hands off to a fresh session told
+    // the conversation word for word before Claude Code would compact it (a summary that forgets what was said).
+    const watchContext = isAssistant
     let context: { used: number; size: number } | null = null
     let finished: AgentResult | null = null
     if (isAssistant) {

@@ -59,3 +59,31 @@ test('open items: jobs not done, then live workers', () => {
     'worker Dark theme (dark, needs): Which accent colour?',
   ])
 })
+
+// Reported 2026-12-15: overnight, replies to monitor and worker events piled up after the last thing he said,
+// and a fresh session in the morning was told those instead of the conversation.
+test('replies to hub events never push the conversation out: they get only the room left', () => {
+  const ev = (text: string): Message => ({ ...m('assistant', text), source: 'fleet' })
+  const history = [
+    m('user', 'Should we move the tunnel to the new box?'),
+    m('assistant', 'Yes: move it Saturday, keep the old one as a fallback.'),
+    m('user', 'ok, and the DNS?'),
+    m('assistant', 'Point the domain at the new tunnel id after the move.'),
+    ...Array.from({ length: 40 }, (_, i) => ev(`Monitor run ${i} stopped: it ran for more than 30 min, so it was stopped. ${'x'.repeat(300)}`)),
+    { ...m('event', 'monitor-x · stopped without reporting'), source: 'fleet' as const },
+  ]
+  const { kept, left } = recentMessages(history, 1000)
+  const texts = kept.map((k) => k.text)
+  // The whole conversation is there, though 40 event replies came after it.
+  for (const said of history.slice(0, 4)) assert.ok(texts.includes(said.text), said.text)
+  // The room left goes to the newest event replies, and the rest are counted as not shown.
+  assert.ok(texts.some((t) => t.startsWith('Monitor run 39')))
+  assert.ok(!texts.some((t) => t.startsWith('Monitor run 0 ')))
+  assert.equal(left, history.length - 1 - kept.length)
+  assert.ok(texts.join('').length <= 1000)
+  // Oldest first, and event replies are labelled as such.
+  assert.equal(kept[0]!.text, history[0]!.text)
+  const text = carryOverText({ history, budget: 1000 })
+  assert.match(text, /--- You, to a hub event · [^\n]+ ---\nMonitor run 39/)
+  assert.match(text, /--- User · [^\n]+ ---\nok, and the DNS\?\n\n--- You · [^\n]+ ---\nPoint the domain/)
+})

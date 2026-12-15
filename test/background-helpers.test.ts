@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BackgroundHelpers } from '../src/domain/background-helpers.ts'
+import { BackgroundHelpers, HELPER_STALL_MS } from '../src/domain/background-helpers.ts'
 
 const launched = (call: string, agent: string) => ({ sessionUpdate: 'tool_call_update', toolCallId: call, _meta: { claudeCode: { toolName: 'Agent', toolResponse: { status: 'async_launched', agentId: agent } } } })
 const handback = (call: string) => ({ sessionUpdate: 'tool_call', toolCallId: `hb-${call}`, _meta: { claudeCode: { toolName: 'SubagentHandback', parentToolUseId: call } } })
@@ -27,4 +27,13 @@ test("background helpers: a subagent run in the foreground, or another agent's r
   h.read(peerRound('someone-else'))
   h.read(handback('unknown-call'))
   assert.equal(h.started, false)
+})
+
+// Reported 2026-12-15: a monitor run whose helper was lost (the laptop slept) held its turn open until the
+// 30 min limit. Nothing heard at all for 10 min: the turn ends.
+test('background helpers: a helper that went silent for 10 min no longer holds the turn', () => {
+  const h = new BackgroundHelpers()
+  h.read(launched('t1', 'a1'))
+  assert.equal(h.settled(9 * 60_000), false)
+  assert.equal(h.settled(HELPER_STALL_MS), true)
 })

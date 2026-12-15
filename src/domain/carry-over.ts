@@ -51,35 +51,48 @@ function when(at: string): string {
 }
 
 /**
- * The messages that fit, oldest first: the latest exchange (the user's last message and everything after
- * it) whole, then older ones whole while the budget lasts, the first that doesn't fit cut to the room left.
+ * A message of the conversation itself: the user's, or a reply to him. Replies to the hub's events (a worker's
+ * report, a monitor's run, a handoff) are background: they come last for room, so a night of them can never
+ * push what was talked about out of the budget.
+ */
+function talk(m: Message): boolean {
+  return m.role === 'user' || m.source === 'chat'
+}
+
+/**
+ * The messages that fit, oldest first. The conversation first: its latest exchange (the user's last message
+ * and the replies to him after it) whole, then older messages whole while the budget lasts, the first that
+ * doesn't fit cut to the room left. Then, in what room is left, the newest replies to the hub's events.
  */
 export function recentMessages(history: readonly Message[], budget = CARRY_BUDGET): { kept: { m: Message; text: string }[]; left: number } {
   const all = history.filter(said)
-  const lastUser = all.findLastIndex((m) => m.role === 'user')
-  const whole = lastUser < 0 ? Math.max(0, all.length - 1) : lastUser
-  const kept: { m: Message; text: string }[] = []
+  const chosen = new Map<Message, string>()
   let room = budget
-  let i = all.length - 1
-  for (; i >= whole; i--) {
-    const text = cut(all[i]!.text, budget)
-    kept.unshift({ m: all[i]!, text })
-    room -= text.length
-  }
-  for (; i >= 0 && room > 0; i--) {
-    const m = all[i]!
-    if (m.text.length <= room) {
-      kept.unshift({ m, text: m.text })
-      room -= m.text.length
-    } else {
-      if (room >= MIN_PIECE) {
-        kept.unshift({ m, text: cut(m.text, room) })
-        i--
+  /** Takes messages newest first while they fit; the first that doesn't is cut to the room left. */
+  const fill = (msgs: readonly Message[]) => {
+    for (let i = msgs.length - 1; i >= 0 && room > 0; i--) {
+      const m = msgs[i]!
+      if (m.text.length <= room) {
+        chosen.set(m, m.text)
+        room -= m.text.length
+      } else {
+        if (room >= MIN_PIECE) chosen.set(m, cut(m.text, room))
+        room = 0
       }
-      break
     }
   }
-  return { kept, left: i + 1 }
+  const conversation = all.filter(talk)
+  const lastUser = conversation.findLastIndex((m) => m.role === 'user')
+  const whole = lastUser < 0 ? Math.max(0, conversation.length - 1) : lastUser
+  for (const m of conversation.slice(whole)) {
+    const text = cut(m.text, budget)
+    chosen.set(m, text)
+    room -= text.length
+  }
+  fill(conversation.slice(0, whole))
+  fill(all.filter((m) => !talk(m)))
+  const kept = all.filter((m) => chosen.has(m)).map((m) => ({ m, text: chosen.get(m)! }))
+  return { kept, left: all.length - kept.length }
 }
 
 /** The text put before a fresh session's first message ('' when there's nothing to carry over). */
@@ -96,7 +109,7 @@ export function carryOverText(o: CarryOver): string {
       ? '(From Limeade: this is a new session of the same conversation. So nothing is lost, here are the most recent messages of it, copied word for word from Limeade\'s record of this chat, oldest first. "You" are your own replies, exactly as you sent them; "User" is the user. Carry on from them as if you had just said them: when the user refers to what you told them, it is here.)'
       : `(From Limeade: this conversation was with ${o.from} until now; you're taking over. Here are its most recent messages, copied word for word from Limeade's record of this chat, oldest first.)`)
     if (left > 0) out.push(`(${left} earlier message${left === 1 ? '' : 's'} not shown; the whole thread is in Limeade.)`)
-    for (const { m, text } of kept) out.push(`--- ${m.role === 'user' ? 'User' : replier}${when(m.at)} ---\n${text}`)
+    for (const { m, text } of kept) out.push(`--- ${m.role === 'user' ? 'User' : talk(m) ? replier : `${replier}, to a hub event`}${when(m.at)} ---\n${text}`)
     out.push('(End of the recent messages.)')
   }
   if (note) {

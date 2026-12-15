@@ -18,7 +18,8 @@ export type Trigger =
   | { kind: 'schedule'; text: string; spec: ScheduleSpec }
   | { kind: 'check'; text: string; spec: CheckSpec }
 
-export type RunStatus = 'running' | 'ok' | 'failed' | 'needs-you' | 'skipped'
+/** `interrupted`: cut short by the computer sleeping or going offline; not a failure, and it runs again. */
+export type RunStatus = 'running' | 'ok' | 'failed' | 'needs-you' | 'skipped' | 'interrupted'
 
 export interface MonitorRun {
   id: string
@@ -26,8 +27,8 @@ export interface MonitorRun {
   startedAt: string
   endedAt: string | null
   summary: string
-  /** What started it: its schedule, its check, "run now", or Claude's sign-in coming back after it failed. */
-  reason?: 'schedule' | 'check' | 'manual' | 'sign-in'
+  /** What started it: its schedule, its check, "run now", Claude's sign-in coming back after it failed, or a run before it that was interrupted. */
+  reason?: 'schedule' | 'check' | 'manual' | 'sign-in' | 'retry'
   /** A run still going in a process that outlives the hub: how to pick it up after a restart. */
   handle?: string
   /** The agent session it ran in, and on what: a reply in the monitor's thread carries on from it. */
@@ -58,6 +59,8 @@ export interface Monitor {
   createdAt: string
   /** When the schedule fires next, or the check runs next; null while paused. */
   nextRunAt: string | null
+  /** When an interrupted run runs again (once), if it hasn't yet. */
+  retryAt?: string | null
   /** A check's last output (a hash), so a change can be seen across restarts. */
   lastCheck?: string | null
   /** Newest first, at most MAX_RUNS. */
@@ -357,9 +360,9 @@ function notesOnTheWay(text: string, steps: readonly Step[]): Note[] {
 }
 
 const REASON_WORDS: Record<NonNullable<MonitorRun['reason']>, string> = {
-  schedule: 'Scheduled run', check: 'Check run', manual: 'Run now', 'sign-in': 'Run again after sign-in',
+  schedule: 'Scheduled run', check: 'Check run', manual: 'Run now', 'sign-in': 'Run again after sign-in', retry: 'Run again after an interruption',
 }
-const STATUS_WORDS: Record<RunStatus, string> = { running: 'Running', ok: 'OK', failed: 'Failed', 'needs-you': 'Needs you', skipped: 'Skipped' }
+const STATUS_WORDS: Record<RunStatus, string> = { running: 'Running', ok: 'OK', failed: 'Failed', 'needs-you': 'Needs you', skipped: 'Skipped', interrupted: 'Interrupted' }
 
 const RUN_TAG = /^\W{0,3}(?:SUMMARY|NEEDS-YOU|FAILED)\W{0,3}:\s*(.*)$/i
 
@@ -437,4 +440,59 @@ export function threadPrimer(m: Pick<Monitor, 'name' | 'instructions' | 'runs'>,
     replies ? `Said in this thread lately:\n${replies}` : '',
     'The user says:',
   ].filter(Boolean).join('\n\n')
+}
+
+// ---------- interruptions and failures: whose news they are ----------
+
+/** Failed runs in a row before the Assistant hears about it (once per streak). */
+export const FAILING_AFTER = 3
+/** The hub's 15 s look for due monitors not happening for this long means the computer slept (or the hub was frozen). */
+export const ASLEEP_AFTER_MS = 2 * 60_000
+/** An interrupted run runs again this long after (once). */
+export const RETRY_AFTER_MS = 60_000
+/** A run that has asked or given up (it can't go on without the user) gets this long to end by itself, then it is stopped. */
+export const AFTER_REPORT_MS = 2 * 60_000
+
+/**
+ * An error that says the run lost the network rather than failed at its job (the computer went offline or
+ * to sleep): its words, or null. A run that ends on one is interrupted and runs again, not counted as failed.
+ */
+export function networkLoss(error: string): string | null {
+  return /ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|ECONNREFUSED|ETIMEDOUT|ECONNRESET|socket hang up|fetch failed|getaddrinfo|network (?:is )?(?:unreachable|error)|Connection error|Unable to connect|Could not connect/i.test(error)
+    ? 'the computer went offline'
+    : null
+}
+
+/** Failed runs in a row, newest first; skipped and interrupted runs (and the one going) neither count nor break it. */
+export function failStreak(runs: readonly MonitorRun[]): number {
+  let n = 0
+  for (const r of runs) {
+    if (r.status === 'failed') n++
+    else if (r.status === 'ok' || r.status === 'needs-you') break
+  }
+  return n
+}
+
+/** The newest run that ended in a way that counts (not skipped, interrupted or still going). */
+function lastCounted(runs: readonly MonitorRun[]): MonitorRun | null {
+  return runs.find((r) => r.status === 'ok' || r.status === 'failed' || r.status === 'needs-you') ?? null
+}
+
+/**
+ * Open monitor problems for a fresh Assistant session, one line each, from the hub's records: a monitor
+ * whose last run needs the user while its bell item is still open, and one failing FAILING_AFTER+ runs in a
+ * row (until a run goes fine). Paused monitors have none.
+ */
+export function monitorProblems(monitors: readonly Pick<Monitor, 'id' | 'name' | 'enabled' | 'runs'>[], bellOpen: (id: string) => boolean): string[] {
+  const out: string[] = []
+  for (const m of monitors) {
+    if (!m.enabled) continue
+    const last = lastCounted(m.runs)
+    if (!last) continue
+    const at = last.startedAt.slice(0, 16).replace('T', ' ')
+    if (last.status === 'needs-you' && bellOpen(m.id)) out.push(`monitor "${m.name}" (${m.id}) needs the user, since ${at} UTC: ${clip(last.summary, 160)}`)
+    const streak = failStreak(m.runs)
+    if (streak >= FAILING_AFTER) out.push(`monitor "${m.name}" (${m.id}) failed its last ${streak} runs, latest ${at} UTC: ${clip(last.summary, 160)}`)
+  }
+  return out
 }

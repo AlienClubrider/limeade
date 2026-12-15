@@ -74,7 +74,7 @@ export function overflowOf(text: string | undefined): Overflow | null {
   return m ? { requested: Number(m[1]), window: Number(m[2]) } : null
 }
 
-/** How full the Assistant's context may get (of its window) before a fresh session takes over (non-Claude Code engines). */
+/** How full the Assistant's context may get (of its window) before a fresh session takes over (below where Claude Code compacts by itself). */
 export const HANDOFF_AT = 0.75
 
 /** Whether context in use (tokens, as the engine reported it) is past HANDOFF_AT of its window. */

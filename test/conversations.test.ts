@@ -1313,9 +1313,9 @@ test('the Assistant on Codex hands off by itself when its context is nearly full
   assert.equal(codex.calls.length, 4)
 })
 
-test('no automatic handoff below the line, on Claude Code, or for a worker on Codex', async () => {
+test('no automatic handoff below the line, or for a worker on Codex', async () => {
   const claude = new FakeEngine(async (r) => {
-    r.onTrace?.({ type: 'usage', at: 0, used: 95_000, size: 100_000 })
+    r.onTrace?.({ type: 'usage', at: 0, used: 74_000, size: 100_000 })
     return { text: 'ok', sessionId: 'sess-1' }
   })
   const codex = codexAt(() => 74_000)
@@ -1471,4 +1471,44 @@ test('a brand-new session with nothing said yet gets no carry-over', async () =>
   await c.send(chat.id, 'hello')
   await idle(c, chat.id)
   assert.equal(claude.calls[0]!.prompt, 'hello')
+})
+
+// Reported 2026-12-15: every morning the Assistant on Claude Code had forgotten what was talked about the
+// evening before. Overnight, monitor and worker events filled its context; Claude Code compacted it (a summary)
+// and the replies to those events were what a fresh session would have been told. Now the hub hands Claude
+// Code off before it compacts, and the conversation comes first in what the fresh session is told.
+for (const runtime of ['claude', 'codex'] as const) test(`overnight events fill the context on ${runtime}: in the morning a fresh session still knows what was discussed`, async () => {
+  const events: string[] = []
+  let night = 0
+  const claude = new FakeEngine(async (r) => {
+    const woken = r.prompt.includes('[fleet event]')
+    if (woken) night++
+    r.onTrace?.({ type: 'usage', at: 0, used: woken && night === 30 ? 160_000 : 20_000, size: 200_000 })
+    if (r.prompt.includes('And the DNS')) return { text: '**TL;DR:** Point the domain at the new tunnel id right after the move.', sessionId: 'sess-1' }
+    if (r.prompt.includes('Should we move the tunnel')) return { text: '**TL;DR:** Yes: move the tunnel to the new box on Saturday and keep the old one as a fallback.', sessionId: 'sess-1' }
+    if (woken) return { text: `[quiet] Noted: monitor "Store watch" run ${night} stopped. ${'It ran for more than 30 min, so it was stopped. '.repeat(20)}`, sessionId: 'sess-1' }
+    return { text: '[quiet] ok', sessionId: r.sessionId ?? 'sess-2' }
+  })
+  const { c } = setup({ ...(runtime === 'codex' ? { codex: claude } : { claude }), mode: 'app', events })
+  if (runtime === 'codex') await c.update('assistant', { agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  await c.send('assistant', 'Should we move the tunnel to the new box?')
+  await idle(c, 'assistant')
+  await c.send('assistant', 'And the DNS?')
+  await idle(c, 'assistant')
+  for (let i = 1; i <= 30; i++) {
+    events.push(`${i} 2026-12-15T0${i % 10}:00:00Z monitor-store-watch reported: failed: it ran for more than 30 min, so it was stopped`)
+    assert.equal(await c.checkFleet(), true)
+    await new Promise((r) => setTimeout(r, 5))
+    await idle(c, 'assistant')
+  }
+  assert.equal(night, 30)
+  // The night's last turn left it 80% full: it wrote its handoff, and the next turn starts fresh.
+  assert.equal(c.get('assistant').messages.filter((m) => m.text === HANDED_OFF).length, 1)
+  await c.send('assistant', 'What did we just discuss?')
+  await idle(c, 'assistant')
+  const morning = claude.calls.at(-1)!
+  assert.equal(morning.sessionId, null)
+  assert.match(morning.prompt, /--- User · [^\n]+ ---\nShould we move the tunnel to the new box\?\n\n--- You · [^\n]+ ---\n\*\*TL;DR:\*\* Yes: move the tunnel/)
+  assert.match(morning.prompt, /--- User · [^\n]+ ---\nAnd the DNS\?\n\n--- You · [^\n]+ ---\n\*\*TL;DR:\*\* Point the domain/)
+  assert.ok(morning.prompt.endsWith('(The new message:)\n\nWhat did we just discuss?'))
 })

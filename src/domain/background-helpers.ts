@@ -5,6 +5,11 @@
 
 /** How long nothing may happen, after the last helper reported, before the turn counts as over. */
 export const HELPER_QUIET_MS = 15_000
+/**
+ * A helper still not back after nothing at all has happened for this long is lost (the computer slept, its
+ * connection died): the turn ends rather than hanging until its time limit.
+ */
+export const HELPER_STALL_MS = 10 * 60_000
 
 export class BackgroundHelpers {
   /** Helpers by their agent id: true once it reported back. */
@@ -37,8 +42,8 @@ export class BackgroundHelpers {
     return [...this.helpers.values()].filter((done) => !done).length
   }
 
-  /** Whether the turn may end now: no helper still running, and quiet for `quietMs` since the last update. */
-  settled(sinceLastUpdateMs: number, quietMs = HELPER_QUIET_MS): boolean {
-    return !this.started || (this.running === 0 && sinceLastUpdateMs >= quietMs)
+  /** Whether the turn may end now: no helper still running and quiet for `quietMs`, or nothing heard for `stallMs`. */
+  settled(sinceLastUpdateMs: number, quietMs = HELPER_QUIET_MS, stallMs = HELPER_STALL_MS): boolean {
+    return !this.started || (this.running === 0 && sinceLastUpdateMs >= quietMs) || sinceLastUpdateMs >= stallMs
   }
 }

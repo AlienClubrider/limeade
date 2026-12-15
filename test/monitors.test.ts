@@ -318,22 +318,119 @@ test('a fleet status line reads as the report the tools would have made', () => 
   assert.deepEqual(statusReport({ state: 'blocked', text: 'no token' }), { state: 'blocked', text: 'no token' })
 })
 
-test('a monitor run without the tools stays quiet unless it errored; stopped and sign-in failures stay quiet too', async () => {
-  const { monitors, turns, told } = setup({ tools: true })
+// Reported 2026-12-15: every run that hit the 30 min cap (laptop asleep, offline) became a message in the
+// Assistant's chat. A run's failures are the monitor's own; the Assistant hears once when it keeps failing.
+test('a run’s failures stay the monitor’s own: the Assistant hears once after 3 in a row, and again only after a fine run', async () => {
+  const { monitors, turns, told, events } = setup({ tools: true })
   await monitors.create({ name: 'm', instructions: 'x', trigger: 'hourly' })
-  await monitors.runNow('m')
-  turns.started[0]!.end({ text: 'SUMMARY: nothing new', sessionId: null })
-  await flush(); await flush()
+  const run = async (r: TurnResult) => {
+    const at = turns.started.length
+    const started = await monitors.runNow('m')
+    turns.started[at]!.end(r)
+    await flush(); await flush()
+    return started
+  }
+  const fail = { text: '', sessionId: null, error: 'it ran for more than 30 min, so it was stopped' }
+  await run({ text: 'SUMMARY: nothing new', sessionId: null })
+  await run(fail)
+  await run({ ...fail, error: 'Claude Code exited' })
   assert.deepEqual(told, [])
-  const failed = await monitors.runNow('m')
-  turns.started[1]!.t.onEvent({ type: 'text', text: 'Looking…' })
-  turns.started[1]!.end({ text: '', sessionId: null, error: 'Claude Code exited' })
+  // A failure reported through the tools is the run's outcome, not news either.
+  const third = await monitors.runNow('m')
+  await monitors.report('m', `run:${third.id}`, { state: 'failed', text: 'the site is down' })
+  assert.deepEqual(told, [])
+  turns.started.at(-1)!.end({ text: 'Gave up.', sessionId: null })
   await flush(); await flush()
-  assert.deepEqual(told, [`monitor-m stopped without reporting: runtime exited. Last reply: "Looking…" [monitor "m", run ${failed.id}]`])
-  await monitors.runNow('m')
-  turns.started[2]!.end({ text: '', sessionId: null, error: 'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}' })
-  await flush(); await flush()
+  assert.deepEqual(told, [`monitor-m failing: failed 3 runs in a row, latest: the site is down. It keeps its schedule; each run is on the Monitors page. Look into it or tell the user once; you won't hear again until it has run fine. [monitor "m", run ${third.id}]`])
+  // Each failed run still rings the monitor's own bell item (one per monitor, the newest).
+  assert.equal(events.length, 3)
+  // Once per streak.
+  await run(fail)
   assert.equal(told.length, 1)
+  // A fine run ends the streak; three more and it hears again.
+  await run({ text: 'SUMMARY: back', sessionId: null })
+  for (let i = 0; i < 3; i++) await run(fail)
+  assert.equal(told.length, 2)
+  // Sign-in failures are the sign-in check's to report.
+  await run({ text: 'SUMMARY: back', sessionId: null })
+  for (let i = 0; i < 3; i++) await run({ text: '', sessionId: null, error: 'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}' })
+  assert.equal(told.length, 2)
+})
+
+test('a computer that slept: the run going is stopped as interrupted (no bell, no Assistant) and runs again once', async () => {
+  const { monitors, turns, told, events, advance } = setup({ tools: true })
+  await monitors.create({ name: 'Store watch', instructions: 'x', trigger: 'daily 23:00' })
+  await monitors.heartbeat()
+  await monitors.runNow('store-watch')
+  const first = turns.started[0]!
+  advance(0.25)
+  await monitors.heartbeat()
+  assert.equal(first.t.signal.aborted, false) // the 15 s beat: awake
+  // The lid closed for the night: the next beat comes 8 hours later.
+  advance(8 * 60)
+  await monitors.heartbeat()
+  assert.equal(first.t.signal.aborted, true)
+  first.end({ text: 'Checking the st', sessionId: null })
+  await flush(); await flush()
+  let runs = monitors.get('store-watch').runs
+  assert.deepEqual([runs[0]!.status, runs[0]!.summary], ['interrupted', 'Interrupted: the computer was asleep. It runs again in a minute.'])
+  assert.deepEqual([told, events], [[], []])
+  // A minute on, it runs again; that one loses the network, and waits for its next time.
+  advance(1)
+  await monitors.heartbeat()
+  assert.equal(turns.started.length, 2)
+  assert.equal(monitors.get('store-watch').runs[0]!.reason, 'retry')
+  turns.started[1]!.end({ text: '', sessionId: null, error: 'API Error: Connection error. (getaddrinfo ENOTFOUND api.anthropic.com)' })
+  await flush(); await flush()
+  runs = monitors.get('store-watch').runs
+  assert.deepEqual([runs[0]!.status, runs[0]!.summary], ['interrupted', 'Interrupted: the computer went offline. It runs again at its next time.'])
+  advance(5)
+  await monitors.heartbeat()
+  assert.equal(turns.started.length, 2)
+  assert.deepEqual([told, events], [[], []])
+  // Interruptions neither count as failures nor end a streak.
+  assert.deepEqual(monitors.problems(() => false), [])
+})
+
+test('a run that asked (or gave up) and then hangs is stopped soon after, with its report as the outcome', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { monitors, turns, told } = setup({ tools: true })
+  await monitors.create({ name: 'Pay watch', instructions: 'x', trigger: 'hourly' })
+  const run = await monitors.runNow('pay-watch')
+  await monitors.report('pay-watch', `run:${run.id}`, { state: 'needs-decision', question: 'Pay the plumber?' })
+  assert.equal(told.length, 1) // the user must act: that is the Assistant's news
+  const going = turns.started[0]!
+  t.mock.timers.tick(119_000)
+  assert.equal(going.t.signal.aborted, false)
+  t.mock.timers.tick(1_000)
+  assert.equal(going.t.signal.aborted, true)
+  going.end({ text: 'Waiting for an answer', sessionId: null })
+  await flush(); await flush()
+  const last = monitors.get('pay-watch').runs[0]!
+  assert.deepEqual([last.status, last.summary], ['needs-you', 'Pay the plumber?'])
+})
+
+test('open monitor problems for a fresh Assistant session: needs-you with its bell open, failing 3+ in a row', async () => {
+  const { monitors, turns } = setup()
+  for (const name of ['Asks', 'Breaks', 'Fine', 'Paused']) await monitors.create({ name, instructions: 'x', trigger: 'hourly' })
+  const run = async (id: string, r: TurnResult) => {
+    const at = turns.started.length
+    await monitors.runNow(id)
+    turns.started[at]!.end(r)
+    await flush(); await flush()
+  }
+  await run('asks', { text: 'NEEDS-YOU: which card?', sessionId: null })
+  for (let i = 0; i < 3; i++) await run('breaks', { text: '', sessionId: null, error: 'Claude Code exited' })
+  await run('fine', { text: '', sessionId: null, error: 'Claude Code exited' })
+  await run('fine', { text: 'SUMMARY: ok', sessionId: null })
+  for (let i = 0; i < 3; i++) await run('paused', { text: '', sessionId: null, error: 'x' })
+  await monitors.update('paused', { enabled: false })
+  const lines = monitors.problems((id) => id === 'asks')
+  assert.equal(lines.length, 2)
+  assert.match(lines[0]!, /^monitor "Asks" \(asks\) needs the user, since \d{4}-\d\d-\d\d \d\d:\d\d UTC: which card\?$/)
+  assert.match(lines[1]!, /^monitor "Breaks" \(breaks\) failed its last 3 runs, latest [^:]+:\d\d UTC: Claude Code exited$/)
+  // The bell item opened or dismissed: the user has seen it.
+  assert.equal(monitors.problems(() => false).length, 1)
 })
 
 test('a monitor’s thread may call the tools while it is the thread; no tools, the old note', async () => {
@@ -474,9 +571,13 @@ test('a restarted hub keeps the schedule and picks up a run that was going', asy
   assert.equal(m.runs[0]!.summary, 'finished after the restart')
   assert.equal('handle' in m.runs[0]!, false)
   assert.equal(m.nextRunAt, saved.nextRunAt)
+  // One that couldn't outlive the hub was interrupted, not failed, and runs again a minute on.
   const n = second.monitors.get('n')
-  assert.equal(n.runs[0]!.status, 'failed')
+  assert.equal(n.runs[0]!.status, 'interrupted')
   assert.match(n.runs[0]!.summary, /restarted/)
+  second.advance(1)
+  await second.monitors.tick()
+  assert.equal(second.monitors.get('n').runs[0]!.reason, 'retry')
 })
 
 test('deleting stops its run and forgets it', async () => {
