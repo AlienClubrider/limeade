@@ -11,12 +11,12 @@ export type Tier = 'easy' | 'medium' | 'hard'
  * the same messages in a throwaway folder (outcome checks only: what it left and said, not how).
  */
 export type EvalMode = 'assistant' | 'solo' | Rival
-export type Rival = 'openworker' | 'infinitary'
+export type Rival = 'openworker' | 'openworker-team' | 'infinitary'
 /** Whose Assistant instructions: Limeade's defaults/assistant.md, or the user's own. */
 export type Instructions = 'default' | 'mine'
 
 export const TIERS: readonly Tier[] = ['easy', 'medium', 'hard']
-export const RIVALS: readonly Rival[] = ['openworker', 'infinitary']
+export const RIVALS: readonly Rival[] = ['openworker', 'openworker-team', 'infinitary']
 export const MODES: readonly EvalMode[] = ['assistant', 'solo', ...RIVALS]
 export const isRival = (m: EvalMode): m is Rival => (RIVALS as readonly string[]).includes(m)
 export const INSTRUCTIONS: readonly Instructions[] = ['default', 'mine']
@@ -29,7 +29,9 @@ export const MAX_RUNS_DEFAULT = 40
  * A say step waits until everything is quiet (the chat and every worker); with `wait: "turn"` only until the
  * chat's own turn has ended, so the next step (a swap) can land while a worker is still busy.
  */
-export type EvalStep = { say: string; wait?: 'turn' } | { swap: true }
+export type EvalStep = { say: string; wait?: 'turn'; afterSecs?: number } | { swap: true }
+// `afterSecs` (busy-day tasks): said that many seconds after the message before it, whatever is going on then, the
+// way a user rattles off work. The step before it doesn't wait at all.
 
 export type CheckRule =
   | { file: string; exists?: boolean; equals?: string; contains?: string[]; matches?: string }
@@ -42,8 +44,13 @@ export type CheckRule =
   | { prompts: { max: number } }
   /** Replies that asked the user something (end with a question, or "[needs you]"). */
   | { userQuestions: { max: number } }
-  /** The last reply to the user (or any, with `any`) matches, or with `not`, doesn't. Case-insensitive. */
-  | { reply: string; any?: boolean; not?: boolean }
+  /**
+   * The last reply to the user (or any, with `any`; or any from the time message `after` (1-based) was said)
+   * matches, or with `not`, doesn't. Case-insensitive.
+   */
+  | { reply: string; any?: boolean; not?: boolean; after?: number }
+  /** Replies that ask the user something and match: how many (a decision asked once, not over and over). */
+  | { asks: string; min?: number; max?: number }
   /** Workers that called done with at least one passing check. */
   | { proof: { min: number } }
   /** Only where code can't tell: a judge reads the transcript and the rubric and says pass or fail. */
@@ -93,6 +100,8 @@ export function parseTask(raw: unknown, file = 'task'): EvalTask {
   for (const s of t.steps as unknown[]) {
     if (!isObj(s) || !(isStr(s.say) || s.swap === true)) bad('each step is {"say": "…"} or {"swap": true}')
     if ((s as Record<string, unknown>).wait !== undefined && (s as Record<string, unknown>).wait !== 'turn') bad('a step\'s wait is "turn"')
+    const a = (s as Record<string, unknown>).afterSecs
+    if (a !== undefined && !(typeof a === 'number' && a >= 0 && a <= 600)) bad('afterSecs is 0-600 seconds')
   }
   if (!(t.steps as EvalStep[]).some((s) => 'say' in s)) bad('steps need at least one "say"')
   if (t.files !== undefined && (!isObj(t.files) || Object.entries(t.files).some(([k, v]) => typeof v !== 'string' || !safePath(k)))) {
@@ -131,10 +140,14 @@ function checkRule(c: unknown, bad: (why: string) => never): void {
     if (!max(o.userQuestions)) bad(`${o.name}: userQuestions is {"max": n}`)
   } else if (isStr(o.reply)) {
     regex(o.reply, `${o.name}: reply`, bad)
+    if (o.after !== undefined && !(Number.isInteger(o.after) && (o.after as number) >= 1)) bad(`${o.name}: after is a message number from 1`)
+  } else if (isStr(o.asks)) {
+    regex(o.asks, `${o.name}: asks`, bad)
+    if (o.min === undefined && o.max === undefined) bad(`${o.name}: an asks check has min or max`)
   } else if (o.proof !== undefined) {
     if (!isObj(o.proof) || !isCount(o.proof.min)) bad(`${o.name}: proof is {"min": n}`)
   } else if (!isStr(o.judge)) {
-    bad(`${o.name}: a check has one of file, run, tool, openWorkers, prompts, userQuestions, reply, proof, judge`)
+    bad(`${o.name}: a check has one of file, run, tool, openWorkers, prompts, userQuestions, reply, asks, proof, judge`)
   }
 }
 
@@ -164,7 +177,7 @@ export function checksFor(task: EvalTask, mode: EvalMode): EvalCheck[] {
 
 /** What any harness can be held to: the files, commands, questions and replies it left. Tool calls, workers, proof and prompts are Limeade's own. */
 function isOutcome(c: EvalCheck): boolean {
-  return 'file' in c || 'run' in c || 'userQuestions' in c || 'reply' in c || 'judge' in c
+  return 'file' in c || 'run' in c || 'userQuestions' in c || 'reply' in c || 'asks' in c || 'judge' in c
 }
 
 /** The steps a run in this mode takes: a plain chat (or a rival) has no session to swap. */
@@ -240,6 +253,9 @@ export interface Observation {
   replies: string[]
   /** Questions a rival harness put to the user outside its replies (it was told nobody would answer). */
   asked?: number
+  /** Timed runs: when each message was said and when each reply came (epoch ms, parallel to `replies`). */
+  sentAt?: number[]
+  replyAt?: number[]
   /** Per worker that called done: how many of its checks passed. */
   proofs: { worker: string; passing: number }[]
   /** Judge verdicts by check name. */
@@ -319,9 +335,15 @@ function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
   }
   if ('reply' in c) {
     const re = new RegExp(c.reply, 'i')
-    const pool = c.any ? o.replies : o.replies.slice(-1)
+    const from = c.after !== undefined ? o.sentAt?.[c.after - 1] : undefined
+    const pool = from !== undefined ? o.replies.filter((_, i) => (o.replyAt?.[i] ?? 0) >= from) : c.any ? o.replies : o.replies.slice(-1)
     const hit = pool.some((t) => re.test(t))
     return r(c.not ? !hit : hit, hit ? `matched /${c.reply}/` : `no match for /${c.reply}/`)
+  }
+  if ('asks' in c) {
+    const re = new RegExp(c.asks, 'i')
+    const n = o.replies.filter((t) => asksUser(t) && re.test(t)).length
+    return r(within(n, c.min, c.max), `${n} asked`)
   }
   if ('proof' in c) {
     const n = o.proofs.filter((p) => p.passing > 0).length
@@ -347,7 +369,15 @@ export const JUDGE_SYSTEM = [
   'Answer with JSON only: {"pass": true|false, "why": "<one short sentence>"}.',
 ].join(' ')
 
-export function judgePrompt(rubric: string, said: readonly string[], replies: readonly string[]): string {
+export function judgePrompt(rubric: string, said: readonly string[], replies: readonly string[], times?: { sentAt: readonly number[]; replyAt: readonly number[] }): string {
+  if (times && times.sentAt.length === said.length && times.replyAt.length === replies.length) {
+    // A timed (busy-day) run: one conversation in the order it happened, so "the reply to message 6" means something.
+    const lines = [
+      ...said.map((s, i) => ({ t: times.sentAt[i]!, o: 0, text: `[User, message ${i + 1}] ${s}` })),
+      ...replies.map((s, i) => ({ t: times.replyAt[i]!, o: 1, text: `[Assistant] ${s.slice(0, 4000)}` })),
+    ].sort((a, b) => a.t - b.t || a.o - b.o)
+    return [`Rubric: ${rubric}`, '', 'The conversation, in the order it happened (the user did not wait for replies):', ...lines.map((l) => l.text)].join('\n')
+  }
   return [
     `Rubric: ${rubric}`,
     '',
@@ -436,4 +466,17 @@ export function parseRow(raw: unknown): EvalRow {
   for (const k of nums) if (typeof r[k] !== 'number' || !Number.isFinite(r[k]) || (r[k] as number) < 0) throw new TaskError(`${k} is a number`)
   if (typeof r.failed !== 'string') throw new TaskError('failed is text')
   return { ...(r as unknown as EvalRow), failed: (r.failed as string).slice(0, 500) }
+}
+
+// ---- Busy-day timing ----
+
+/** A timed task: some message is said on a clock, not after the one before is finished. */
+export const isTimed = (steps: readonly EvalStep[]): boolean => steps.some((s) => 'say' in s && s.afterSecs !== undefined)
+
+/** Seconds from each message to the first reply after it (null: none came). */
+export function firstReplySecs(sentAt: readonly number[], replyAt: readonly number[]): (number | null)[] {
+  return sentAt.map((t) => {
+    const r = replyAt.filter((x) => x >= t).sort((a, b) => a - b)[0]
+    return r === undefined ? null : Math.round((r - t) / 100) / 10
+  })
 }

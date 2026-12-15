@@ -1,12 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { readdirSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
-  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError,
+  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError, isTimed, firstReplySecs,
   type EvalCheck, type EvalTask, type Observation,
 } from '../src/domain/evals.ts'
 import { EvalRunner, type RunHub } from '../src/app/evals.ts'
+import { claudeTokens } from '../src/adapters/eval-rivals.ts'
 import { EVALS } from '../src/domain/insights-boards.ts'
 import { TraceStore } from '../src/adapters/trace-store.ts'
 import { EvalRecords } from '../src/adapters/eval-records.ts'
@@ -454,4 +455,46 @@ echo "Made hello.txt."
     rmSync(dirname(bin), { recursive: true, force: true })
   }
   assert.ok(!existsSync(run.work))
+})
+
+test('evals: busy-day timing, the asks check and replies from a message on', () => {
+  assert.throws(() => task({ steps: [{ say: 'a' }, { say: 'b', afterSecs: -1 } as any] }), TaskError)
+  assert.throws(() => task({ checks: [{ name: 'q', asks: 'rent' } as any] }), /min or max/)
+  assert.ok(isTimed(task({ steps: [{ say: 'a' }, { say: 'b', afterSecs: 20 }] }).steps))
+  assert.ok(!isTimed(task().steps))
+  assert.deepEqual(firstReplySecs([1000, 5000, 9000], [3000, 4000, 6500]), [2, 1.5, null])
+  const o = obs({ replies: ['Started both.', 'It is 397.8. Shall I accept the rent increase?', 'Accept the rent increase?'], sentAt: [0, 10, 20], replyAt: [5, 15, 25] })
+  const c = (x: object) => score([{ name: 'x', ...x } as EvalCheck], o, WORK).pass
+  assert.equal(c({ reply: '397\\.8', after: 2 }), true)
+  assert.equal(c({ reply: 'Started', after: 2 }), false, 'a reply before message 2 does not count')
+  assert.equal(c({ asks: 'rent', max: 1 }), false, 'asked twice')
+  assert.equal(c({ asks: 'rent', min: 1, max: 2 }), true)
+})
+
+test('evals runner: busy-day messages go out on the clock while a worker works, each with its first-reply time', async () => {
+  let t = 0
+  const hub = fakeHub({ reply: 'On it.' })
+  const at: number[] = []
+  const api = hub.api.bind(hub)
+  const kept: any[] = []
+  hub.api = (async (method: string, path: string, body?: any) => {
+    if (path === '/workers') return { workers: t < 200_000 ? [{ state: 'working' }] : [] }
+    if (method === 'POST' && path.endsWith('/messages')) at.push(t)
+    return api(method, path, body)
+  }) as typeof hub.api
+  const runner = new EvalRunner({ hub: () => hub, judge: async () => '', keep: async (_r, _n, rec) => { kept.push(rec); return '/r.json' }, now: () => t, sleep: async (ms) => { t += ms }, quietSecs: 5 })
+  const tk = task({ steps: [{ say: 'one' }, { say: 'two', afterSecs: 20 }, { say: 'three', afterSecs: 30 }] })
+  await runner.suite('s1', new Map([['t', tk]]), [{ task: 't', model: 'claude:haiku', mode: 'assistant', instructions: 'default' }])
+  assert.deepEqual(at, [0, 20_000, 50_000], 'said on the clock, not after the worker finished')
+  assert.equal(kept[0].firstReplySecs.length, 3)
+})
+
+test('eval rivals: token counts come from Claude Code session files inside the run window, each message once', () => {
+  const d = tempDir('cc-tokens')
+  mkdirSync(join(d, 'p'), { recursive: true })
+  const line = (ts: string, id: string, i: number) => JSON.stringify({ timestamp: ts, message: { id, usage: { input_tokens: i, cache_read_input_tokens: 10, output_tokens: 2 } } })
+  writeFileSync(join(d, 'p', 's.jsonl'), [line('2026-12-15T10:00:00Z', 'a', 1), line('2026-12-15T10:00:00Z', 'a', 1), line('2026-12-15T12:00:00Z', 'b', 5)].join('\n'))
+  const r = claudeTokens(d, Date.parse('2026-12-15T09:00:00Z'), Date.parse('2026-12-15T11:00:00Z'))
+  assert.deepEqual(r, { tokensIn: 11, tokensOut: 2, llmCalls: 1 })
+  rmSync(d, { recursive: true, force: true })
 })

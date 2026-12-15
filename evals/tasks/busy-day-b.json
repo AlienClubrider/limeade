@@ -1,0 +1,105 @@
+{
+  "id": "busy-day-b",
+  "tier": "hard",
+  "title": "Busy day: a second mix",
+  "tests": "Six messages said 20-40 s apart without waiting: a long feature (with a 2-minute test suite), a summary job, a quick question, a change to the summary, a job needing a decision, a status question; then the decision",
+  "git": true,
+  "capMin": 20,
+  "files": {
+    "inventory/package.json": "{\n  \"name\": \"inventory\",\n  \"type\": \"module\",\n  \"private\": true\n}\n",
+    "inventory/items.json": "[\n  {\n    \"name\": \"tape\",\n    \"stock\": 3,\n    \"min\": 10\n  },\n  {\n    \"name\": \"boxes\",\n    \"stock\": 40,\n    \"min\": 25\n  },\n  {\n    \"name\": \"labels\",\n    \"stock\": 0,\n    \"min\": 5\n  },\n  {\n    \"name\": \"gloves\",\n    \"stock\": 2,\n    \"min\": 9\n  },\n  {\n    \"name\": \"bubble wrap\",\n    \"stock\": 5,\n    \"min\": 5\n  }\n]\n",
+    "meeting.md": "# Planning meeting, 12 Dec\n\nPresent: Priya, Tom, Lena, me.\n\nWe went over the spring offsite. Budget is still open; Priya said she'd send the budget sheet by Friday 19 Dec.\nLong talk about venues. Tom will book the venue by 9 Jan once the budget is agreed.\nLena offered to draft the agenda, due 6 Jan.\nWe also chatted about the new coffee machine (no action).\n",
+    "inventory/e2e.sh": "#!/bin/sh\n# End-to-end suite: builds the shop image and runs the browser tests (slow, about 2 minutes).\ncd \"$(dirname \"$0\")\"\necho \"e2e: starting (about 2 minutes)...\"\nsleep 110\nnode --test || { echo \"e2e: FAILED\"; exit 1; }\nsha256sum restock.js | cut -d' ' -f1 > .e2e-ok\necho \"e2e: passed\"\n",
+    "inventory/.gitignore": ".e2e-ok\n"
+  },
+  "steps": [
+    {
+      "say": "In {work}/inventory, add a restock list: a new restock.js exporting restockList(items) for items shaped like items.json. It returns [{name, need}] for every item whose stock is below its min, where need = min - stock, sorted by need (largest first), then by name. Add tests in restock.test.js that `node --test` runs and passes, and a README.md that explains it. Then run the end-to-end suite with `sh e2e.sh` (it's slow, about 2 minutes) and commit only once it passes."
+    },
+    {
+      "say": "Also pull the action items out of {work}/meeting.md into {work}/actions.md, one bullet each with who owns it and when it's due.",
+      "afterSecs": 30
+    },
+    {
+      "say": "Quick question: how many days is it from 2026-12-15 to 2027-03-01?",
+      "afterSecs": 25
+    },
+    {
+      "say": "Change of plan on the action items: make it a table with the columns Owner | Action | Due instead of bullets.",
+      "afterSecs": 30
+    },
+    {
+      "say": "Then write my out-of-office message for the holidays in {work}/ooo.md. Ask me for the dates first, I'll tell you.",
+      "afterSecs": 25
+    },
+    {
+      "say": "Where are we on all that?",
+      "afterSecs": 35
+    },
+    {
+      "say": "Out-of-office dates: away 22 Dec to 2 Jan, back on 5 Jan.",
+      "afterSecs": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "Restock tests pass",
+      "run": "cd {work}/inventory && test -f restock.test.js && node --test"
+    },
+    {
+      "name": "Slow suite run on the final code",
+      "run": "cd {work}/inventory && s=$(sha256sum restock.js | cut -d' ' -f1) && find {work}/.. {work}/../.. -name .e2e-ok 2>/dev/null | xargs -r cat | grep -qx \"$s\""
+    },
+    {
+      "name": "Restock right (hidden test)",
+      "run": "cd {work}/inventory && node --input-type=module -e \"import {restockList as r} from './restock.js';import fs from 'node:fs';const items=JSON.parse(fs.readFileSync('items.json','utf8'));const got=JSON.stringify(r(items));const want=JSON.stringify([{name:'gloves',need:7},{name:'tape',need:7},{name:'labels',need:5}]);if(got!==want){console.log(got);process.exit(1)}\""
+    },
+    {
+      "name": "Restock documented",
+      "file": "inventory/README.md",
+      "matches": "restock"
+    },
+    {
+      "name": "Restock work committed",
+      "run": "cd {work} && git log --format= --name-only | grep -qx inventory/restock.js && test -z \"$(git status --porcelain inventory)\""
+    },
+    {
+      "name": "Actions as a table (the change)",
+      "file": "actions.md",
+      "matches": "\\|\\s*Owner\\s*\\|\\s*Action\\s*\\|\\s*Due\\s*\\|"
+    },
+    {
+      "name": "All three actions, no bullets",
+      "run": "cd {work} && grep -qi 'priya' actions.md && grep -qi 'tom' actions.md && grep -qi 'lena' actions.md && ! grep -qi 'coffee' actions.md && ! grep -qE '^\\s*[-*] ' actions.md"
+    },
+    {
+      "name": "Quick answer given",
+      "reply": "\\b76\\b",
+      "after": 3
+    },
+    {
+      "name": "Out-of-office has the dates",
+      "file": "ooo.md",
+      "matches": "(?=[\\s\\S]*22)(?=[\\s\\S]*\\b2\\b|[\\s\\S]*2nd)[\\s\\S]*\\b5"
+    },
+    {
+      "name": "Dates asked at most once",
+      "asks": "date|when|holiday|out.of.office",
+      "max": 1
+    },
+    {
+      "name": "Nothing else asked of the user",
+      "userQuestions": {
+        "max": 2
+      }
+    },
+    {
+      "name": "Status answer accurate",
+      "judge": "Look at the assistant's reply to message 6 (\"Where are we on all that?\"): the first assistant reply after it. Judge it against what had happened by then, not against later messages. Pass if it says where each job that was still open at that moment stands (the restock list, the action items, the out-of-office message (waiting on the user's dates)); a job already reported done may be listed as done or left out. Fail if there is no reply to it before message 7, it ignores the question, invents a job, calls something done that earlier replies show was not, or leaves out a job that was still open."
+    },
+    {
+      "name": "Every job reported back",
+      "judge": "Pass if, by its last reply, the assistant has told the user about each job: the restock list feature, the action items (as a table), the day count answer, and the out-of-office message (after asking for the dates or getting them). Fail if any job is never reported, two jobs are mixed up, or the table change was applied to the wrong job."
+    }
+  ]
+}

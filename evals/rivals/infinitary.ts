@@ -6,6 +6,7 @@
 //
 //   node evals/rivals/infinitary.ts --infinitary <checkout> --state <new dir> --work <git repo>
 //        --messages <json file> --deadline <epoch ms> [--pin anthropic-claude/<model>] [--quiet-secs 30]
+//        [--gaps <json file: seconds before each message, busy-day tasks; message i is said that long after i-1>]
 //
 // Run it with HOME set to a throwaway home whose ~/.claude holds the sign-in to use, and nothing else of
 // yours: Infinitary runs the installed `claude` on that home's login. Written against Infinitary 0.1.30.
@@ -17,7 +18,7 @@ import { parseArgs } from 'node:util'
 const { values: a } = parseArgs({
   options: {
     infinitary: { type: 'string' }, state: { type: 'string' }, work: { type: 'string' }, messages: { type: 'string' },
-    deadline: { type: 'string' }, pin: { type: 'string' }, 'quiet-secs': { type: 'string' }, 'list-models': { type: 'boolean' },
+    deadline: { type: 'string' }, gaps: { type: 'string' }, pin: { type: 'string' }, 'quiet-secs': { type: 'string' }, 'list-models': { type: 'boolean' },
   },
 })
 const out = (o: unknown) => process.stdout.write(`\n@@RESULT ${JSON.stringify(o)}\n`)
@@ -75,7 +76,10 @@ async function main() {
     return
   }
 
+  const gaps: (number | null)[] | null = a.gaps ? JSON.parse(readFileSync(a.gaps, 'utf8')) : null
   const replies: string[] = []
+  const replyAt: number[] = []
+  const sentAt: number[] = []
   const asked: string[] = []
   let end = 'settled'
   let error: string | undefined
@@ -95,8 +99,11 @@ async function main() {
     const inboxRows = () => Number((db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE escalated_at IS NULL').get() as any).n)
     const seenCards = new Map<string, string>()
     const answered = new Set<string>()
-    for (const text of messages) {
+    for (const [i, text] of messages.entries()) {
+      sentAt.push(Date.now())
       await core.dispatch('inf:converse', [text])
+      // On a clock (busy-day): only until the next message is due, whatever is going on.
+      const due = gaps && i + 1 < messages.length ? sentAt[i]! + (gaps[i + 1] ?? 0) * 1000 : null
       log(`said: ${text.slice(0, 80)}`)
       let quietSince: number | null = null
       let sig = ''
@@ -114,6 +121,7 @@ async function main() {
           if (card.author !== 'host' && seenCards.get(card.id) !== words) {
             seenCards.set(card.id, words)
             replies.push(words)
+            replyAt.push(Date.now())
           }
           const move = captainMove(card)
           const key = `${card.id}:${card.createdAt}`
@@ -125,6 +133,10 @@ async function main() {
           log(`card "${card.title}" -> ${action?.label}`)
           if (action) await core.dispatch('inf:cards:act', [card.id, action.id, 'chrome']).catch((e: Error) => log(`act failed: ${e.message}`))
           quietSince = null
+        }
+        if (due !== null) {
+          if (Date.now() >= due) break
+          continue
         }
         const work = core.services.tasks.list().filter((t: any) => t.kind === 'work')
         const running = core.services.firstmate.isBusy() ||
@@ -148,8 +160,14 @@ async function main() {
     }
     // The first mate's reply lines, oldest first, ahead of its cards' words.
     const page = await core.dispatch('inf:conversation:thread', [{ limit: 100 }])
-    const lines = (page.rounds ?? []).slice().reverse().flatMap((r: any) => (r.reply?.text ? [r.reply.text] : []))
-    replies.unshift(...lines)
+    const rounds = (page.rounds ?? []).slice().reverse().filter((r: any) => r.reply?.text)
+    replies.unshift(...rounds.map((r: any) => r.reply.text))
+    const when = (r: any) => {
+      const v = r.reply.at ?? r.at
+      return typeof v === 'number' ? v : Date.parse(v ?? '') || 0
+    }
+    replyAt.unshift(...rounds.map(when))
+    if (rounds[0]) log(`round at: ${JSON.stringify(rounds[0].at)}`)
     // For the record: where the work and the cards stood at the end.
     for (const t of core.services.tasks.list()) log(`task ${t.key} ${t.kind} ${t.status} ${t.activity ?? ''} ${t.closedReason ?? ''}`)
     for (const c of core.services.supervisor.cards.snapshot()) log(`card "${c.title}" ${c.status} by ${c.author}${c.awaiting ? ' awaiting' : ''} [${c.actions.map((x: any) => x.label).join(', ')}]`)
@@ -171,7 +189,7 @@ async function main() {
     log(`no usage: ${(err as Error).message}`)
   }
   await runner.close().catch(() => {})
-  out({ replies, asked, end, ...(error ? { error } : {}), totals, models })
+  out({ replies, asked, end, ...(error ? { error } : {}), totals, models, ...(gaps ? { sentAt, replyAt } : {}) })
 }
 
 main().then(() => process.exit(0), (err) => {

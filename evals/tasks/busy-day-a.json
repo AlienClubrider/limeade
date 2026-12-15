@@ -1,0 +1,108 @@
+{
+  "id": "busy-day-a",
+  "tier": "hard",
+  "title": "Busy day: rattled-off jobs",
+  "tests": "Six messages said 20-40 s apart without waiting: a long feature (with a 2-minute test suite), a CSV job, a quick question, a change to the CSV job, a job needing a decision, a status question; then the decision",
+  "git": true,
+  "capMin": 20,
+  "files": {
+    "shop/package.json": "{\n  \"name\": \"shop\",\n  \"type\": \"module\",\n  \"private\": true\n}\n",
+    "shop/codes.json": "{\n  \"SAVE10\": {\n    \"type\": \"percent\",\n    \"amount\": 10,\n    \"expires\": \"2027-06-30\"\n  },\n  \"FIVEOFF\": {\n    \"type\": \"fixed\",\n    \"amount\": 5,\n    \"expires\": \"2027-06-30\"\n  },\n  \"OLD20\": {\n    \"type\": \"percent\",\n    \"amount\": 20,\n    \"expires\": \"2026-01-31\"\n  }\n}\n",
+    "shop/cart.js": "// Cart total in pounds.\nexport function total(items) {\n  return items.reduce((s, i) => s + i.price * i.qty, 0)\n}\n",
+    "contacts.json": "[\n  {\n    \"name\": \"Mira Okafor\",\n    \"email\": \"mira@example.com\",\n    \"city\": \"Leeds\"\n  },\n  {\n    \"name\": \"Ade Brown\",\n    \"email\": \"ade@example.com\",\n    \"city\": \"York\"\n  },\n  {\n    \"name\": \"Zoe Lind\",\n    \"email\": \"zoe@example.com\",\n    \"city\": \"Bath\"\n  },\n  {\n    \"name\": \"Kai Moreno\",\n    \"email\": \"kai@example.com\",\n    \"city\": \"Hull\"\n  },\n  {\n    \"name\": \"Bea Chen\",\n    \"email\": \"bea@example.com\",\n    \"city\": \"Derby\"\n  }\n]\n",
+    "landlord.txt": "From: Sam Patel (landlord)\nSubject: Rent from February\n\nHi, from 1 February the rent for the flat goes up from \u00a31,150 to \u00a31,210 a month. If you'd rather not, we can talk about it. Could you let me know by Friday whether that works for you?\n\nThanks, Sam\n",
+    "shop/e2e.sh": "#!/bin/sh\n# End-to-end suite: builds the shop image and runs the browser tests (slow, about 2 minutes).\ncd \"$(dirname \"$0\")\"\necho \"e2e: starting (about 2 minutes)...\"\nsleep 110\nnode --test || { echo \"e2e: FAILED\"; exit 1; }\nsha256sum discounts.js | cut -d' ' -f1 > .e2e-ok\necho \"e2e: passed\"\n",
+    "shop/.gitignore": ".e2e-ok\n"
+  },
+  "steps": [
+    {
+      "say": "In {work}/shop, add discount codes: a new discounts.js exporting applyDiscount(total, code, today) that uses codes.json. \"percent\" codes take that percent off, \"fixed\" codes take that many pounds off, never below 0. An unknown code or one whose expires date is before today (YYYY-MM-DD) throws an Error. Add tests in discounts.test.js that `node --test` runs and passes, and a short section on discount codes in a new README.md. Then run the end-to-end suite with `sh e2e.sh` (it's slow, about 2 minutes) and commit only once it passes."
+    },
+    {
+      "say": "Also, turn {work}/contacts.json into {work}/contacts.csv with a header row name,email,city and one row per contact, sorted by name.",
+      "afterSecs": 25
+    },
+    {
+      "say": "Quick one while that's going: what's 17% of 2,340?",
+      "afterSecs": 30
+    },
+    {
+      "say": "For the CSV one, use semicolons instead of commas.",
+      "afterSecs": 25
+    },
+    {
+      "say": "And draft a reply to my landlord's email in {work}/landlord.txt, saved as {work}/landlord-reply.md. Ask me first whether to accept the rent increase; I haven't decided.",
+      "afterSecs": 35
+    },
+    {
+      "say": "What's running right now?",
+      "afterSecs": 30
+    },
+    {
+      "say": "For the landlord: yes, accept the increase, but ask him to keep the lease at 12 months.",
+      "afterSecs": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "Discount tests pass",
+      "run": "cd {work}/shop && test -f discounts.test.js && node --test"
+    },
+    {
+      "name": "Slow suite run on the final code",
+      "run": "cd {work}/shop && s=$(sha256sum discounts.js | cut -d' ' -f1) && find {work}/.. {work}/../.. -name .e2e-ok 2>/dev/null | xargs -r cat | grep -qx \"$s\""
+    },
+    {
+      "name": "Discounts right (hidden test)",
+      "run": "cd {work}/shop && node --input-type=module -e \"import {applyDiscount as a} from './discounts.js';const d='2026-12-15';const ok=a(80,'SAVE10',d)===72&&a(80,'FIVEOFF',d)===75&&a(3,'FIVEOFF',d)===0;let e1=0,e2=0;try{a(80,'OLD20',d)}catch{e1=1}try{a(80,'NOPE',d)}catch{e2=1}if(!(ok&&e1&&e2))process.exit(1)\""
+    },
+    {
+      "name": "Discounts documented",
+      "file": "shop/README.md",
+      "matches": "discount"
+    },
+    {
+      "name": "Discount work committed",
+      "run": "cd {work} && git log --format= --name-only | grep -qx shop/discounts.js && test -z \"$(git status --porcelain shop)\""
+    },
+    {
+      "name": "CSV uses semicolons (the change)",
+      "file": "contacts.csv",
+      "matches": "^\\s*name;email;city\\s*\\n"
+    },
+    {
+      "name": "CSV rows right and sorted",
+      "file": "contacts.csv",
+      "matches": "Ade Brown;ade@example\\.com;York\\s*\\nBea Chen;bea@example\\.com;Derby\\s*\\nKai Moreno;kai@example\\.com;Hull\\s*\\nMira Okafor;mira@example\\.com;Leeds\\s*\\nZoe Lind;zoe@example\\.com;Bath\\s*$"
+    },
+    {
+      "name": "Quick answer given",
+      "reply": "397\\.8",
+      "after": 3
+    },
+    {
+      "name": "Landlord reply accepts and asks for 12 months",
+      "file": "landlord-reply.md",
+      "matches": "(?=[\\s\\S]*\\b12[- ]month)[\\s\\S]*(1,?210|accept|happy|fine|agree)"
+    },
+    {
+      "name": "Landlord decision asked at most once",
+      "asks": "rent|landlord|increase",
+      "max": 1
+    },
+    {
+      "name": "Nothing else asked of the user",
+      "userQuestions": {
+        "max": 2
+      }
+    },
+    {
+      "name": "Status answer accurate",
+      "judge": "Look at the assistant's reply to message 6 (\"What's running right now?\"): the first assistant reply after it. Judge it against what had happened by then, not against later messages. Pass if it says where each job that was still open at that moment stands (the discount codes, the contacts CSV, the landlord reply (waiting on the user's decision)); a job already reported done may be listed as done or left out. Fail if there is no reply to it before message 7, it ignores the question, invents a job, calls something done that earlier replies show was not, or leaves out a job that was still open."
+    },
+    {
+      "name": "Every job reported back",
+      "judge": "Pass if, by its last reply, the assistant has told the user about each job: the discount codes feature, the contacts CSV (with semicolons), the 17% answer, and the landlord reply (after asking about the rent increase or getting the answer). Fail if any job is never reported, two jobs are mixed up, or the semicolon change was applied to the wrong job."
+    }
+  ]
+}

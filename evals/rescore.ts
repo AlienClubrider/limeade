@@ -1,0 +1,74 @@
+// Re-scores busy-day eval records after a rubric or judge-prompt change, without re-running them: the files and
+// commands they saw are kept in each record, so only the judge checks are asked again (with the current task file).
+// usage: [LIMEADE_CONFIG=<dir>] [KEEP_JUDGED=1] node evals/rescore.ts <record.json>...   (rewrites each record's scored/row.pass; keeps the old score as `scoredBefore`)
+import { readFileSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readTokenFile } from '../src/domain/claude-health.ts'
+import { checksFor, JUDGE_SYSTEM, judgePrompt, parseTask, parseVerdict, score, type Observation } from '../src/domain/evals.ts'
+
+// The same long-lived sign-in `limeade evals run` uses.
+const configDir = () => process.env.LIMEADE_CONFIG || join(homedir(), '.config/limeade')
+const token = (() => {
+  try {
+    return readTokenFile(readFileSync(join(configDir(), 'claude-token.env'), 'utf8'))?.token ?? process.env.CLAUDE_CODE_OAUTH_TOKEN ?? ''
+  } catch {
+    return process.env.CLAUDE_CODE_OAUTH_TOKEN ?? ''
+  }
+})()
+function judge(prompt: string): Promise<string> {
+  return new Promise((resolve) => {
+    const c = spawn('claude', ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', 'haiku', '--system-prompt', JUDGE_SYSTEM], {
+      cwd: tmpdir(), env: { PATH: process.env.PATH ?? '', HOME: homedir(), LANG: 'C.UTF-8', CLAUDE_CODE_OAUTH_TOKEN: token, DISABLE_TELEMETRY: '1', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+    })
+    let out = ''
+    c.stdout.on('data', (d: Buffer) => (out += d))
+    c.on('close', () => {
+      try {
+        resolve(String(JSON.parse(out).result ?? ''))
+      } catch {
+        resolve('')
+      }
+    })
+    c.stdin.end(prompt)
+  })
+}
+
+for (const f of process.argv.slice(2)) {
+  const r = JSON.parse(readFileSync(f, 'utf8'))
+  const task = parseTask(JSON.parse(readFileSync(new URL(`./tasks/${r.row.task}.json`, import.meta.url), 'utf8')))
+  const obs: Observation = { ...r.obs }
+  if (r.transcript) {
+    // Limeade runs: replies from the transcript, empty placeholders skipped, with their times.
+    const mine = r.transcript.filter((m: any) => m.role === 'assistant' && m.text.trim())
+    obs.replies = mine.map((m: any) => m.text)
+    obs.replyAt = mine.map((m: any) => Date.parse(m.at) || 0)
+  }
+  const checks = checksFor(task, r.cell.mode)
+  obs.judged = {}
+  for (const c of checks) {
+    if (!('judge' in c)) continue
+    // Reply times of 0 (a record from before Infinitary's were read) can't be placed in the conversation.
+    const times = obs.sentAt && obs.replyAt && !obs.replyAt.includes(0) ? { sentAt: obs.sentAt, replyAt: obs.replyAt } : undefined
+    if (process.env.KEEP_JUDGED && r.obs.judged?.[c.name]) {
+      obs.judged[c.name] = r.obs.judged[c.name]
+      continue
+    }
+    obs.judged[c.name] = parseVerdict(await judge(judgePrompt(c.judge, r.said, obs.replies, times)))
+  }
+  const scored = score(checks, obs, r.obs.work)
+  // Checks other than the judge's keep the result they had when the run was scored (their commands may have been reworded since).
+  const before = new Map<string, any>(r.scored.checks.map((c: any) => [c.name, c]))
+  scored.checks = scored.checks.map((c) => (!checks.some((k) => k.name === c.name && 'judge' in k) && before.has(c.name) ? before.get(c.name) : c))
+  scored.pass = r.row.end === 'settled' && scored.checks.every((c) => c.pass)
+  scored.score = scored.checks.filter((c) => c.name !== 'Finished in time' && c.pass).length / checks.length
+  r.scoredBefore ??= r.scored
+  r.scored = scored
+  r.row.pass = scored.pass
+  r.row.score = Math.round(scored.score * 1000) / 1000
+  r.row.failed = scored.checks.filter((c) => !c.pass).map((c) => c.name).join(', ')
+  r.obs = { ...r.obs, judged: obs.judged }
+  writeFileSync(f, JSON.stringify(r, null, 1))
+  console.log(`${f.split('/').pop()}: ${scored.checks.filter((c) => c.pass).length}/${scored.checks.length}${scored.pass ? ' PASS' : ''} ${r.row.failed}`)
+}

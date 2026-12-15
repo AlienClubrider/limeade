@@ -3,7 +3,7 @@
 // a rate limit (the Claude subscription is shared with the live Assistant), never retries.
 
 import {
-  checksFor, evalRow, fill, isRival, judgePrompt, JUDGE_SYSTEM, parseVerdict, probes, score, stepsFor,
+  checksFor, evalRow, fill, firstReplySecs, isRival, judgePrompt, JUDGE_SYSTEM, parseVerdict, probes, score, stepsFor,
   type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored,
 } from '../domain/evals.ts'
 import { CAP_MIN } from '../domain/evals.ts'
@@ -32,8 +32,11 @@ export interface RunHub {
 export interface RivalRun {
   readonly work: string
   seed(files: Record<string, string>, git: boolean): void
-  /** Says each message once the last one is finished; stops by the deadline (epoch ms). */
-  converse(messages: string[], deadline: number): Promise<RivalOutcome>
+  /**
+   * Says each message once the last one is finished; stops by the deadline (epoch ms). With `gaps` (busy-day
+   * tasks), says message i gaps[i] seconds after message i-1 instead, whatever is going on.
+   */
+  converse(messages: string[], deadline: number, gaps?: (number | undefined)[]): Promise<RivalOutcome>
   run(cmd: string): { exit: number; stdout: string }
   readWorkFile(rel: string): string | null
   stop(): Promise<void>
@@ -48,6 +51,9 @@ export interface RivalOutcome {
   totals: Totals
   /** Its own log, for the record. */
   log: string
+  /** Timed runs: when each message was said and each reply came (epoch ms). */
+  sentAt?: number[]
+  replyAt?: number[]
 }
 
 export interface RunnerDeps {
@@ -124,6 +130,7 @@ export class EvalRunner {
     let error: string | undefined
     let chatId = 'assistant'
     let transcript: ChatView['messages'] = []
+    const sentAt: number[] = []
     try {
       hub.seed(task.files ?? {}, !!task.git)
       await hub.start()
@@ -147,11 +154,15 @@ export class EvalRunner {
         } else {
           const text = fill(step.say, hub.work)
           said.push(text)
+          sentAt.push(this.now())
           await hub.api('POST', `/chats/${chatId}/messages`, { text })
         }
-        // The last step always waits for everything; a "turn" step only for the chat's own turn.
+        // The last step always waits for everything; a "turn" step only for the chat's own turn; a step whose
+        // next one is on a clock only until that time.
         const turnOnly = 'say' in step && step.wait === 'turn' && !last
-        const s = await this.settle(hub, chatId, deadline, turnOnly)
+        const next = steps[i + 1]
+        const until = next && 'say' in next && next.afterSecs !== undefined ? sentAt.at(-1)! + next.afterSecs * 1000 : undefined
+        const s = await this.settle(hub, chatId, deadline, turnOnly, until)
         prompts += s.prompts
         if (s.end !== 'settled') {
           end = s.end
@@ -175,10 +186,12 @@ export class EvalRunner {
         if (!last || !WAITING.includes(last)) openWorkers++
       }
     } catch {}
-    const replies = transcript.filter((m) => m.role === 'assistant').map((m) => m.text)
+    const mine = transcript.filter((m) => m.role === 'assistant' && m.text.trim())
+    const replies = mine.map((m) => m.text)
+    const replyAt = mine.map((m) => Date.parse(m.at) || 0)
     const records = hub.workerRecords()
     const obs = this.observe(checks, hub, {
-      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies,
+      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt,
       proofs: records.proofs, end, ...(error ? { error } : {}),
     })
     await this.judgeAll(checks, obs, said)
@@ -186,7 +199,7 @@ export class EvalRunner {
     const scored = score(checks, obs, hub.work)
     const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals })
     const name = `${task.id}--${row.combo.replace(/[^a-z0-9]+/gi, '-')}${cell.repeat ? `--r${cell.repeat}` : ''}`
-    const record = { row, scored, cell, said, transcript, obs: { ...obs, work: hub.work }, hubLog: hub.hubLog().slice(-20_000) }
+    const record = { row, scored, cell, said, firstReplySecs: firstReplySecs(sentAt, replyAt), transcript, obs: { ...obs, work: hub.work }, hubLog: hub.hubLog().slice(-20_000) }
     // Diagnosis copy of the whole throwaway hub (sessions, traces, fleet) when asked for.
     if (process.env.EVAL_KEEP_DIR) {
       try {
@@ -207,24 +220,27 @@ export class EvalRunner {
     const start = this.now()
     const deadline = start + Math.min(task.capMin ?? CAP_MIN[task.tier], this.d.capMin ?? Infinity) * 60_000
     const checks = checksFor(task, cell.mode)
-    const said = stepsFor(task, cell.mode).flatMap((s) => ('say' in s ? [fill(s.say, h.work)] : []))
+    const says = stepsFor(task, cell.mode).flatMap((s) => ('say' in s ? [s] : []))
+    const said = says.map((s) => fill(s.say, h.work))
+    const gaps = says.some((s) => s.afterSecs !== undefined) ? says.map((s) => s.afterSecs) : undefined
     let out: RivalOutcome
     try {
       h.seed(task.files ?? {}, !!task.git)
-      out = await h.converse(said, deadline)
+      out = await h.converse(said, deadline, gaps)
     } catch (err) {
       out = { replies: [], asked: 0, end: 'error', error: (err as Error).message, totals: { tokensIn: 0, tokensOut: 0, llmCalls: 0 }, log: '' }
     }
     if (out.end === 'error' && out.error && RATE_LIMIT.test(out.error)) out.end = 'rate-limited'
     const obs = this.observe(checks, h, {
       tools: [], workersStarted: 0, openWorkers: 0, prompts: 0, replies: out.replies, asked: out.asked, proofs: [], end: out.end,
+      ...(out.sentAt ? { sentAt: out.sentAt, replyAt: out.replyAt ?? [] } : {}),
       ...(out.error ? { error: out.error } : {}),
     })
     await this.judgeAll(checks, obs, said)
     const scored = score(checks, obs, h.work)
     const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals: out.totals })
     const name = `${task.id}--${row.combo.replace(/[^a-z0-9]+/gi, '-')}${cell.repeat ? `--r${cell.repeat}` : ''}`
-    const record = { row, scored, cell, said, obs: { ...obs, work: h.work }, rivalLog: out.log.slice(-20_000) }
+    const record = { row, scored, cell, said, ...(out.sentAt ? { firstReplySecs: firstReplySecs(out.sentAt, out.replyAt ?? []) } : {}), obs: { ...obs, work: h.work }, rivalLog: out.log.slice(-20_000) }
     await h.stop()
     const file = await this.d.keep(row, name, record)
     return { row, scored, file }
@@ -244,7 +260,7 @@ export class EvalRunner {
     for (const c of checks) {
       if (!('judge' in c)) continue
       try {
-        obs.judged[c.name] = parseVerdict(await this.d.judge(JUDGE_SYSTEM, judgePrompt(c.judge, said, obs.replies)))
+        obs.judged[c.name] = parseVerdict(await this.d.judge(JUDGE_SYSTEM, judgePrompt(c.judge, said, obs.replies, obs.sentAt && obs.replyAt ? { sentAt: obs.sentAt, replyAt: obs.replyAt } : undefined)))
       } catch (err) {
         obs.judged[c.name] = { pass: false, why: `judge failed: ${(err as Error).message}` }
       }
@@ -255,7 +271,7 @@ export class EvalRunner {
    * Waits until nothing is happening: the chat's turn and queue empty, no worker working, for `quietSecs`.
    * Every permission prompt is answered no (and counted). A rate-limit error ends it at once.
    */
-  private async settle(hub: RunHub, chatId: string, deadline: number, turnOnly = false): Promise<{ end: Observation['end']; prompts: number; error?: string }> {
+  private async settle(hub: RunHub, chatId: string, deadline: number, turnOnly = false, until?: number): Promise<{ end: Observation['end']; prompts: number; error?: string }> {
     // Waiting for the turn alone needs only a short quiet (the turn has ended; nothing else counts).
     const quietMs = turnOnly ? 5000 : (this.d.quietSecs ?? 20) * 1000
     let quietSince: number | null = null
@@ -271,6 +287,11 @@ export class EvalRunner {
       const errors = chat.messages.filter((m) => m.role === 'error')
       for (const e of errors.slice(seenErrors)) if (RATE_LIMIT.test(e.text)) return { end: 'rate-limited', prompts, error: e.text.slice(0, 300) }
       seenErrors = errors.length
+      if (until !== undefined) {
+        if (this.now() >= until) return { end: 'settled', prompts }
+        await this.sleep(Math.min(1000, Math.max(0, until - this.now())))
+        continue
+      }
       const workers = (await hub.api<{ workers: { state: string }[] }>('GET', '/workers')).workers
       const busy = chat.busy || !!chat.waiting?.length || (!turnOnly && workers.some((w) => w.state === 'working'))
       if (busy) quietSince = null

@@ -206,11 +206,13 @@ export class InfinitaryRun extends RivalFolder {
     super.seed(files, true)
   }
 
-  async converse(messages: string[], deadline: number): Promise<RivalOutcome> {
+  async converse(messages: string[], deadline: number, gaps?: (number | undefined)[]): Promise<RivalOutcome> {
     const file = join(this.root, 'messages.json')
     writeFileSync(file, JSON.stringify(messages), { mode: 0o600 })
+    const gapFile = join(this.root, 'gaps.json')
+    if (gaps) writeFileSync(gapFile, JSON.stringify(gaps.map((g) => g ?? null)), { mode: 0o600 })
     const r = await runToEnd(process.execPath, [this.o.driver, '--infinitary', this.o.checkout, '--state', join(this.root, 'state'),
-      '--work', this.work, '--messages', file, '--deadline', String(deadline - 20_000), ...(this.o.pin ? ['--pin', this.o.pin] : []),
+      '--work', this.work, '--messages', file, ...(gaps ? ['--gaps', gapFile] : []), '--deadline', String(deadline - 20_000), ...(this.o.pin ? ['--pin', this.o.pin] : []),
       ...(this.o.quietSecs ? ['--quiet-secs', String(this.o.quietSecs)] : [])], {
       cwd: this.root, deadline: deadline + 60_000,
       env: { PATH: this.o.path, HOME: this.home, LANG: process.env.LANG ?? 'C.UTF-8', TZ: process.env.TZ ?? 'UTC', ...this.gitEnv(), ...NO_TELEMETRY, INFINITARY_TELEMETRY: '0', PI_OFFLINE: '1' },
@@ -219,7 +221,8 @@ export class InfinitaryRun extends RivalFolder {
     const log = r.stderr.split('\n').filter((l) => !l.startsWith('[ticker]')).join('\n')
     if (!line) return { replies: [], asked: 0, end: 'error', error: `the driver said nothing: ${r.stderr.trim().slice(-300)}`, totals: { tokensIn: 0, tokensOut: 0, llmCalls: 0 }, log }
     const j = JSON.parse(line.slice('@@RESULT '.length))
-    return { replies: j.replies ?? [], asked: (j.asked ?? []).length, end: j.end, ...(j.error ? { error: j.error } : {}), totals: j.totals, log }
+    return { replies: j.replies ?? [], asked: (j.asked ?? []).length, end: j.end, ...(j.error ? { error: j.error } : {}), totals: j.totals, log,
+      ...(j.sentAt ? { sentAt: j.sentAt, replyAt: j.replyAt ?? [] } : {}) }
   }
 
   async stop(): Promise<void> {
@@ -242,5 +245,160 @@ export class InfinitaryRun extends RivalFolder {
       await new Promise((r) => setTimeout(r, 1000))
     }
     await super.stop()
+  }
+}
+
+export interface OpenWorkerTeamOptions {
+  /** workerbots' CLI (openworker/workerbots/dist/main.js). */
+  bots: string
+  /** Limeade's driver for its TUI (evals/rivals/openworker-team.py). */
+  driver: string
+  /** The Claude model id, for the Lead (Claude Code) and the workers (through meridian). */
+  model: string
+  /** Meridian's address for the workers (an Anthropic-wire proxy on the Claude subscription). */
+  meridian: string
+  /** Meridian's HOME, where its Claude sessions keep their token counts. */
+  meridianHome?: string
+  claudeToken: string
+  path: string
+}
+
+/**
+ * OpenWorker's team mode: a Claude Code Lead (no file tools of its own) hands cards to native workers on its Work
+ * board, then merges their commits into a team branch. It runs only as a TUI, so the driver types the messages in
+ * on the clock (it queues them while the Lead works) and allows each action prompt, as an operator would. What
+ * the Lead merged is checked out in the work folder before the checks look.
+ */
+export class OpenWorkerTeamRun extends RivalFolder {
+  private o: OpenWorkerTeamOptions
+  private home: string
+  private owHome: string
+  constructor(o: OpenWorkerTeamOptions) {
+    super('owteam')
+    this.o = o
+    this.home = join(this.root, 'home')
+    this.owHome = join(this.root, 'ow-home')
+    mkdirSync(join(this.home, '.claude'), { recursive: true, mode: 0o700 })
+    mkdirSync(this.owHome, { recursive: true, mode: 0o700 })
+    const year = Date.now() + 300 * 24 * 3600_000
+    writeFileSync(join(this.home, '.claude', '.credentials.json'), JSON.stringify({
+      claudeAiOauth: { accessToken: o.claudeToken, refreshToken: '', expiresAt: year, scopes: ['user:inference'], subscriptionType: 'max' },
+    }), { mode: 0o600 })
+    writeFileSync(join(this.owHome, 'config.json'), JSON.stringify({
+      model: `meridian/${o.model}`, providers: [{ id: 'meridian', api: 'anthropic', baseUrl: o.meridian, apiKeyEnv: 'MERIDIAN_LOCAL_KEY' }],
+    }), { mode: 0o600 })
+  }
+
+  seed(files: Record<string, string>, _git: boolean): void {
+    super.seed(files, true) // team mode works in git worktrees
+  }
+
+  async converse(messages: string[], deadline: number, gaps?: (number | undefined)[]): Promise<RivalOutcome> {
+    const start = Date.now()
+    const file = join(this.root, 'messages.json')
+    writeFileSync(file, JSON.stringify(messages.map((m, i) => [m, i ? (gaps?.[i] ?? 0) : null])), { mode: 0o600 })
+    const ptyLog = join(this.root, 'pty.log')
+    const r = await runToEnd('python3', ['-I', this.o.driver, '--work', this.work, '--messages', file, '--deadline', String(deadline - 15_000),
+      '--log', ptyLog, '--ow-home', this.owHome, '--', process.execPath, this.o.bots, 'mode=team', '--lead-runtime', 'claude', '--approval-mode', 'ask'], {
+      cwd: this.root, deadline: deadline + 30_000,
+      env: { PATH: this.o.path, HOME: this.home, LANG: process.env.LANG ?? 'C.UTF-8', OW_HOME: this.owHome, ANTHROPIC_MODEL: this.o.model,
+        MERIDIAN_LOCAL_KEY: 'meridian-local', ...this.gitEnv(), ...NO_TELEMETRY },
+    })
+    const line = r.stdout.split('\n').reverse().find((l) => l.startsWith('@@RESULT '))
+    const res = line ? JSON.parse(line.slice('@@RESULT '.length)) : { sent: [], how: 'no result', approvals: [] }
+    // The Lead's turns: each ends with the reply the user sees.
+    const turns: { request?: string; time: string; finishedAt?: string; result?: string; messages?: { time: string; text: string }[] }[] = []
+    for (const f of findFiles(this.owHome, /^trace-.*\.json$/)) {
+      try {
+        turns.push(...(JSON.parse(readFileSync(f, 'utf8')).turns ?? []))
+      } catch {}
+    }
+    turns.sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
+    const replies: string[] = []
+    const replyAt: number[] = []
+    for (const t of turns) {
+      const text = t.result ?? t.messages?.at(-1)?.text
+      if (!text) continue
+      replies.push(text)
+      replyAt.push(Date.parse(t.messages?.[0]?.time ?? t.finishedAt ?? t.time))
+    }
+    // What the Lead merged lives on its team branch; check it out so the checks see it (its Lead has it checked out too).
+    let branch = ''
+    try {
+      branch = execFileSync('git', ['branch', '--list', 'openworker/*', '--format=%(refname:short)'], { cwd: this.work, encoding: 'utf8', env: { ...process.env, ...this.gitEnv() } }).split('\n')[0]!.trim()
+      if (branch) execFileSync('git', ['checkout', '-q', '-f', '--ignore-other-worktrees', branch], { cwd: this.work, env: { ...process.env, ...this.gitEnv() }, stdio: 'ignore' })
+    } catch {}
+    const end = Date.now()
+    const lead = claudeTokens(join(this.home, '.claude', 'projects'), start, end)
+    const workers = this.o.meridianHome ? claudeTokens(join(this.o.meridianHome, '.claude', 'projects'), start, end) : { tokensIn: 0, tokensOut: 0, llmCalls: 0 }
+    const capped = res.how === 'deadline'
+    const failed = !line ? `the driver said nothing: ${r.stderr.trim().slice(-300)}` : res.how === 'exited' && res.sent.length < messages.length ? 'team mode exited before every message was said' : null
+    return {
+      replies, replyAt, sentAt: res.sent, asked: (res.questions ?? []).length,
+      end: failed ? 'error' : capped ? 'capped' : 'settled',
+      ...(failed ? { error: failed } : capped ? { error: 'hit its time cap' } : {}),
+      totals: { tokensIn: lead.tokensIn + workers.tokensIn, tokensOut: lead.tokensOut + workers.tokensOut, llmCalls: lead.llmCalls + workers.llmCalls },
+      log: [`ended: ${res.how}; cards still open: ${(res.openCards ?? []).join(' ') || 'none'}; team branch: ${branch || 'none'}; lead tokens in/out ${lead.tokensIn}/${lead.tokensOut}; worker tokens in/out ${workers.tokensIn}/${workers.tokensOut}`,
+        `action prompts allowed (${res.approvals.length}):`, ...res.approvals.map((x: string) => `  ${x}`),
+        `questions answered with their first choice (${(res.questions ?? []).length}):`, ...(res.questions ?? []).map((x: string) => `  ${x}`),
+        'turns:', ...turns.map((t) => `  ${t.time} ${t.request ? `[asked] ${t.request.slice(0, 200)}` : '[board]'} -> ${(t.result ?? '').slice(0, 300)}`),
+        r.stderr.slice(-4000)].join('\n'),
+    }
+  }
+
+  async stop(): Promise<void> {
+    killByHome(this.home)
+    await new Promise((r) => setTimeout(r, 1000))
+    killByHome(this.home, 'SIGKILL')
+    await super.stop()
+  }
+}
+
+function findFiles(dir: string, name: RegExp, out: string[] = []): string[] {
+  let ents: import('node:fs').Dirent[] = []
+  try {
+    ents = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const e of ents) {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) {
+      if (e.name !== '.git' && e.name !== 'node_modules') findFiles(p, name, out)
+    } else if (name.test(e.name)) out.push(p)
+  }
+  return out
+}
+
+/** Token counts from Claude Code session files, for messages in [from, to] (cache reads and writes count as in). */
+export function claudeTokens(projects: string, from: number, to: number): { tokensIn: number; tokensOut: number; llmCalls: number } {
+  let tokensIn = 0, tokensOut = 0, llmCalls = 0
+  const seen = new Set<string>()
+  for (const f of findFiles(projects, /\.jsonl$/)) {
+    for (const l of readFileSync(f, 'utf8').split('\n')) {
+      if (!l.includes('"usage"')) continue
+      try {
+        const j = JSON.parse(l)
+        const t = Date.parse(j.timestamp)
+        const u = j.message?.usage
+        if (!u || !(t >= from && t <= to)) continue
+        const id = j.message?.id ?? j.uuid
+        if (seen.has(id)) continue
+        seen.add(id)
+        tokensIn += (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+        tokensOut += u.output_tokens ?? 0
+        llmCalls++
+      } catch {}
+    }
+  }
+  return { tokensIn, tokensOut, llmCalls }
+}
+
+function killByHome(home: string, sig: NodeJS.Signals = 'SIGTERM'): void {
+  const mark = `HOME=${home}`
+  for (const n of readdirSync('/proc').filter((x) => /^\d+$/.test(x) && Number(x) !== process.pid)) {
+    try {
+      if (readFileSync(`/proc/${n}/environ`, 'latin1').split('\0').includes(mark)) process.kill(Number(n), sig)
+    } catch {}
   }
 }
