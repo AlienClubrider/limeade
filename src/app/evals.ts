@@ -3,8 +3,8 @@
 // a rate limit (the Claude subscription is shared with the live Assistant), never retries.
 
 import {
-  checksFor, evalRow, fill, judgePrompt, JUDGE_SYSTEM, parseVerdict, probes, score, stepsFor,
-  type Cell, type EvalRow, type EvalTask, type Instructions, type Observation, type Scored,
+  checksFor, evalRow, fill, isRival, judgePrompt, JUDGE_SYSTEM, parseVerdict, probes, score, stepsFor,
+  type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored,
 } from '../domain/evals.ts'
 import { CAP_MIN } from '../domain/evals.ts'
 import type { ChatView, Totals } from '../adapters/eval-hub.ts'
@@ -25,8 +25,35 @@ export interface RunHub {
   stop(): Promise<void>
 }
 
+/**
+ * A rival harness's run (adapters/eval-rivals.ts) in a throwaway folder: it gets the user's messages in order
+ * and the runner looks only at what it left and said.
+ */
+export interface RivalRun {
+  readonly work: string
+  seed(files: Record<string, string>, git: boolean): void
+  /** Says each message once the last one is finished; stops by the deadline (epoch ms). */
+  converse(messages: string[], deadline: number): Promise<RivalOutcome>
+  run(cmd: string): { exit: number; stdout: string }
+  readWorkFile(rel: string): string | null
+  stop(): Promise<void>
+}
+
+export interface RivalOutcome {
+  replies: string[]
+  /** Questions it put to the user outside its replies (it's told nobody will answer). */
+  asked: number
+  end: Observation['end']
+  error?: string
+  totals: Totals
+  /** Its own log, for the record. */
+  log: string
+}
+
 export interface RunnerDeps {
   hub(instructions: Instructions | null): RunHub
+  /** A rival harness for one run, on this model (as the harness names it); absent: rival cells can't run. */
+  rival?(rival: Rival, model: string): RivalRun
   /** One judge reply (no tools) for a `judge` check. */
   judge(system: string, prompt: string): Promise<string>
   /** Keeps the row (Insights) and the run's full record (transcript, what was seen, the score); says where. */
@@ -48,7 +75,7 @@ export interface RunResult {
 }
 
 const WAITING = ['needs-decision', 'blocked', 'paused']
-const RATE_LIMIT = /rate.?limit|usage limit|limit reached|too many requests|\b429\b|overloaded/i
+const RATE_LIMIT = /rate.?limit|usage limit|limit reached|out of quota|too many requests|\b429\b|overloaded/i
 
 export class EvalRunner {
   private d: RunnerDeps
@@ -85,6 +112,7 @@ export class EvalRunner {
   }
 
   async one(suite: string, task: EvalTask, cell: Cell): Promise<RunResult> {
+    if (isRival(cell.mode)) return this.oneRival(suite, task, cell, cell.mode)
     const hub = this.d.hub(cell.instructions)
     const start = this.now()
     const cap = Math.min(task.capMin ?? CAP_MIN[task.tier], this.d.capMin ?? Infinity)
@@ -137,9 +165,6 @@ export class EvalRunner {
       error = (err as Error).message
     }
 
-    const p = probes(checks, hub.work)
-    const files: Observation['files'] = {}
-    const runs: Observation['runs'] = {}
     let openWorkers = 0
     try {
       // A worker waiting on an answer (its last report blocked, needs-decision or paused) is open on purpose;
@@ -150,22 +175,13 @@ export class EvalRunner {
         if (!last || !WAITING.includes(last)) openWorkers++
       }
     } catch {}
-    for (const f of p.files) files[f] = hub.readWorkFile(f)
-    for (const r of p.runs) runs[r] = hub.run(r)
     const replies = transcript.filter((m) => m.role === 'assistant').map((m) => m.text)
     const records = hub.workerRecords()
-    const obs: Observation = {
-      files, runs, tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies,
-      proofs: records.proofs, judged: {}, end, ...(error ? { error } : {}),
-    }
-    for (const c of checks) {
-      if (!('judge' in c)) continue
-      try {
-        obs.judged[c.name] = parseVerdict(await this.d.judge(JUDGE_SYSTEM, judgePrompt(c.judge, said, replies)))
-      } catch (err) {
-        obs.judged[c.name] = { pass: false, why: `judge failed: ${(err as Error).message}` }
-      }
-    }
+    const obs = this.observe(checks, hub, {
+      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies,
+      proofs: records.proofs, end, ...(error ? { error } : {}),
+    })
+    await this.judgeAll(checks, obs, said)
     const totals = hub.totals()
     const scored = score(checks, obs, hub.work)
     const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals })
@@ -182,6 +198,57 @@ export class EvalRunner {
     await hub.stop()
     const file = await this.d.keep(row, name, record)
     return { row, scored, file }
+  }
+
+  /** A rival harness's run: the same messages and files, scored on outcome checks only. */
+  private async oneRival(suite: string, task: EvalTask, cell: Cell, rival: Rival): Promise<RunResult> {
+    if (!this.d.rival) throw new Error(`no adapter for ${rival}`)
+    const h = this.d.rival(rival, cell.model)
+    const start = this.now()
+    const deadline = start + Math.min(task.capMin ?? CAP_MIN[task.tier], this.d.capMin ?? Infinity) * 60_000
+    const checks = checksFor(task, cell.mode)
+    const said = stepsFor(task, cell.mode).flatMap((s) => ('say' in s ? [fill(s.say, h.work)] : []))
+    let out: RivalOutcome
+    try {
+      h.seed(task.files ?? {}, !!task.git)
+      out = await h.converse(said, deadline)
+    } catch (err) {
+      out = { replies: [], asked: 0, end: 'error', error: (err as Error).message, totals: { tokensIn: 0, tokensOut: 0, llmCalls: 0 }, log: '' }
+    }
+    if (out.end === 'error' && out.error && RATE_LIMIT.test(out.error)) out.end = 'rate-limited'
+    const obs = this.observe(checks, h, {
+      tools: [], workersStarted: 0, openWorkers: 0, prompts: 0, replies: out.replies, asked: out.asked, proofs: [], end: out.end,
+      ...(out.error ? { error: out.error } : {}),
+    })
+    await this.judgeAll(checks, obs, said)
+    const scored = score(checks, obs, h.work)
+    const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals: out.totals })
+    const name = `${task.id}--${row.combo.replace(/[^a-z0-9]+/gi, '-')}${cell.repeat ? `--r${cell.repeat}` : ''}`
+    const record = { row, scored, cell, said, obs: { ...obs, work: h.work }, rivalLog: out.log.slice(-20_000) }
+    await h.stop()
+    const file = await this.d.keep(row, name, record)
+    return { row, scored, file }
+  }
+
+  /** The files and commands the checks look at, read from the run's folder. */
+  private observe(checks: readonly EvalCheck[], h: Pick<RivalRun, 'work' | 'run' | 'readWorkFile'>, rest: Omit<Observation, 'files' | 'runs' | 'judged'>): Observation {
+    const p = probes(checks, h.work)
+    const files: Observation['files'] = {}
+    const runs: Observation['runs'] = {}
+    for (const f of p.files) files[f] = h.readWorkFile(f)
+    for (const r of p.runs) runs[r] = h.run(r)
+    return { ...rest, files, runs, judged: {} }
+  }
+
+  private async judgeAll(checks: readonly EvalCheck[], obs: Observation, said: string[]): Promise<void> {
+    for (const c of checks) {
+      if (!('judge' in c)) continue
+      try {
+        obs.judged[c.name] = parseVerdict(await this.d.judge(JUDGE_SYSTEM, judgePrompt(c.judge, said, obs.replies)))
+      } catch (err) {
+        obs.judged[c.name] = { pass: false, why: `judge failed: ${(err as Error).message}` }
+      }
+    }
   }
 
   /**

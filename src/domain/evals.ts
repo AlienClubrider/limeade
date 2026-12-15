@@ -6,12 +6,19 @@
 import { readNeeds } from './inbox.ts'
 
 export type Tier = 'easy' | 'medium' | 'hard'
-export type EvalMode = 'assistant' | 'solo'
+/**
+ * How a run is driven: Limeade's Assistant and its workers, one plain Limeade chat, or a rival harness given
+ * the same messages in a throwaway folder (outcome checks only: what it left and said, not how).
+ */
+export type EvalMode = 'assistant' | 'solo' | Rival
+export type Rival = 'openworker' | 'infinitary'
 /** Whose Assistant instructions: Limeade's defaults/assistant.md, or the user's own. */
 export type Instructions = 'default' | 'mine'
 
 export const TIERS: readonly Tier[] = ['easy', 'medium', 'hard']
-export const MODES: readonly EvalMode[] = ['assistant', 'solo']
+export const RIVALS: readonly Rival[] = ['openworker', 'infinitary']
+export const MODES: readonly EvalMode[] = ['assistant', 'solo', ...RIVALS]
+export const isRival = (m: EvalMode): m is Rival => (RIVALS as readonly string[]).includes(m)
 export const INSTRUCTIONS: readonly Instructions[] = ['default', 'mine']
 /** Minutes a run may take before it's stopped, by tier, unless the task says otherwise. */
 export const CAP_MIN: Record<Tier, number> = { easy: 6, medium: 12, hard: 20 }
@@ -151,12 +158,18 @@ export function fill(text: string, work: string): string {
 
 /** The checks a run in this mode is scored on: the task's own (for this mode), then the global ones. */
 export function checksFor(task: EvalTask, mode: EvalMode): EvalCheck[] {
+  if (isRival(mode)) return task.checks.filter((c) => (!c.modes || c.modes.includes('solo')) && isOutcome(c))
   return [...task.checks, ...GLOBAL_CHECKS].filter((c) => !c.modes || c.modes.includes(mode))
 }
 
-/** The steps a run in this mode takes: a plain chat has no session to swap. */
+/** What any harness can be held to: the files, commands, questions and replies it left. Tool calls, workers, proof and prompts are Limeade's own. */
+function isOutcome(c: EvalCheck): boolean {
+  return 'file' in c || 'run' in c || 'userQuestions' in c || 'reply' in c || 'judge' in c
+}
+
+/** The steps a run in this mode takes: a plain chat (or a rival) has no session to swap. */
 export function stepsFor(task: EvalTask, mode: EvalMode): EvalStep[] {
-  return mode === 'solo' ? task.steps.filter((s) => 'say' in s) : task.steps
+  return mode === 'assistant' ? task.steps : task.steps.filter((s) => 'say' in s)
 }
 
 // ---- The matrix ----
@@ -192,7 +205,7 @@ function cellsOnce(o: { tasks: string[]; models: string[]; modes: EvalMode[]; in
   for (const task of o.tasks) {
     for (const model of o.models.map(modelId)) {
       for (const mode of o.modes) {
-        if (mode === 'solo') out.push({ task, model, mode, instructions: null })
+        if (mode !== 'assistant') out.push({ task, model, mode, instructions: null })
         else for (const instructions of o.instructions) out.push({ task, model, mode, instructions })
       }
     }
@@ -225,6 +238,8 @@ export interface Observation {
   prompts: number
   /** Replies to the user, in order (the Assistant's, or the chat's in a solo run). */
   replies: string[]
+  /** Questions a rival harness put to the user outside its replies (it was told nobody would answer). */
+  asked?: number
   /** Per worker that called done: how many of its checks passed. */
   proofs: { worker: string; passing: number }[]
   /** Judge verdicts by check name. */
@@ -263,6 +278,11 @@ export interface Scored {
   score: number
 }
 
+/** Times the run asked the user something: replies that ask, and a rival's own questions. */
+export function questionsOf(o: Pick<Observation, 'replies' | 'asked'>): number {
+  return o.replies.filter(asksUser).length + (o.asked ?? 0)
+}
+
 const within = (n: number, min?: number, max?: number) => (min === undefined || n >= min) && (max === undefined || n <= max)
 
 function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
@@ -294,7 +314,7 @@ function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
   if ('openWorkers' in c) return r(o.openWorkers <= c.openWorkers.max, `${o.openWorkers} open`)
   if ('prompts' in c) return r(o.prompts <= c.prompts.max, `${o.prompts} prompts`)
   if ('userQuestions' in c) {
-    const n = o.replies.filter(asksUser).length
+    const n = questionsOf(o)
     return r(n <= c.userQuestions.max, `${n} questions`)
   }
   if ('reply' in c) {
@@ -398,7 +418,7 @@ export function evalRow(o: {
     failed: o.scored.checks.filter((c) => !c.pass).map((c) => c.name).join(', '),
     ...o.totals,
     workers: o.obs.workersStarted,
-    questions: o.obs.replies.filter(asksUser).length,
+    questions: questionsOf(o.obs),
   }
 }
 
@@ -409,7 +429,7 @@ export function parseRow(raw: unknown): EvalRow {
   const text = ['suite', 'task', 'model', 'combo', 'end'] as const
   for (const k of text) if (!isStr(r[k]) || (r[k] as string).length > 200) throw new TaskError(`${k} is text`)
   if (!TIERS.includes(r.tier as Tier)) throw new TaskError('tier is easy, medium or hard')
-  if (!MODES.includes(r.mode as EvalMode)) throw new TaskError('mode is assistant or solo')
+  if (!MODES.includes(r.mode as EvalMode)) throw new TaskError(`mode is one of ${MODES.join(', ')}`)
   if (r.instructions !== null && !INSTRUCTIONS.includes(r.instructions as Instructions)) throw new TaskError('instructions is default, mine or null')
   if (typeof r.pass !== 'boolean') throw new TaskError('pass is true or false')
   const nums = ['start', 'durationMs', 'score', 'tokensIn', 'tokensOut', 'llmCalls', 'workers', 'questions'] as const

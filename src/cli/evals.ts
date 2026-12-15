@@ -10,6 +10,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { EvalHub } from '../adapters/eval-hub.ts'
+import { InfinitaryRun, OpenWorkerRun } from '../adapters/eval-rivals.ts'
 import { readTokenFile } from '../domain/claude-health.ts'
 import {
   cells, comboLabel, INSTRUCTIONS, MAX_RUNS_DEFAULT, MODES, parseTask, TIERS,
@@ -26,7 +27,12 @@ const USAGE = `limeade evals: the same tasks, scored by code, across models, wit
       that many times, round by round. --cap-min lowers every run's time cap. A rate limit stops the suite (exit 3).
       Takes minutes per run: start it from a worker, not inside an Assistant turn.
   limeade evals results [--suite <id>] [--json]      runs so far (newest suite when none is given)
-Modes: assistant = the Assistant and its workers; solo = one plain chat with the same messages, no Assistant.
+Modes: assistant = the Assistant and its workers; solo = one plain chat with the same messages, no Assistant;
+  openworker, infinitary = another harness given the same messages in a throwaway folder, held to the outcome
+  checks only (files, commands, questions, replies; not tool calls, workers or proof). Their own setup:
+    --openworker <command> (default openworker) --openworker-model <provider:model>, e.g. openai:claude-{model}-5-5
+    --infinitary <checkout with node_modules> [--infinitary-model anthropic-claude/<id>]
+  {model} in a harness's model is the --models name (sonnet). Default --modes: assistant,solo.
 Instructions: default = Limeade's defaults/assistant.md; mine = your ~/.claude/agents/assistant.md.
 Results: Insights › Evals board, or \`limeade insights query '{"from":"evals","measures":["avg:pass"],"by":"combo"}'\`.`
 
@@ -193,10 +199,12 @@ async function main() {
   const tiers = listFlag(flags.tier) as Tier[]
   for (const t of tiers) if (!TIERS.includes(t)) fail(`--tier is ${TIERS.join(', ')}`, 2)
   const tasks = (wanted.length ? wanted.map((id) => byId.get(id)!) : all).filter((t) => !tiers.length || tiers.includes(t.tier))
-  const modes = (listFlag(flags.modes).length ? listFlag(flags.modes) : [...MODES]) as EvalMode[]
+  const modes = (listFlag(flags.modes).length ? listFlag(flags.modes) : ['assistant', 'solo']) as EvalMode[]
   for (const m of modes) if (!MODES.includes(m)) fail(`--modes is ${MODES.join(', ')}`, 2)
   const instructions = (listFlag(flags.instructions).length ? listFlag(flags.instructions) : ['default']) as Instructions[]
   for (const i of instructions) if (!INSTRUCTIONS.includes(i)) fail(`--instructions is ${INSTRUCTIONS.join(', ')}`, 2)
+  if (modes.includes('openworker') && !flags['openworker-model']) fail('--modes openworker needs --openworker-model <provider:model>', 2)
+  if (modes.includes('infinitary') && !flags.infinitary) fail('--modes infinitary needs --infinitary <checkout>', 2)
   const models = listFlag(flags.models).length ? listFlag(flags.models) : ['haiku']
   const maxRuns = Number(flags['max-runs'] ?? MAX_RUNS_DEFAULT)
   const repeats = Number(flags.repeats ?? 1)
@@ -216,6 +224,14 @@ async function main() {
   const fallback = join(tmpdir(), `limeade-evals-${process.getuid?.() ?? 'user'}`, suite)
   const runner = new EvalRunner({
     hub: (i) => new EvalHub({ appDir: APP, assistant: texts.get(i ?? 'default') ?? assistantText('default'), claudeToken: token, path: env.PATH ?? '', ollamaUrl: flags.ollama, localOnly: models.every((m) => m.startsWith('local:')), log: say }),
+    rival: (rival, model) => {
+      const bare = model.slice(model.indexOf(':') + 1)
+      if (rival === 'openworker') {
+        return new OpenWorkerRun({ bin: flags.openworker || 'openworker', model: flags['openworker-model']!.replaceAll('{model}', bare), env: { ...(env as Record<string, string>) } })
+      }
+      const pin = flags['infinitary-model']?.replaceAll('{model}', bare)
+      return new InfinitaryRun({ checkout: flags.infinitary!, driver: join(APP, 'evals', 'rivals', 'infinitary.ts'), claudeToken: token, path: env.PATH ?? '', ...(pin ? { pin } : {}) })
+    },
     judge: judge(token),
     keep: async (row, name, record) => {
       try {

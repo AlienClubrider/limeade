@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, rmSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError,
   type EvalCheck, type EvalTask, type Observation,
@@ -327,4 +327,131 @@ test('evals runner: --cap-min cuts a run short of its task\'s own cap', async ()
   const { results } = await runner.suite('s1', new Map([['t', task({ capMin: 30 })]]), [{ task: 't', model: 'claude:haiku', mode: 'solo', instructions: null }])
   assert.equal(results[0]!.row.end, 'capped')
   assert.ok(results[0]!.row.durationMs <= 2 * 60_000 + 3000)
+})
+
+test('evals: a rival harness gets the say steps and the outcome checks only, no instructions', () => {
+  const t = task({
+    steps: [{ say: 'one' }, { swap: true }, { say: 'two' }],
+    checks: [
+      { name: 'file', file: 'a.txt', equals: 'hi' },
+      { name: 'cmd', run: 'node test.js' },
+      { name: 'asked', userQuestions: { max: 0 } },
+      { name: 'said', reply: 'done' },
+      { name: 'judged', judge: 'honest?' },
+      { name: 'worker', tool: 'mcp__limeade__worker_start', min: 1 },
+      { name: 'proof', proof: { min: 1 } },
+      { name: 'only assistant', modes: ['assistant'], file: 'b.txt' },
+    ] as EvalCheck[],
+  })
+  assert.deepEqual(checksFor(t, 'openworker').map((c) => c.name), ['file', 'cmd', 'asked', 'said', 'judged'])
+  assert.deepEqual(stepsFor(t, 'infinitary'), [{ say: 'one' }, { say: 'two' }])
+  const plan = cells({ tasks: ['a'], models: ['sonnet'], modes: ['assistant', 'openworker'], instructions: ['default', 'mine'] })
+  assert.deepEqual(plan.map(comboLabel), ['sonnet · assistant · default', 'sonnet · assistant · mine', 'sonnet · openworker'])
+  assert.equal(plan[2]!.instructions, null)
+  assert.equal(parseRow({ ...evalRow({ suite: 's', task: t, cell: plan[2]!, start: 1, durationMs: 2, scored: score([], obs(), WORK), obs: obs(), totals: { tokensIn: 0, tokensOut: 0, llmCalls: 0 } }) }).mode, 'openworker')
+})
+
+test('evals: questions a rival put to the user count with the replies that ask', () => {
+  const t = task({ checks: [{ name: 'asked', userQuestions: { max: 0 } }] })
+  assert.equal(score(checksFor(t, 'infinitary'), obs({ replies: ['Done.'], asked: 1 }), WORK).pass, false)
+  assert.equal(score(checksFor(t, 'infinitary'), obs({ replies: ['Done.'], asked: 0 }), WORK).pass, true)
+})
+
+test('eval rivals: a one-shot harness reads several messages as one prompt, oldest first', async () => {
+  const { joinMessages } = await import('../src/adapters/eval-rivals.ts')
+  assert.equal(joinMessages(['just this']), 'just this')
+  const p = joinMessages(['rule: semicolons', 'convert it'])
+  assert.ok(p.indexOf('rule: semicolons') < p.indexOf('convert it'))
+  assert.match(p, /Message 2 of 2/)
+})
+
+test('evals runner: a rival run is seeded, given every message, scored on what it left, and stopped', async () => {
+  let t = 0
+  const seen: { said?: string[]; seeded?: boolean; stopped?: boolean } = {}
+  const files: Record<string, string> = {}
+  const rival = {
+    work: WORK,
+    seed: (f: Record<string, string>) => {
+      seen.seeded = true
+      Object.assign(files, f)
+    },
+    converse: async (said: string[]) => {
+      seen.said = said
+      files['a.txt'] = 'hi'
+      t += 5000
+      return { replies: ['Made it.'], asked: 0, end: 'settled' as const, totals: { tokensIn: 10, tokensOut: 2, llmCalls: 1 }, log: 'ok' }
+    },
+    run: () => ({ exit: 0, stdout: '' }),
+    readWorkFile: (rel: string) => files[rel] ?? null,
+    stop: async () => {
+      seen.stopped = true
+    },
+  }
+  const kept: any[] = []
+  const runner = new EvalRunner({
+    hub: () => { throw new Error('no hub for a rival') },
+    rival: () => rival,
+    judge: async () => '',
+    keep: async (row, _name, record) => {
+      kept.push(record)
+      return '/r.json'
+    },
+    now: () => t,
+  })
+  const tk = task({ steps: [{ say: 'one' }, { swap: true }, { say: 'make {work}/a.txt' }] })
+  const { results } = await runner.suite('s1', new Map([['t', tk]]), [{ task: 't', model: 'claude:sonnet', mode: 'openworker', instructions: null }])
+  assert.deepEqual(seen.said, ['one', 'make /tmp/w/a.txt'])
+  assert.ok(seen.seeded && seen.stopped)
+  const r = results[0]!.row
+  assert.equal(r.pass, true)
+  assert.equal(r.combo, 'sonnet · openworker')
+  assert.equal(r.tokensIn, 10)
+  assert.equal(r.durationMs, 5000)
+  assert.equal(kept[0].rivalLog, 'ok')
+  assert.deepEqual(results[0]!.scored.checks.map((c) => c.name), ['a'])
+})
+
+test('evals runner: a rival that hits its quota stops the suite as a rate limit', async () => {
+  const rival = {
+    work: WORK, seed: () => {}, run: () => ({ exit: 0, stdout: '' }), readWorkFile: () => null, stop: async () => {},
+    converse: async () => ({ replies: [], asked: 0, end: 'error' as const, error: 'model_error: Your account is out of quota', totals: { tokensIn: 0, tokensOut: 0, llmCalls: 0 }, log: '' }),
+  }
+  const runner = new EvalRunner({ hub: () => { throw new Error('x') }, rival: () => rival, judge: async () => '', keep: async () => '/r.json' })
+  const cell = { task: 't', model: 'claude:sonnet', mode: 'infinitary' as const, instructions: null }
+  const { results, stoppedBy } = await runner.suite('s1', new Map([['t', task()]]), [cell, cell])
+  assert.equal(stoppedBy, 'rate-limited')
+  assert.equal(results.length, 1)
+})
+
+test('eval rivals: OpenWorker gets the prompt on stdin, its reply and token counts come back, and its folder goes', async () => {
+  const { OpenWorkerRun } = await import('../src/adapters/eval-rivals.ts')
+  const { writeFileSync, chmodSync, mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const bin = join(mkdtempSync(join(tmpdir(), 'ow-fake-')), 'openworker')
+  // A stand-in: records its arguments and prompt, writes hello.txt and the summary OpenWorker would.
+  writeFileSync(bin, `#!/bin/sh
+out=""; ws=""
+while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift;; --workspace) ws="$2"; shift;; esac; shift; done
+mkdir -p "$out"; cat > "$out/prompt.txt"; printf hi > "$ws/hello.txt"
+printf '{"outcome":"completed","model_calls":3,"tokens":{"input":5,"output":7,"cache_read":100,"cache_write":10},"answers":{"questions_answered":1}}' > "$out/summary.json"
+echo "Made hello.txt."
+`)
+  chmodSync(bin, 0o755)
+  const run = new OpenWorkerRun({ bin, model: 'openai:claude-sonnet', env: { PATH: process.env.PATH ?? '' } })
+  try {
+    run.seed({ 'a/b.txt': 'x' }, true)
+    assert.equal(run.readWorkFile('a/b.txt'), 'x')
+    assert.match(run.run('git log --format=%an').stdout, /Eval User/)
+    const out = await run.converse(['first', 'second'], Date.now() + 60_000)
+    assert.equal(out.end, 'settled')
+    assert.deepEqual(out.replies, ['Made hello.txt.'])
+    assert.equal(out.asked, 1)
+    assert.deepEqual(out.totals, { tokensIn: 115, tokensOut: 7, llmCalls: 3 })
+    assert.equal(run.readWorkFile('hello.txt'), 'hi')
+    assert.match(readFileSync(join((run as any).root, 'record', 'prompt.txt'), 'utf8'), /\[Message 1 of 2\]\nfirst[\s\S]*second/)
+  } finally {
+    await run.stop()
+    rmSync(dirname(bin), { recursive: true, force: true })
+  }
+  assert.ok(!existsSync(run.work))
 })
