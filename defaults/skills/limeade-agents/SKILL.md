@@ -1,6 +1,6 @@
 ---
 name: limeade-agents
-description: Add, test, turn on or off, give MCP servers to and remove the runtimes (coding agents) Limeade can run besides Claude Code and Codex (Gemini CLI, OpenCode or any agent that speaks ACP, the Agent Client Protocol, or one connected through an adapter plugin). Use when the user asks to add, connect, set up, register, check, test, fix, disable, enable or remove a runtime or coding agent in Limeade, or asks which runtimes or agents Limeade has and what they can do, or wants an added agent to use MCP servers (tools such as GitHub) from the MCP page.
+description: Add, test, turn on or off, give MCP servers to and remove the runtimes (coding agents) Limeade runs besides Claude Code and Codex, such as Gemini CLI, OpenCode or any agent that speaks ACP. Use when the user asks to add, connect, check, fix, enable, disable or remove a runtime, which runtimes Limeade has, or to give one MCP servers.
 ---
 <!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
 
@@ -53,34 +53,7 @@ Only run `{{limeade}} agents test <id> --prompt` if the user wants proof it answ
 
 ## Messages mid-turn (steering)
 
-By default a message the user sends while an added agent is working waits and runs as the next turn. Some agents can take it into the running turn through an ACP extension. Only set this up from evidence: the agent's docs (or the user) must name its steering extension. Never guess one.
-
-1. **The standard extension** (the one Limeade's own Claude and Codex adapters speak: the method `_session/steering`, advertised as `_meta.steering.supported` in `initialize`): add `"capabilities": { "steering": true }`.
-2. **Anything else**: write a `steering` block from its docs:
-   ```json
-   "steering": {
-     "initializeMeta": { "<what the client sends in initialize _meta, if its docs ask>": {} },
-     "require": [ { "path": "_meta.<where it advertises it>", "equals": true }, { "path": "_meta.<version path>", "min": 1, "max": 2 } ],
-     "enable": { "method": "<opt-in method, if any>", "params": { "sessionId": "$session" }, "require": [ { "path": "<in its answer>", "equals": true } ] },
-     "turnState": { "method": "<turn query, if any>", "params": { "sessionId": "$session" }, "require": [ { "path": "state", "equals": "running" } ], "turnId": "turnId" },
-     "request": { "method": "<its steer method>", "params": { "sessionId": "$session", "prompt": "$prompt", "inputId": "$input" } },
-     "response": { "state": "<path to its word in the answer>", "inputId": "<path to its own id, if any>", "map": { "<word>": "delivered", "<word>": "queued", "<word>": "rejected" } },
-     "updates": { "method": "<its notification>", "inputId": "<path>", "turnId": "<path, optional>", "state": "<path>", "map": { "<word>": "delivered", "<word>": "returned" } }
-   }
-   ```
-   Leave out `initializeMeta`, `enable`, `turnState` and `updates` when its docs don't have them. States: `delivered` (in the turn), `accepted`/`queued` (received, not final: needs `updates`), `rejected`/`returned` (Limeade keeps it and runs it next). Placeholders, as whole values only: `$session`, `$prompt`, `$input` (Limeade's id for the message), `$turn` (from `turnState.turnId`). No keys anywhere in it.
-
-   **Connection-scoped extensions** (a namespaced key such as `com.example.engine/steering`, a connection id from `initialize`, several input ids per notice, input the agent keeps past the turn):
-   - Paths: a value starting with `/` is a JSON Pointer, so keys with dots or slashes work: `"/agentCapabilities/_meta/com.example.engine~1steering/version"` (`~1` is a `/`, `~0` a `~`).
-   - `clientCapabilitiesMeta`: merged into initialize's `clientCapabilities._meta` (where such extensions take the opt-in); `initializeMeta` is the top-level `_meta`.
-   - `connection`: path in the initialize answer to this connection's id; use it as `$connection`. `$request` is a fresh id per request; `$agentInput` the agent's id for a message (from `response.inputId`), sent back in the JSON type the agent gave it (a number stays a number).
-   - `response.turnId`: path to the turn it took it into. `updates.inputIds`: a path to a list of ids (instead of `inputId`); `updates.when`: conditions that pick its notices out of a shared method such as `session/update` (paths into `params`). Update maps may use any state.
-   - Two more states: `carried` (the agent keeps it for its next turn; needs `turnState.waiting`: `{"list": "<path to the list it keeps>", "inputId": "<path to each one's id>"}`) and `deferred` (it won't deliver it and holds it until returned; needs `return`: `{"method": …, "params": {… "inputId": "$agentInput"}, "returned": "<path to the ids it confirms>"}`).
-   Limeade only runs a message again once it's its own: handed back, or let go when the agent stopped cleanly. If the agent stops unexpectedly while holding one, it's **held** (shown under "Takes messages mid-turn") until that chat's next turn asks the agent whether it still keeps it.
-3. `runtime_set` `replace` with the definition (each error says how to fix it; it tests on success). The test's `steering` step negotiates without spending anything.
-4. Tell the user what `runtimes` with its id says under "Takes messages mid-turn": **Negotiated** (messages go into the running turn), **Set up, not negotiated yet** (run the test), **doesn't offer it** (with what was missing, such as a version), **negotiation failed**, or **the block can't be used** (it fails its checks: fix what it names). With no block, it says when the agent advertises an extension nobody set up. In those cases messages wait for the next turn; nothing is lost.
-
-If the agent's protocol needs more than this (code, signatures, its own transport), it needs an adapter plugin (below), which handles messages mid-turn itself.
+By default a message sent while an added agent works waits for the next turn. Set up steering only when the agent's docs (or the user) name its steering extension; never guess one. The standard extension (`_session/steering`): add `"capabilities": { "steering": true }`. Anything else: `{{limeade}} agents help steering` explains the `steering` block, then `runtime_set` `replace`.
 
 ## Agents without ACP
 
@@ -93,23 +66,15 @@ A plugin runs inside Limeade with all its access. Only install one the user aske
 An added ACP agent can use the MCP servers on Limeade's MCP page (the ones Claude Code and Codex share), picked by name. The servers and their keys stay on the MCP page; the agent's definition only lists names (`"mcpServers": ["github"]`), so never copy a server's command, URL or key into a definition.
 
 1. `{{limeade}} agents mcp <id>` shows which servers it has and which others it could take, each with a state: `ready`, `not known yet` (test it with `runtime_set` so Limeade learns which kinds of server the agent takes), `NOT SUPPORTED` (the agent can't take that kind of server, such as HTTP or SSE, or the server gets its headers from a command), `NEEDS A KEY` (the user saves it on the MCP page; never ask for it in chat), `GONE` (no longer on the MCP page) or `FAILED` (the last check couldn't connect).
-2. `{{limeade}} agents mcp <id> add <server>`, then `{{limeade}} agents mcp <id> check`. Tell the user plainly about every server that isn't ready and what to do. A chat turn on that agent stops with the same message until it's fixed or the server is taken away; Limeade never drops a server quietly.
-3. A server that isn't on the MCP page yet is added there first (by the user, or by you only if they asked).
-4. These servers are added to the agent's own MCP setup (its own config file still counts). If both have a server with the same name, the agent decides which wins, so tell the user to keep only one. Tool approvals don't change: the agent's MCP tools ask through the same approval cards, by the chat's mode.
-5. Built-in Claude Code and Codex get their MCP servers from the MCP page directly; plugin agents don't take them.
+2. Give it only the servers its jobs need: every server's tools cost context on every turn and give a model more to call wrongly.
+3. `{{limeade}} agents mcp <id> add <server>`, then `{{limeade}} agents mcp <id> check`. Tell the user plainly about every server that isn't ready and what to do. A chat turn on that agent stops with the same message until it's fixed or the server is taken away; Limeade never drops a server quietly.
+4. A server that isn't on the MCP page yet is added there first (by the user, or by you only if they asked).
+5. These servers are added to the agent's own MCP setup (its own config file still counts). If both have a server with the same name, the agent decides which wins, so tell the user to keep only one. Tool approvals don't change: the agent's MCP tools ask through the same approval cards, by the chat's mode.
+6. Built-in Claude Code and Codex get their MCP servers from the MCP page directly; plugin agents don't take them.
 
 ## Experiments ("re-run this job on Gemini")
 
-Insights › Experiments can re-run a finished worker job on an added ACP agent, but only inside Limeade's own OS sandbox (bubblewrap on Linux, Seatbelt on macOS): no network except the model hosts named, writes only in a throwaway copy, a temporary home, no MCP servers, no keys but its own. Until the definition says what the agent needs in there, Experiments lists it as "no sandbox" and won't run it. Add a `sandbox`:
-
-```json
-"sandbox": { "hosts": ["<model API host>", "<sign-in host>"], "home": [".gemini/settings.json", ".gemini/oauth_creds.json"] }
-```
-
-- `hosts`: the hosts its **model** is reached on, as `host`, `host:port` or `*.example.org`. Find them in the agent's own config (a provider's base URL, such as an Ollama `http://<machine>:11434/v1` → `"<machine>:11434"`) or docs. Nothing else: not GitHub, not package registries.
-- `home`: only the sign-in and model-config files it needs, relative to the home folder. MCP servers and hooks in JSON files are taken out on the way in; other tools' keys (`.ssh`, all of `.config`, `.codex/auth.json`…) are refused by the check.
-- `scratch` (only if needed): folders under home the agent writes whatever HOME says, such as Tirion's `".local/share/Tirion"` (you see `Read-only file system` on that path in its errors). Each gets an empty throwaway folder at that path; nothing of the real folder goes in or comes back. Linux only: on macOS such a run stops with a message.
-- Then `runtime_set` `replace` with the definition. Tell the user the agent can now be picked in Experiments, and which hosts it may reach. Adapter (plugin) agents can't be sandboxed.
+Insights › Experiments re-runs a finished job on an added ACP agent only inside Limeade's OS sandbox, so the definition needs a `sandbox` block (the hosts its model is reached on, the sign-in files it needs). `{{limeade}} agents help sandbox` explains it.
 
 ## Changing, turning off, removing
 

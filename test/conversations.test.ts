@@ -923,8 +923,8 @@ test('finished work leads with what was made, and says so when it cannot point t
   // A job with independent parts is split by the Assistant itself, one worker per part (any runtime or model).
   assert.match(defaults, /Split a job with independent parts yourself: one worker per part \(own worktree and branch\), all started at once with `worker_start`, plus one worker to merge them/)
   assert.match(defaults, /Keep a truly small change in one worker\. Never hand the splitting to a worker\. Stay within any limit on running workers\./)
-  // He never has to open a terminal: the Assistant runs it, or has a helper do it.
-  assert.match(defaults, /Never ask the user to run a command or open a terminal; run it yourself or have a helper do it\./)
+  // He never has to open a terminal: the Assistant runs it, or has a worker do it.
+  assert.match(defaults, /Never ask the user to run a command or open a terminal; run it yourself or have a worker do it\./)
 })
 
 test('a worker chat runs as its persona in its folder, told how to report, with its name in the environment', async () => {

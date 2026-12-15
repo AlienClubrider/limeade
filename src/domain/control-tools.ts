@@ -58,7 +58,7 @@ export const ASSISTANT_TOOLS: readonly ToolDef[] = [
     description: "Start a worker on a job. No runtime/model: the role's first combo.",
     inputSchema: obj({
       role: str('Role name, or - for none.'), title: str('Short title.'), folder: str('Folder to work in.'),
-      brief: str('Full brief: goal, where, what done looks like, what not to touch.'),
+      brief: str('Full brief, one rule per line: goal, where, what done looks like (numbered), what not to touch.'),
       runtime: str('Runtime id.'), model: str('Model id.'), escalates: str('Worker this re-runs on a bigger combo.'), task: str('Backlog task id.'),
       picked_by: str('Who chose the runtime and model, if not you ("user").'),
     }, ['role', 'title', 'folder', 'brief']),
@@ -67,11 +67,11 @@ export const ASSISTANT_TOOLS: readonly ToolDef[] = [
   { name: 'worker_restart', description: 'End a stuck turn; it carries on in the same session.', inputSchema: obj({ worker: WORKER, text: str('What to tell it.') }, ['worker']) },
   {
     name: 'worker_stop',
-    description: 'Stop a worker. outcome failed marks its run failed.',
+    description: 'Stop a worker. Not needed after a done whose proof passed: the hub closes that one. outcome failed marks its run failed.',
     inputSchema: obj({ worker: WORKER, outcome: { type: 'string', enum: ['ok', 'failed'] } }, ['worker']),
   },
   { name: 'inbox', description: 'Unhandled worker events and what you owe workers.', inputSchema: obj({}) },
-  { name: 'ack', description: 'Mark events handled, through this event number.', inputSchema: obj({ through: { type: 'integer', minimum: 0 } }, ['through']) },
+  { name: 'ack', description: 'Mark inbox events handled, up to and including this number. Once per inbox read.', inputSchema: obj({ through: { type: 'integer', minimum: 0 } }, ['through']) },
   { name: 'tasks', description: 'The backlog of jobs.', inputSchema: obj({}) },
   {
     name: 'task_set',
@@ -88,7 +88,7 @@ export const ASSISTANT_TOOLS: readonly ToolDef[] = [
       action: { type: 'string', enum: ['add', 'change', 'pause', 'resume', 'run', 'remove'] },
       monitor: str('Id or name (all but add).'), name: str('Name.'), description: str('One plain line on what it does.'),
       when: str('Schedule: "every 30 min", "daily 21:00", "weekdays 07:30".'), check: str('Shell command; runs the job when its output changes.'),
-      every: str('How often the check runs ("10 min").'), instructions: str('Full brief for each run.'), role: str('Role, or - for none.'), folder: str('Folder.'),
+      every: str('How often the check runs ("10 min").'), instructions: str('Full brief for each run, one rule per line; it starts with no history.'), role: str('Role, or - for none.'), folder: str('Folder.'),
     }, ['action']),
   },
   { name: 'roles', description: 'Roles and their runtime/model combos (first is the default); with a name, one role.', inputSchema: obj({ role: str('Role id.') }) },
@@ -193,9 +193,9 @@ export async function handleRpc(msg: unknown, caller: ControlCaller, call: CallT
     case 'tools/call': {
       const name = String(m.params?.name ?? '')
       const def = toolsFor(caller).find((t) => t.name === name)
-      if (!def) return ok(toolText({ text: `No tool ${name} for ${caller.kind === 'worker' ? 'a worker' : caller.kind === 'monitor' ? 'a monitor' : 'the Assistant'}.`, isError: true }))
+      if (!def) return ok(toolText({ text: `NOT DONE: No tool ${name} for ${caller.kind === 'worker' ? 'a worker' : caller.kind === 'monitor' ? 'a monitor' : 'the Assistant'}. Its tools: ${toolsFor(caller).map((t) => t.name).join(', ')}.`, isError: true }))
       const problem = argProblem(def, m.params?.arguments)
-      if (problem) return ok(toolText({ text: `${name}: ${problem}${name === 'done' ? oldDoneHint(m.params?.arguments) : ''}`, isError: true }))
+      if (problem) return ok(toolText({ text: `NOT DONE: ${name}: ${problem}. Nothing happened; fix the arguments and call it again.${name === 'done' ? oldDoneHint(m.params?.arguments) : ''}`, isError: true }))
       try {
         return ok(toolText(await call(caller, name, (m.params?.arguments ?? {}) as Record<string, unknown>)))
       } catch (err) {
@@ -214,7 +214,7 @@ export async function handleRpc(msg: unknown, caller: ControlCaller, call: CallT
 export function oldDoneHint(args: unknown): string {
   const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
   if (!('outcome' in a) || 'summary' in a || 'checks' in a) return ''
-  return '. Your session started before done needed proof, so your done tool lacks the new fields (summary, checks, proof, not_checked).'
+  return ' Your session started before done needed proof, so your done tool lacks the new fields (summary, checks, proof, not_checked).'
     + ' Either ask the Assistant to restart you (worker_restart) to get the new done, or report with `fleet status done "<outcome>. Left open: …"`, which is marked "no proof".'
 }
 

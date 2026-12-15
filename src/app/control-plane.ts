@@ -146,7 +146,8 @@ export interface ControlPlaneDeps {
 const ONE_LINE = 240
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 const ok = (text: string): ToolResult => ({ text })
-const no = (text: string): ToolResult => ({ text, isError: true })
+/** A refusal: nothing was done, worded so no model can read it as success (texts already saying NOT stay as they are). */
+const no = (text: string): ToolResult => ({ text: /^(NOT |done was NOT)/.test(text) ? text : `NOT DONE: ${text.replace(/\.?$/, '.')} Nothing was changed.`, isError: true })
 /** A refused worker_start, worded so no model can read it as a start. */
 export const notStarted = (why: string) =>
   `NOT STARTED: ${why.replace(/\.?$/, '.')} No worker is running and nothing was done. Fix that and call worker_start again, or do the job yourself; never tell the user it was started.`
@@ -200,7 +201,7 @@ export class ControlPlane {
       if (c.kind === 'monitor') return await this.monitorTool(c.slug, c.chatId ?? '', name, a)
       return c.kind === 'worker' ? await this.workerTool(c.slug, name, a) : await this.assistantTool(name, a)
     } catch (err) {
-      return no((err as Error).message)
+      return { text: `FAILED: ${(err as Error).message}`, isError: true }
     }
   }
 
@@ -219,7 +220,7 @@ export class ControlPlane {
         return ok('Asked. End your turn now; the answer comes as your next message.')
       case 'done': {
         const ctx = await w.proofContext(slug)
-        if (!ctx) return no('This worker has been stopped')
+        if (!ctx) return no('done was NOT recorded: this worker has been stopped')
         const checked = await this.checkProof(a, ctx)
         if (!checked.ok) return no(refusal(checked.problems))
         await w.report(slug, { state: 'done', outcome: checked.record.summary, leftOpen: a.left_open as string[], ...(Array.isArray(a.links) ? { links: a.links as string[] } : {}), proof: checked.record })
@@ -294,7 +295,7 @@ export class ControlPlane {
       case 'workers': {
         if (str(a.worker)) {
           const v = await w.get(str(a.worker))
-          if (!v) return no(`No worker ${str(a.worker)}`)
+          if (!v) return no(`No worker ${str(a.worker)}; \`workers\` lists the open ones`)
           const reply = v.reply.length > 3000 ? `…${v.reply.slice(-3000)}` : v.reply
           return ok([
             `${v.title} (${v.id}): ${v.state}, ${v.engineLabel ? `${v.engineLabel} · ` : ''}${v.model}${v.agent ? ` as ${v.agent}` : ''}, in ${v.dir}`,
@@ -339,7 +340,7 @@ export class ControlPlane {
       case 'worker_stop': {
         const id = str(a.worker)
         const v = await w.get(id)
-        if (!v) return no(`No worker ${id}`)
+        if (!v) return no(`No worker ${id}; \`workers\` lists the open ones`)
         await w.stop(id)
         if (a.outcome === 'failed') this.d.verdict?.(id, 'failed')
         // A small model may stop a worker it just started and then report the job as done.

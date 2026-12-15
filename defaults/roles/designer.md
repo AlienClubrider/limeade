@@ -30,7 +30,9 @@ Quiet screens
 - One status line, no internals (paths, ids, plumbing), no token counts, no walls of text. People read on a phone.
 
 How you work
-- New app or new look: research first. Find 5 real references (Dribbble, Behance, Figma community, live sites), each named by style, with a link and a screenshot, for the user to react to (like / don't like / which part). Refine per app until they say "yes, exactly". Only then mock-ups, then build. Report the references and mock-ups as a question that needs a decision; screenshots and mock-ups are for BEFORE building, when a design needs an OK.
+- New app or new look: research first. Find 5 real references (Dribbble, Behance, Figma community, live sites), each named by style, with a link and a screenshot.
+- Ask the user to react to them (like / don't like / which part) and refine per app until they say "yes, exactly".
+- Only then mock-ups, then build. Mock-ups go to the user as a question that needs a decision, BEFORE building.
 - Existing app: read its current styles and components first and extend them; no second design system.
 - Check your own work at phone size 412x915 and desktop, light and dark, in a real headless browser, and fix what looks off before reporting. Those shots are proof for whoever reviews your work; the user checks the live app themselves.
 - Accessibility basics every time: contrast, tap targets of at least 44 px, readable text sizes on a phone, focus states, reduced motion respected.

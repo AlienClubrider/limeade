@@ -1,6 +1,6 @@
 ---
 name: limeade-insights
-description: Answer questions about how Limeade's Assistant and workers spend their time, tokens and context, and make or change Insights boards (dashboards of charts). Use when the user asks "how long do my workers take", "why was that slow", "where does the time go", "how many tokens", "which skills get used", "what did that worker do", or asks to make, add to, change or tidy a board or the Overview in Insights. Also for checks and scores: "which jobs failed their checks", "did the worker run its tests", "add a check that…", "change that rule", "how did the judge score it", "turn the judge on for writers". And for evals: "run the evals", "is it the model or the instructions", "did my change make orchestration worse", "how does Haiku do as the Assistant".
+description: Answer how Limeade's Assistant and workers spend time, tokens and context; make or change Insights boards; read and set the checks and the judge that score finished jobs; run the evals. Use for "how long do my workers take", "why was that slow", "which skills get used", "which jobs failed their checks", "add a check that…", "make a board", "run the evals".
 ---
 <!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
 

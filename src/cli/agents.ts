@@ -4,6 +4,8 @@
 // Exit codes: 0 ok, 1 Limeade or the agent failed, 2 bad usage or a definition with errors.
 
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { AgentEntry, PluginEntry, TestResult } from '../app/agent-registry.ts'
 import { CAPABILITY_NAMES, type CapabilityName, type Problem } from '../domain/agent-registry.ts'
 import { hub } from './monitor.ts'
@@ -22,11 +24,16 @@ const USAGE = `limeade agents: runtimes (coding agents such as Gemini CLI) added
   limeade agents mcp <id> set [<server>...]          exactly these (no names: none)
   limeade agents mcp <id> add|remove <server>...
   limeade agents mcp <id> check                      connect to each of its servers and say how it went
+  limeade agents help steering | sandbox             how to set up messages mid-turn, or the sandbox for Experiments
 --file - reads the definition from stdin. Built-in agents (Claude Code, Codex) are set up in Settings › Runtimes.
 A definition: { "id", "name", "transport": "acp", "command", "args" } (or "transport": "adapter", "adapter", "options").
 Optional: enabled, cwd ("chat" or a folder under home), env (keys only as "\${NAME}"), models [{ id, label, hint, window }],
 modes (Limeade's ask/acceptEdits/auto/plan to the agent's own), mcpServers (names from the MCP page),
 instructions ("prompt", "session" or "none"), capabilities ({ "images": false }, { "steering": true }), steering, sessionMeta, config, effortConfig, sandbox.`
+
+/** Detail the limeade-agents skill leaves out (each read only when needed): `limeade agents help <topic>`. */
+const TOPICS = ['steering', 'sandbox']
+const TOPIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'defaults', 'skills', 'limeade-agents')
 
 const BOOLEAN = new Set(['test', 'replace', 'prompt'])
 
@@ -243,6 +250,10 @@ async function main(argv: string[]): Promise<number> {
       return v.servers.some((s) => s.selected && ['unsupported', 'needs-key', 'missing', 'failed'].includes(s.state)) ? 1 : 0
     }
     default:
+      if (cmd === 'help' && words[0]) {
+        if (!TOPICS.includes(words[0])) throw new UsageError(`limeade agents help ${TOPICS.join(' | ')}`)
+        return say(readFileSync(join(TOPIC_DIR, `${words[0]}.md`), 'utf8').trimEnd()), 0
+      }
       say(USAGE)
       return cmd === 'help' || cmd === '--help' ? 0 : 2
   }

@@ -170,6 +170,13 @@ test('the setup skill ships with Limeade and the example plugin matches the test
   for (const tool of ['`runtimes`', '`runtime_set`', '`add`', '`replace`', '`test`', '`enable`']) assert.ok(skill.includes(tool), tool)
   for (const cmd of ['check', 'test', 'remove', 'mcp']) assert.match(skill, new RegExp(`\\{\\{limeade\\}\\} agents ${cmd}`))
   assert.match(skill, /never in the chat/)
+  // Rarely needed detail sits behind `agents help <topic>`, out of the skill's context, and stays generic.
+  for (const topic of ['steering', 'sandbox']) {
+    assert.match(skill, new RegExp(`\\{\\{limeade\\}\\} agents help ${topic}`))
+    const text = readFileSync(new URL(`../defaults/skills/limeade-agents/${topic}.md`, import.meta.url), 'utf8')
+    assert.doesNotMatch(text, /homelab|\{\{|\/home\/|\/Users\//i)
+  }
+  assert.ok(skill.length < 12_000, `limeade-agents is ${skill.length} characters`)
   assert.equal(
     readFileSync(new URL('../defaults/agent-adapters/echo-cli/index.mjs', import.meta.url), 'utf8'),
     readFileSync(new URL('./fixtures/agent-adapters/echo-cli/index.mjs', import.meta.url), 'utf8'),

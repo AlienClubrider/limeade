@@ -86,7 +86,7 @@ test('MCP messages: initialize, tools/list per caller, a refused call, notificat
   assert.equal(list.result.tools.length, 4)
   const refused: any = await handleRpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'worker_start', arguments: {} } }, W, call)
   assert.equal(refused.result.isError, true)
-  assert.match(refused.result.content[0].text, /No tool worker_start for a worker/)
+  assert.match(refused.result.content[0].text, /^NOT DONE: No tool worker_start for a worker\. Its tools: report, ask, done, brief\./)
   assert.deepEqual(calls, [])
   const bad: any = await handleRpc({ jsonrpc: '2.0', id: 4, method: 'resources/list' }, W, call)
   assert.equal(bad.error.code, -32601)
@@ -199,7 +199,7 @@ test('a monitor run gets the worker tools under its own token, which dies when t
     assert.deepEqual(t.monitorReports, ['inbox-watch run:r1 done', 'inbox-watch run:r1 needs-decision'])
     const old: any = await t.cp.rpc(M, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'done', arguments: { outcome: 'Filed', left_open: [] } } })
     assert.equal(old.result.isError, true)
-    assert.match(old.result.content[0].text, /^done: summary is required\. Your session started before done needed proof/)
+    assert.match(old.result.content[0].text, /^NOT DONE: done: summary is required\. Nothing happened; fix the arguments and call it again\. Your session started before done needed proof/)
     const refused: any = await t.cp.rpc(M, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'worker_start', arguments: {} } })
     assert.match(refused.result.content[0].text, /No tool worker_start for a monitor/)
     t.monitorOpen.delete('run:r1')
@@ -243,6 +243,8 @@ test('worker tools: a done report is an event at once, with Left open; a stopped
     assert.equal(late.isError, true)
     assert.match(late.text, /stopped/)
     assert.equal((await a('worker_send', { worker: 'nobody', text: 'hi' })).isError, true)
+    // A refusal can't be read as success: it says nothing was done and how to go on.
+    assert.equal(text(await a('worker_stop', { worker: 'nobody' })), 'NOT DONE: No worker nobody; `workers` lists the open ones. Nothing was changed.')
   } finally {
     t.done()
   }

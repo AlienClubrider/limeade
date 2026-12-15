@@ -1,6 +1,6 @@
 ---
 name: limeade-roles
-description: Pick which runtime and model each Limeade worker runs on. A worker = Role (a .md file such as Developer or Writer) + Runtime (Claude Code, Codex, Gemini CLI, OpenCode, any ACP agent) + Model (Opus, GPT, a local Ollama model). Use when the user asks which models or runtimes (older name: engines) a role may use, wants some work on local models (to be faster or cheaper) and the rest on big ones, asks to set, add or remove a role's combos, to start a worker on a particular runtime or model, to re-run a job on a bigger model, or which combos have worked ("how did the local model do?").
+description: Pick, set and judge which runtime and model each Limeade role runs on (a worker = role + runtime + model), and write or change a role's .md file. Use when the user asks which runtimes or models (older name: engines) a role uses, wants work on local or big models, to start or re-run a worker on a combo, how a combo did, or to make or edit a role.
 ---
 <!-- Limeade keeps this skill up to date. To keep your own changes instead, delete this line. -->
 
@@ -36,13 +36,21 @@ Start workers with your `worker_start` tool (on the `limeade` MCP server): `role
 
 ## Escalating
 
-When a worker on a cheap combo finishes but its result fails your check:
-
-1. `worker_stop` it with outcome `failed` (or skip this; escalating marks it).
-2. Start the same job again with `worker_start` on a bigger combo from the role's list, with `escalates` set to the first worker. The first worker stops and its run is marked escalated.
+When a worker on a cheap combo finishes but its result fails your check, start the same job again with `worker_start` on a bigger combo from the role's list, with `escalates` set to the first worker. Limeade stops the first worker and marks its run escalated.
 
 ## Which combos work
 
 `{{limeade}} runs [--role r] [--runtime r] [--model m] [--outcome o] [--limit n]` lists recent runs (role · runtime · model, outcome, who picked it) and totals per combo. Use it before choosing, and when the user asks how a local model is doing. `{{limeade}} runs set <worker> done|failed|escalated` records your verdict. Runs stay on this computer.
 
 Changing which combos the user's roles use is their call: suggest, then set it when they agree.
+
+## Writing or changing a role
+
+A role is a .md file: front matter (`name`, `description`, `tools`), then its instructions. Write it so any model from about 27B up follows it:
+- One rule per line, standing alone. A rule inside a long sentence gets skipped.
+- Short: every line costs context on every turn and makes small models slower and worse.
+- `tools`: only what its jobs need. Fewer tools, fewer wrong calls.
+- Name each tool exactly, in backticks (`done`), and only tools it has.
+- Leave out what Limeade does by itself (closing finished workers, carrying recent turns over to a new session).
+- Never have it nag the user: it offers or asks once.
+Show the user the new wording and change the file once they agree.
