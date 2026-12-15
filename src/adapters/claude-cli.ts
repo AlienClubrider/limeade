@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { claudeMcpConfig, roleWithServer, type RoleDefinition } from '../domain/agent-mcp.ts'
+import { backgroundGuard } from '../domain/assistant-shell.ts'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
 import { LOCAL_ALLOW, LOCAL_TOOLS, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, ContextRequest, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
@@ -116,11 +117,19 @@ export function endpointSettings(name: string, endpoint: LocalEndpoint): { apiKe
  * The turn's --settings: a local endpoint's, a sandboxed run's, or both (the sandbox's env added to the endpoint's).
  * A sandboxed run with a provider key (and no endpoint) gets a key helper that reads `keyFile`.
  */
-export function turnSettings(req: Pick<TurnRequest, 'model' | 'sandbox'>, endpoint: LocalEndpoint | undefined, keyFile?: string): Record<string, unknown> | null {
+export function turnSettings(req: Pick<TurnRequest, 'model' | 'sandbox' | 'noSubagents'>, endpoint: LocalEndpoint | undefined, keyFile?: string): Record<string, unknown> | null {
   const ep = endpoint ? endpointSettings(req.model, endpoint) : null
-  if (!req.sandbox) return ep
+  // The Assistant's turns (noSubagents) refuse background shell commands.
+  const guard = req.noSubagents ? backgroundGuard(assistantHookCommand()) : null
+  if (!req.sandbox) return ep || guard ? { ...ep, ...guard } : null
   const key = !ep && req.sandbox.apiKey && keyFile ? { apiKeyHelper: `cat '${keyFile.replaceAll("'", `'\\''`)}'` } : {}
-  return { ...req.sandbox.settings, ...key, ...(ep ? { apiKeyHelper: ep.apiKeyHelper, env: ep.env } : {}) }
+  return { ...req.sandbox.settings, ...key, ...(ep ? { apiKeyHelper: ep.apiKeyHelper, env: ep.env } : {}), ...guard }
+}
+
+/** The command Claude Code runs as the Assistant's PreToolUse hook (src/cli/assistant-hook.ts). */
+export function assistantHookCommand(): string {
+  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
+  return `${q(process.execPath)} ${q(fileURLToPath(new URL('../cli/assistant-hook.ts', import.meta.url)))}`
 }
 
 /** A sandboxed turn's provider key file, beside its settings in the turn folder (which its tools can't read). */
@@ -294,7 +303,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined, agents, this.o.endpoint ? LOCAL_TOOLS : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox || req.noSubagents ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined, agents, this.o.endpoint ? LOCAL_TOOLS : undefined)], {
       cwd: req.cwd ?? this.o.cwd,
       // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
       env: req.sandbox

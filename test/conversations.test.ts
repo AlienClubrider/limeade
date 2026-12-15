@@ -925,6 +925,10 @@ test('finished work leads with what was made, and says so when it cannot point t
   assert.match(defaults, /Keep a truly small change in one worker\. Never hand the splitting to a worker\. Stay within any limit on running workers\./)
   // He never has to open a terminal: the Assistant runs it, or has a worker do it.
   assert.match(defaults, /Never ask the user to run a command or open a terminal; run it yourself or have a worker do it\./)
+  // It stays free while work runs (busy-day eval): only quick things itself, everything else and every long command to a worker.
+  assert.match(defaults, /Answer each message fast: do only quick things yourself \(an answer, a lookup, a one-command check\)\./)
+  assert.match(defaults, /Hand everything else to a worker with `worker_start`/)
+  assert.match(defaults, /Never run long commands \(tests, builds, installs\) yourself, even in the background: a worker runs them\./)
 })
 
 test('a worker chat runs as its persona in its folder, told how to report, with its name in the environment', async () => {

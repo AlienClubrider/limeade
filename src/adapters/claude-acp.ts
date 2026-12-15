@@ -8,7 +8,7 @@ import { withControlPlane, type RoleDefinition } from '../domain/agent-mcp.ts'
 import type { TraceSignal, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { AcpReplyReader as Reader, AcpTurns, approvalFor as approvalWith, packageEntry, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
-import { endpointEnv, endpointModel, endpointSettings, reportingRole, SUBAGENT_TOOLS, type LocalEndpoint } from './claude-cli.ts'
+import { endpointEnv, endpointModel, reportingRole, SUBAGENT_TOOLS, turnSettings, type LocalEndpoint } from './claude-cli.ts'
 
 export { acpPrompt, onPath, optionFor } from './acp-turns.ts'
 
@@ -49,8 +49,9 @@ export function sessionParams(
         options: {
           model: endpointModel(req.model, o.endpoint),
           effort: req.effort,
-          // A local model's endpoint as settings too, so the user's own provider settings can't override it.
-          ...(o.endpoint ? { settings: endpointSettings(req.model, o.endpoint) } : {}),
+          // A local model's endpoint as settings too, so the user's own provider settings can't override it;
+          // the Assistant's turns (noSubagents) also refuse background shell commands (domain/assistant-shell.ts).
+          ...(o.endpoint || req.noSubagents ? { settings: turnSettings({ model: req.model, noSubagents: req.noSubagents }, o.endpoint) } : {}),
           // A predicted next prompt per turn: the hub doesn't show it, so don't spend on it.
           promptSuggestions: false,
           ...(req.agent ? { agent: req.agent } : {}),
