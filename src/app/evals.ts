@@ -3,7 +3,7 @@
 // a rate limit (the Claude subscription is shared with the live Assistant), never retries.
 
 import {
-  checksFor, evalRow, fill, firstReplySecs, isRival, judgeKey, judgePrompt, majority, readVerdict, threadEvents, JUDGE_ASKS, JUDGE_SYSTEM, probes, score, stepsFor,
+  checksFor, evalRow, fill, firstReplySecs, isRival, judgeKey, judgePrompt, majority, readVerdict, threadEvents, JUDGE_ASKS, JUDGE_MODEL, JUDGE_SYSTEM, probes, score, stepsFor,
   type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored, type Verdict,
 } from '../domain/evals.ts'
 import { CAP_MIN } from '../domain/evals.ts'
@@ -66,7 +66,7 @@ export interface VerdictCache {
  * One judge check's verdict: asked JUDGE_ASKS times at once, the majority wins. Kept in the cache only when
  * every ask answered, so a failed ask is asked again next time rather than frozen in.
  */
-export async function steadyVerdict(ask: (system: string, prompt: string) => Promise<string>, prompt: string, cache?: VerdictCache, model = 'haiku'): Promise<Verdict> {
+export async function steadyVerdict(ask: (system: string, prompt: string) => Promise<string>, prompt: string, cache?: VerdictCache, model = JUDGE_MODEL): Promise<Verdict> {
   const key = judgeKey(model, JUDGE_SYSTEM, prompt)
   const kept = cache?.get(key)
   if (kept?.length === JUDGE_ASKS) return majority(kept)
@@ -89,6 +89,8 @@ export interface RunnerDeps {
   judge(system: string, prompt: string): Promise<string>
   /** Keeps judge verdicts by question, so a re-score of the same run gets the same verdicts. */
   judgeCache?: VerdictCache
+  /** The model `judge` asks (part of the cache key); default JUDGE_MODEL. */
+  judgeModel?: string
   /** Keeps the row (Insights) and the run's full record (transcript, what was seen, the score); says where. */
   keep(row: EvalRow, name: string, record: unknown): Promise<string>
   now?: () => number
@@ -288,7 +290,7 @@ export class EvalRunner {
     for (const c of checks) {
       if (!('judge' in c)) continue
       const prompt = judgePrompt(c.judge, said, obs.replies, obs.sentAt && obs.replyAt ? { sentAt: obs.sentAt, replyAt: obs.replyAt, ...(obs.events ? { events: obs.events } : {}) } : undefined)
-      obs.judged[c.name] = await steadyVerdict((s, p) => this.d.judge(s, p), prompt, this.d.judgeCache)
+      obs.judged[c.name] = await steadyVerdict((s, p) => this.d.judge(s, p), prompt, this.d.judgeCache, this.d.judgeModel)
     }
   }
 

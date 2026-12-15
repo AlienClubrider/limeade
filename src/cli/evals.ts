@@ -14,7 +14,7 @@ import { JudgeVerdictFile, judgeVerdictPath } from '../adapters/judge-verdicts.t
 import { InfinitaryRun, OpenWorkerRun, OpenWorkerTeamRun } from '../adapters/eval-rivals.ts'
 import { readTokenFile } from '../domain/claude-health.ts'
 import {
-  cells, comboLabel, INSTRUCTIONS, MAX_RUNS_DEFAULT, MODES, parseTask, TIERS,
+  cells, comboLabel, INSTRUCTIONS, JUDGE_MODEL, MAX_RUNS_DEFAULT, MODES, parseTask, TIERS,
   type EvalMode, type EvalRow, type EvalTask, type Instructions, type Tier,
 } from '../domain/evals.ts'
 import { EvalRunner } from '../app/evals.ts'
@@ -22,10 +22,10 @@ import { EvalRunner } from '../app/evals.ts'
 const USAGE = `limeade evals: the same tasks, scored by code, across models, with and without the Assistant
   limeade evals tasks [--json]                       the task set (evals/tasks), easy to hard
   limeade evals run [--tasks a,b | --tier easy,medium] [--models haiku,opus] [--modes assistant,solo]
-                    [--instructions default,mine] [--repeats 1] [--max-runs 40] [--cap-min n] [--quiet-secs 20] [--ollama <url>] [--dry-run]
+                    [--instructions default,mine] [--repeats 1] [--max-runs 40] [--cap-min n] [--quiet-secs 20] [--ollama <url>] [--judge opus] [--dry-run]
       Runs one at a time, each on a throwaway Limeade (its own HOME, config, state and fleet folder).
       Defaults: every task, haiku, both modes, default instructions, once each. --repeats runs every cell
-      that many times, round by round. --cap-min lowers every run's time cap. A rate limit stops the suite (exit 3).
+      that many times, round by round. --cap-min lowers every run's time cap. --judge is the Claude model for judged checks (default opus). A rate limit stops the suite (exit 3).
       Takes minutes per run: start it from a worker, not inside an Assistant turn.
   limeade evals results [--suite <id>] [--json]      runs so far (newest suite when none is given)
 Modes: assistant = the Assistant and its workers; solo = one plain chat with the same messages, no Assistant;
@@ -105,11 +105,11 @@ function claudeToken(): string {
   return t
 }
 
-/** One judge reply from Claude (Haiku, no tools, no settings, nothing saved). */
-function judge(token: string) {
+/** One judge reply from Claude (`model`, no tools, no settings, nothing saved). */
+function judge(token: string, model: string) {
   return (system: string, prompt: string): Promise<string> =>
     new Promise((resolve, reject) => {
-      const args = ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', 'haiku', '--system-prompt', system]
+      const args = ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', model, '--system-prompt', system]
       const child = spawn(env.CLAUDE_BIN || 'claude', args, {
         cwd: tmpdir(),
         env: { PATH: env.PATH ?? '', HOME: homedir(), LANG: env.LANG ?? 'C.UTF-8', CLAUDE_CODE_OAUTH_TOKEN: token, DISABLE_TELEMETRY: '1', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
@@ -210,6 +210,7 @@ async function main() {
   if (modes.includes('openworker-team') && !flags['openworker-bots']) fail('--modes openworker-team needs --openworker-bots <workerbots dist/main.js>', 2)
   if (modes.includes('infinitary') && !flags.infinitary) fail('--modes infinitary needs --infinitary <checkout>', 2)
   const models = listFlag(flags.models).length ? listFlag(flags.models) : ['haiku']
+  const judgeModel = flags.judge || JUDGE_MODEL
   const maxRuns = Number(flags['max-runs'] ?? MAX_RUNS_DEFAULT)
   const repeats = Number(flags.repeats ?? 1)
   if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) fail('--repeats is 1-10', 2)
@@ -240,7 +241,8 @@ async function main() {
       const pin = flags['infinitary-model']?.replaceAll('{model}', bare)
       return new InfinitaryRun({ checkout: flags.infinitary!, driver: join(APP, 'evals', 'rivals', 'infinitary.ts'), claudeToken: token, path: env.PATH ?? '', ...(pin ? { pin } : {}) })
     },
-    judge: judge(token),
+    judge: judge(token, judgeModel),
+    judgeModel,
     judgeCache: new JudgeVerdictFile(judgeVerdictPath(env)),
     keep: async (row, name, record) => {
       try {

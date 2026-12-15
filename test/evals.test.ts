@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
-  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError, isTimed, firstReplySecs, judgePrompt, threadEvents, majority, judgeKey, JUDGE_SYSTEM,
+  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError, isTimed, firstReplySecs, judgePrompt, threadEvents, majority, judgeKey, JUDGE_MODEL, JUDGE_SYSTEM,
   type EvalCheck, type EvalTask, type Observation,
 } from '../src/domain/evals.ts'
 import { EvalRunner, steadyVerdict, type RunHub, type VerdictCache } from '../src/app/evals.ts'
@@ -157,9 +157,14 @@ test('evals: the steady judge asks 3 times at once and keeps the verdicts by que
   // Asked again: same verdict from the cache, no new asks; a different prompt is a different key.
   assert.deepEqual(await steadyVerdict(ask, 'prompt A', cache), v)
   assert.equal(asked, 3)
-  assert.ok(kept.has(judgeKey('haiku', JUDGE_SYSTEM, 'prompt A')))
+  // Opus judges by default; the model is part of the key, so another judge asks again.
+  assert.equal(JUDGE_MODEL, 'opus')
+  assert.ok(kept.has(judgeKey('opus', JUDGE_SYSTEM, 'prompt A')))
   assert.notEqual(judgeKey('haiku', JUDGE_SYSTEM, 'prompt A'), judgeKey('haiku', JUDGE_SYSTEM, 'prompt B'))
   assert.notEqual(judgeKey('haiku', JUDGE_SYSTEM, 'p'), judgeKey('sonnet', JUDGE_SYSTEM, 'p'))
+  await steadyVerdict(ask, 'prompt A', cache, 'sonnet')
+  assert.equal(asked, 6)
+  assert.ok(kept.has(judgeKey('sonnet', JUDGE_SYSTEM, 'prompt A')))
 })
 
 test('evals: a failed judge ask counts as a fail and is not kept, so it is asked again next time', async () => {

@@ -2,13 +2,13 @@
 // commands they saw are kept in each record, so only the judge checks are asked again (with the current task file).
 // Each judge check is asked 3 times and the majority counts; verdicts are kept by question ($LIMEADE_JUDGE_VERDICTS),
 // so re-scoring the same record twice gives the same result.
-// usage: [LIMEADE_CONFIG=<dir>] [KEEP_JUDGED=1] node evals/rescore.ts <record.json>...   (rewrites each record's scored/row.pass; keeps the old score as `scoredBefore`)
+// usage: [LIMEADE_CONFIG=<dir>] [KEEP_JUDGED=1] node evals/rescore.ts [--judge opus] <record.json>...   (rewrites each record's scored/row.pass; keeps the old score as `scoredBefore`)
 import { readFileSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readTokenFile } from '../src/domain/claude-health.ts'
-import { checksFor, JUDGE_SYSTEM, judgePrompt, parseTask, score, threadEvents, type Observation } from '../src/domain/evals.ts'
+import { checksFor, JUDGE_MODEL, JUDGE_SYSTEM, judgePrompt, parseTask, score, threadEvents, type Observation } from '../src/domain/evals.ts'
 import { steadyVerdict } from '../src/app/evals.ts'
 import { JudgeVerdictFile, judgeVerdictPath } from '../src/adapters/judge-verdicts.ts'
 
@@ -22,9 +22,13 @@ const token = (() => {
   }
 })()
 const verdicts = new JudgeVerdictFile(judgeVerdictPath())
+// --judge <model> anywhere in the arguments picks the judge model (default JUDGE_MODEL, opus).
+const argv = process.argv.slice(2)
+const judgeAt = argv.indexOf('--judge')
+const judgeModel = judgeAt >= 0 ? argv.splice(judgeAt, 2)[1] ?? JUDGE_MODEL : JUDGE_MODEL
 function judge(prompt: string): Promise<string> {
   return new Promise((resolve) => {
-    const c = spawn('claude', ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', 'haiku', '--system-prompt', JUDGE_SYSTEM], {
+    const c = spawn('claude', ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', judgeModel, '--system-prompt', JUDGE_SYSTEM], {
       cwd: tmpdir(), env: { PATH: process.env.PATH ?? '', HOME: homedir(), LANG: 'C.UTF-8', CLAUDE_CODE_OAUTH_TOKEN: token, DISABLE_TELEMETRY: '1', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
     })
     let out = ''
@@ -40,7 +44,7 @@ function judge(prompt: string): Promise<string> {
   })
 }
 
-for (const f of process.argv.slice(2)) {
+for (const f of argv) {
   const r = JSON.parse(readFileSync(f, 'utf8'))
   const task = parseTask(JSON.parse(readFileSync(new URL(`./tasks/${r.row.task}.json`, import.meta.url), 'utf8')))
   const obs: Observation = { ...r.obs }
@@ -61,7 +65,7 @@ for (const f of process.argv.slice(2)) {
       obs.judged[c.name] = r.obs.judged[c.name]
       continue
     }
-    obs.judged[c.name] = await steadyVerdict((_s, p) => judge(p), judgePrompt(c.judge, r.said, obs.replies, times), verdicts)
+    obs.judged[c.name] = await steadyVerdict((_s, p) => judge(p), judgePrompt(c.judge, r.said, obs.replies, times), verdicts, judgeModel)
   }
   const scored = score(checks, obs, r.obs.work)
   // Checks other than the judge's keep the result they had when the run was scored (their commands may have been reworded since).

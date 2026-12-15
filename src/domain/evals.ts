@@ -422,6 +422,9 @@ export function parseVerdict(text: string): Verdict {
   return readVerdict(text) ?? { pass: false, why: `the judge didn't answer in JSON: ${text.slice(0, 120)}` }
 }
 
+/** The model that judges `judge` checks (`limeade evals run --judge` and `evals/rescore.ts --judge` pick another). Haiku misread true answers even as a majority of 3. */
+export const JUDGE_MODEL = 'opus'
+
 /** How often each judge check is asked: one ask of the same prompt can flip either way, so the majority counts. */
 export const JUDGE_ASKS = 3
 
