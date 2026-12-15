@@ -36,6 +36,11 @@ interface Deps {
   stuckMs?: number
   /** Insights: spawns, status reports and stops as spans. */
   traces?: TraceCollector | null
+  /**
+   * Every worker runs on the Assistant's own engine and model, whatever its role's combos or the start asked
+   * (a local-model eval run: the machine never loads a second model, and the run measures one model).
+   */
+  onAssistantModel?: boolean
   now?: () => number
 }
 
@@ -49,6 +54,8 @@ export interface WorkerView extends Omit<WorkerDetail, 'lines'> {
   reply: string
   /** A start with orNoRole: the role asked for that doesn't exist, so it runs with none. */
   droppedRole?: string
+  /** The model the start asked for, when this hub runs every worker on the Assistant's model instead. */
+  pinnedFrom?: string
 }
 
 /** Said with a done whose proof passed: the hub closes the worker itself (HubWorkers.closing). */
@@ -288,11 +295,14 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     if (escalates && !old) throw new HubError(404, `There's no worker '${escalates}' to escalate`)
     const assistant = this.d.conversations.get('assistant')
     // The role's menu decides the combo when there are roles: its first by default, never a quiet switch.
-    const choice = this.d.roles
+    const pinned = !!this.d.onAssistantModel
+    const choice = this.d.roles && !pinned
       ? await this.d.roles.choose(persona || null, { engine: text(askEngine, 'engine'), model: text(o.model, 'model') }, { engine: assistant.agent ?? 'claude', model: assistant.model })
       : null
-    const engineAsk = choice ? (choice.engine ?? undefined) : askEngine
-    const modelAsk = choice ? (choice.model ?? undefined) : o.model
+    const engineAsk = pinned ? (assistant.agent ?? 'claude') : choice ? (choice.engine ?? undefined) : askEngine
+    const modelAsk = pinned ? assistant.model : choice ? (choice.model ?? undefined) : o.model
+    const askedModel = text(o.model, 'model')
+    const pinnedFrom = pinned && askedModel && askedModel !== assistant.model ? askedModel : undefined
     const agent = typeof engineAsk === 'string' && engineAsk ? engineAsk : (assistant.agent ?? 'claude')
     let droppedRole: string | undefined
     // The Assistant's own role is never a worker's: a worker on it would orchestrate instead of doing the job.
@@ -335,7 +345,7 @@ export class HubWorkers implements WorkerSource, WorkerReports {
       }
     }
     const view = await this.view(chat)
-    return droppedRole ? { ...view, droppedRole } : view
+    return { ...view, ...(droppedRole ? { droppedRole } : {}), ...(pinnedFrom ? { pinnedFrom } : {}) }
   }
 
   /** The Assistant answers or steers a worker: a new message in its chat. */

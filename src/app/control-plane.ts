@@ -312,7 +312,7 @@ export class ControlPlane {
       case 'worker_start': {
         const folder = str(a.folder).replace(/^~(?=\/|$)/, homedir())
         if (!isAbsolute(folder)) return no(notStarted('folder must be a full path (or start with ~)'))
-        let s: Awaited<ReturnType<NonNullable<typeof w.start>>> & { droppedRole?: string }
+        let s: Awaited<ReturnType<NonNullable<typeof w.start>>> & { droppedRole?: string; pinnedFrom?: string }
         try {
           s = await w.start({
             persona: str(a.role), role: str(a.role), title: str(a.title), folder: resolve(folder), brief: String(a.brief), orNoRole: true,
@@ -328,7 +328,8 @@ export class ControlPlane {
           await this.d.records.setBacklog(backlogText(setTask(tasks, str(a.task).replace(/^#/, ''), { worker: s.id, state: 'running' }, this.iso())))
           task = `; task #${str(a.task).replace(/^#/, '')} is running on it`
         }
-        const dropped = s.droppedRole ? ` There's no worker role named ${s.droppedRole}, so it runs with no role.` : ''
+        const dropped = (s.droppedRole ? ` There's no worker role named ${s.droppedRole}, so it runs with no role.` : '') +
+          (s.pinnedFrom ? ` This hub runs every worker on your own model, so it isn't on ${s.pinnedFrom}.` : '')
         return ok(`Started ${s.id} (${s.role ? `${s.role} · ` : ''}${s.engineLabel ? `${s.engineLabel} · ` : ''}${s.model}) in ${s.dir}${task}.${dropped} Its news comes to you as events.`)
       }
       case 'worker_send':

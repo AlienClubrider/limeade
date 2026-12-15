@@ -558,6 +558,7 @@ const workers = fl.kind === 'scripts'
       roles,
       engineName: (id) => registry.nameOf(id),
       traces,
+      onAssistantModel: cfg.workersOnAssistantModel,
     })
 // Every Assistant turn carries what it owes its workers.
 if (workers instanceof HubWorkers) {

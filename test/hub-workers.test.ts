@@ -455,3 +455,27 @@ test('with orNoRole, a role that does not exist starts the worker with none and 
     t.done()
   }
 })
+
+test("a hub that pins workers to the Assistant's model starts every worker on it, whatever the role or the start asked", async () => {
+  const roles = { choose: async () => ({ engine: 'claude', model: 'claude:sonnet', defaulted: false }), started: async () => {}, escalated: () => {} }
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }), undefined, { onAssistantModel: true, roles: roles as any })
+  try {
+    await t.c.update('assistant', { model: 'claude:haiku' })
+    const asked = await t.workers.start({ persona: 'developer', title: 'A', folder: '/h/dev', brief: 'b', model: 'claude:opus' })
+    assert.equal(asked.modelId, 'claude:haiku')
+    assert.equal(asked.pinnedFrom, 'claude:opus')
+    const plain = await t.workers.start({ persona: 'developer', title: 'B', folder: '/h/dev', brief: 'b' })
+    assert.equal(plain.modelId, 'claude:haiku', "not the role's combo")
+    assert.equal(plain.pinnedFrom, undefined)
+  } finally {
+    t.done()
+  }
+  // Without the pin, the role's combo decides as before.
+  const u = setup(async () => ({ text: 'ok', sessionId: 's' }), undefined, { roles: roles as any })
+  try {
+    await u.c.update('assistant', { model: 'claude:haiku' })
+    assert.equal((await u.workers.start({ persona: 'developer', title: 'C', folder: '/h/dev', brief: 'b' })).modelId, 'claude:sonnet')
+  } finally {
+    u.done()
+  }
+})

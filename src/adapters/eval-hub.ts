@@ -123,6 +123,8 @@ export class EvalHub {
       CONFIG_DIR: this.cfg,
       STATE_DIR: this.state,
       FLEET_HOME: this.fleet,
+      // A local-model run measures one model, and the machine never loads a second: every worker on the Assistant's.
+      ...(this.o.localOnly ? { WORKERS_ON_ASSISTANT_MODEL: '1' } : {}),
       WORK_DIR: this.work,
       CHAT_HOME: this.home,
       UPLOADS_DIR: join(this.root, 'uploads'),

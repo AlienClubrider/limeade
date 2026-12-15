@@ -258,12 +258,14 @@ test('evals runner: a local model waits for the throwaway hub to list it before 
   assert.ok(calls.indexOf('POST /chats') > calls.lastIndexOf('GET /models'))
 })
 
-test('eval hub: no permission prompts in a run, and a local-only run starts roles with no cloud combos', async () => {
+test("eval hub: no permission prompts in a run, and a local-only run starts roles with no cloud combos and every worker on the Assistant's model", async () => {
   const { EvalHub, EVAL_ALLOW } = await import('../src/adapters/eval-hub.ts')
   const hub = new EvalHub({ appDir: '/x', assistant: '---\nname: assistant\n---\nHi', claudeToken: '', path: '', localOnly: true })
   try {
     const settings = JSON.parse(readFileSync(join(hub.home, '.claude', 'settings.json'), 'utf8'))
     assert.deepEqual(settings.permissions.allow, EVAL_ALLOW)
+    // A local-only run pins every worker to the Assistant's model (a cloud run doesn't: below).
+    assert.equal((hub as any).env().WORKERS_ON_ASSISTANT_MODEL, '1')
     for (const tool of ['Bash', 'Edit', 'Write']) assert.ok(EVAL_ALLOW.includes(tool))
     const roles = JSON.parse(readFileSync(join(hub.root, 'state', 'roles.json'), 'utf8')).roles
     assert.ok(Object.keys(roles).length > 0)
@@ -274,6 +276,7 @@ test('eval hub: no permission prompts in a run, and a local-only run starts role
   const cloud = new EvalHub({ appDir: '/x', assistant: 'x', claudeToken: '', path: '' })
   try {
     assert.ok(!existsSync(join(cloud.root, 'state', 'roles.json')))
+    assert.equal((cloud as any).env().WORKERS_ON_ASSISTANT_MODEL, undefined)
   } finally {
     rmSync(cloud.root, { recursive: true, force: true })
   }

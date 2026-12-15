@@ -30,6 +30,8 @@ export interface HubConfig {
   workerStuckMs: number
   /** Whether workers' chats send notifications (replies, approvals); off: their news reaches only the Assistant. */
   workersNotify: boolean
+  /** Every worker on the Assistant's own model (WORKERS_ON_ASSISTANT_MODEL=1; local-model eval runs). */
+  workersOnAssistantModel: boolean
   /** More folders every agent Limeade runs may use besides its own (Claude Code's --add-dir). */
   agentAddDirs: string[]
   /** Shared folders a worker's done may leave proof in, besides its own folder, worktree and /tmp/<worker> (PROOF_DIRS). */
@@ -101,6 +103,7 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     workerTurnTimeoutMs: Number(env.WORKER_TURN_TIMEOUT_MS || 8 * 60 * 60_000),
     workerStuckMs: Number(env.FLEET_STUCK_SECS || 30 * 60) * 1000,
     workersNotify: env.WORKERS_NOTIFY === '1',
+    workersOnAssistantModel: env.WORKERS_ON_ASSISTANT_MODEL === '1',
     agentAddDirs: list(env.AGENT_ADD_DIRS).map((d) => expandHome(d, home)),
     proofDirs: list(env.PROOF_DIRS).map((d) => expandHome(d, home)),
     defaultChatModel: env.DEFAULT_CHAT_MODEL?.trim() ?? '',
