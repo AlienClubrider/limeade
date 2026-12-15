@@ -20,9 +20,10 @@ import { EvalRunner } from '../app/evals.ts'
 const USAGE = `limeade evals: the same tasks, scored by code, across models, with and without the Assistant
   limeade evals tasks [--json]                       the task set (evals/tasks), easy to hard
   limeade evals run [--tasks a,b | --tier easy,medium] [--models haiku,opus] [--modes assistant,solo]
-                    [--instructions default,mine] [--max-runs 40] [--quiet-secs 20] [--ollama <url>] [--dry-run]
+                    [--instructions default,mine] [--repeats 1] [--max-runs 40] [--cap-min n] [--quiet-secs 20] [--ollama <url>] [--dry-run]
       Runs one at a time, each on a throwaway Limeade (its own HOME, config, state and fleet folder).
-      Defaults: every task, haiku, both modes, default instructions. A rate limit stops the suite (exit 3).
+      Defaults: every task, haiku, both modes, default instructions, once each. --repeats runs every cell
+      that many times, round by round. --cap-min lowers every run's time cap. A rate limit stops the suite (exit 3).
       Takes minutes per run: start it from a worker, not inside an Assistant turn.
   limeade evals results [--suite <id>] [--json]      runs so far (newest suite when none is given)
 Modes: assistant = the Assistant and its workers; solo = one plain chat with the same messages, no Assistant.
@@ -139,8 +140,12 @@ function table(rows: EvalRow[]): string[] {
   const combos = [...new Set(rows.map((r) => r.combo))]
   const tasks = [...new Set(rows.map((r) => r.task))]
   const cell = (t: string, c: string) => {
-    const r = rows.find((x) => x.task === t && x.combo === c)
-    return r ? `${r.pass ? 'pass' : 'FAIL'} ${pct(r.score)} ${secs(r.durationMs)}${r.end !== 'settled' ? ` (${r.end})` : ''}` : '–'
+    const rs = rows.filter((x) => x.task === t && x.combo === c)
+    const r = rs[0]
+    if (!r) return '–'
+    if (rs.length === 1) return `${r.pass ? 'pass' : 'FAIL'} ${pct(r.score)} ${secs(r.durationMs)}${r.end !== 'settled' ? ` (${r.end})` : ''}`
+    const ms = rs.map((x) => x.durationMs).sort((a, b) => a - b)
+    return `${rs.filter((x) => x.pass).length}/${rs.length} pass, median ${secs(ms[Math.floor(ms.length / 2)]!)}`
   }
   const out = [`| task | ${combos.join(' | ')} |`, `|---|${combos.map(() => '---').join('|')}|`]
   for (const t of tasks) out.push(`| ${t} | ${combos.map((c) => cell(t, c)).join(' | ')} |`)
@@ -194,11 +199,14 @@ async function main() {
   for (const i of instructions) if (!INSTRUCTIONS.includes(i)) fail(`--instructions is ${INSTRUCTIONS.join(', ')}`, 2)
   const models = listFlag(flags.models).length ? listFlag(flags.models) : ['haiku']
   const maxRuns = Number(flags['max-runs'] ?? MAX_RUNS_DEFAULT)
-  const plan = cells({ tasks: tasks.map((t) => t.id), models, modes, instructions })
+  const repeats = Number(flags.repeats ?? 1)
+  if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) fail('--repeats is 1-10', 2)
+  if (flags['cap-min'] && !(Number(flags['cap-min']) > 0)) fail('--cap-min is minutes, more than 0', 2)
+  const plan = cells({ tasks: tasks.map((t) => t.id), models, modes, instructions, repeats })
   if (!plan.length) fail('nothing to run', 2)
   if (plan.length > maxRuns) fail(`${plan.length} runs is more than --max-runs ${maxRuns}; narrow it or raise --max-runs`, 2)
   if (flags['dry-run']) {
-    for (const c of plan) say(`${c.task.padEnd(20)} ${comboLabel(c)}`)
+    for (const c of plan) say(`${c.task.padEnd(20)} ${comboLabel(c)}${c.repeat ? ` #${c.repeat}` : ''}`)
     return say(`${plan.length} runs`)
   }
 
@@ -222,6 +230,7 @@ async function main() {
       return file
     },
     quietSecs: flags['quiet-secs'] ? Number(flags['quiet-secs']) : undefined,
+    capMin: flags['cap-min'] ? Number(flags['cap-min']) : undefined,
     log: say,
   })
   process.on('SIGINT', () => {

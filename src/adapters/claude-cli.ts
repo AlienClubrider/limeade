@@ -408,6 +408,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
       req.signal.addEventListener('abort', stopNow, { once: true })
       if (req.signal.aborted) stopNow()
 
+      let helpers = 0
       const onLine = (line: string) => {
         let msg: any
         try {
@@ -450,9 +451,15 @@ export class ClaudeCli implements TurnEngine, OneShot {
         } else if (msg.type === 'control_request') {
           if (live) this.answerControl(msg, req, write)
           else if (!answered.has(msg.request_id)) waiting.push(msg)
+        } else if (msg.type === 'system' && msg.subtype === 'background_tasks_changed' && Array.isArray(msg.tasks)) {
+          // Helpers (subagents) it started in the background: each one's report starts another round, but only
+          // while stdin is open. Background commands (a dev server) don't count: they may never end.
+          helpers = msg.tasks.filter((t: { task_type?: string }) => t?.task_type === 'local_agent').length
         } else if (msg.type === 'result') {
           // A message of his it hasn't taken in yet starts another round: wait for that one's result.
           if (!msg.is_error && [...sent].some((id) => !taken.has(id))) return
+          // So does a helper still running: ending stdin now would lose its report (the turn's limit still holds).
+          if (!msg.is_error && helpers > 0) return
           result = {
             text: typeof msg.result === 'string' ? msg.result : '', isError: Boolean(msg.is_error),
             ...(typeof msg.total_cost_usd === 'number' ? { costUsd: msg.total_cost_usd } : {}),

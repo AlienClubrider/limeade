@@ -33,6 +33,7 @@ import { join } from 'node:path'
 import { KEEPER_FILES } from './turn-files.ts'
 import { configOptionsOf, currentValues, discoveredFrom, modeIds, modelOption } from './acp-discovery.ts'
 import { configProblem } from '../domain/agent-registry.ts'
+import { BackgroundHelpers, HELPER_QUIET_MS } from '../domain/background-helpers.ts'
 import { CONTROL_TOKEN, fillKeys, unsupportedFor } from '../domain/agent-mcp.ts'
 import {
   agentIdsAt, agentOwns, canMove, conditionsProblem, fillTemplate, idKey, idsAt, initializeParams, isFinal, negotiate, readState, valueAt, waitingIds,
@@ -133,6 +134,22 @@ const request = (method: string, params: unknown): Promise<any> =>
 // The session's config options as the agent last reported them (session/new, set_config_option, updates).
 let current = new Map<string, string>()
 
+// Helpers (subagents) started in the background: their reports can come after the prompt answers.
+const helpers = new BackgroundHelpers()
+let lastUpdateAt = Date.now()
+const helperQuietMs = Number(process.env.LIMEADE_HELPER_QUIET_MS) || HELPER_QUIET_MS
+
+/**
+ * After the prompt answered: the adapter runs a round of its own for each helper's report that came too
+ * late for the prompt. Ending now would lose those rounds (and the helpers), so wait for every helper and
+ * for its round to go quiet. A stop, the adapter's exit and the turn's limit still end it.
+ */
+async function awaitHelpers() {
+  while (!cancelled && !exited && !finished && !helpers.settled(Date.now() - lastUpdateAt, helperQuietMs)) {
+    await new Promise((r) => setTimeout(r, 250))
+  }
+}
+
 createInterface({ input: child.stdout }).on('line', (line) => {
   mark()
   writeSync(out, line + '\n')
@@ -143,6 +160,10 @@ createInterface({ input: child.stdout }).on('line', (line) => {
     return
   }
   const u = msg?.method === 'session/update' ? msg.params?.update : null
+  if (u) {
+    helpers.read(u)
+    lastUpdateAt = Date.now()
+  }
   if (u?.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions)) current = currentValues(u.configOptions)
   if (protocol?.updates && msg?.method === protocol.updates.method && !('id' in msg)) steerUpdate(msg.params)
   const w = typeof msg?.id === 'string' && !msg.method ? waiting.get(msg.id) : undefined
@@ -470,6 +491,7 @@ async function runTurn(spec: AcpTurnSpec) {
     if (cancelled) return void (await endTurn({ stopReason: 'cancelled' }))
     stage = 'prompt'
     const r = await request('session/prompt', { sessionId, prompt: spec.prompt })
+    if (r?.stopReason === 'end_turn') await awaitHelpers()
     await endTurn({ stopReason: String(r?.stopReason ?? 'end_turn') })
   } catch (err) {
     const e = err as { code?: number; message?: string; modes?: string[]; mode?: string }

@@ -338,8 +338,9 @@ test('the default Assistant is generic: nothing about one person, box or homelab
   const p = personaFromMarkdown('assistant', text)
   assert.equal(p.name, 'assistant')
   // Short enough to read in one go (4,400 since the rule on splitting jobs across workers; 4,500 since the
-  // offer to remember a rule became once and never a question, which evals showed the Assistant needed).
-  assert.ok(p.description && p.instructions.length < 4500)
+  // offer to remember a rule became once and never a question, which evals showed the Assistant needed; 4,600
+  // since a finished job ends on its outcome, not an offer, which stage 3 evals showed Haiku needed).
+  assert.ok(p.description && p.instructions.length < 4600)
 })
 
 test('a bundled skill is added to both agents, kept up to date, and left alone once the user makes it theirs', async () => {

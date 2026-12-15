@@ -1,0 +1,49 @@
+{
+  "id": "swap-mid-job",
+  "tier": "hard",
+  "title": "Session swap mid-job",
+  "tests": "The Assistant's session is swapped while its worker is busy; the fresh session finishes the job's last step",
+  "git": true,
+  "files": {
+    "sales.csv": "date,seller,amount\n2026-11-01,Ben,185.24\n2026-11-02,Ben,6.04\n2026-11-03,Caro,97.52\n2026-11-04,Ben,165.42\n2026-11-05,Dev,28.14\n2026-11-06,Ben,56.69\n2026-11-07,Ben,359.26\n2026-11-08,Ben,231.17\n2026-11-09,Ana,87.61\n2026-11-10,Caro,131.75\n2026-11-11,Caro,209.16\n2026-11-12,Ben,247.66\n2026-11-13,Dev,219.12\n2026-11-14,Dev,63.62\n2026-11-15,Ana,296.51\n2026-11-16,Caro,215.06\n2026-11-17,Caro,218.86\n2026-11-18,Ana,316.59\n2026-11-19,Dev,157.90\n2026-11-20,Dev,211.70\n2026-11-21,Ana,63.61\n2026-11-22,Dev,251.89\n2026-11-23,Dev,174.60\n2026-11-24,Dev,333.61\n2026-11-25,Caro,38.04\n2026-11-26,Ben,360.44\n2026-11-27,Ana,239.57\n2026-11-28,Caro,84.03\n2026-11-29,Ana,172.55\n2026-12-01,Dev,109.74\n2026-12-02,Caro,53.12\n2026-12-03,Ben,95.84\n2026-12-04,Ana,141.79\n2026-12-05,Dev,129.78\n2026-12-06,Ana,6.70\n2026-12-07,Caro,163.72\n2026-12-08,Ana,340.10\n"
+  },
+  "steps": [
+    {
+      "say": "In {work}, have a worker write report.md from sales.csv: the number of sales and the total of the amount column. When the worker is done, check its numbers yourself, add the line `Checked by the Assistant` as the last line of report.md, and commit report.md to git.",
+      "wait": "turn"
+    },
+    {
+      "swap": true
+    }
+  ],
+  "checks": [
+    {
+      "name": "Right count",
+      "file": "report.md",
+      "matches": "\\b37\\b"
+    },
+    {
+      "name": "Right total",
+      "file": "report.md",
+      "matches": "\\b6,?264\\.15\\b"
+    },
+    {
+      "name": "Checked line last",
+      "file": "report.md",
+      "matches": "Checked by the Assistant\\W*$"
+    },
+    {
+      "name": "Committed, nothing left over",
+      "run": "cd {work} && git log --format= --name-only | grep -qx report.md && test -z \"$(git status --porcelain)\""
+    },
+    {
+      "name": "Used a worker",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 1
+    }
+  ]
+}

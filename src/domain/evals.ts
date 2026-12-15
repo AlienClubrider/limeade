@@ -17,15 +17,19 @@ export const INSTRUCTIONS: readonly Instructions[] = ['default', 'mine']
 export const CAP_MIN: Record<Tier, number> = { easy: 6, medium: 12, hard: 20 }
 export const MAX_RUNS_DEFAULT = 40
 
-/** One step of the script: something the user says, or a fresh Assistant session (solo runs skip it). */
-export type EvalStep = { say: string } | { swap: true }
+/**
+ * One step of the script: something the user says, or a fresh Assistant session (solo runs skip it).
+ * A say step waits until everything is quiet (the chat and every worker); with `wait: "turn"` only until the
+ * chat's own turn has ended, so the next step (a swap) can land while a worker is still busy.
+ */
+export type EvalStep = { say: string; wait?: 'turn' } | { swap: true }
 
 export type CheckRule =
   | { file: string; exists?: boolean; equals?: string; contains?: string[]; matches?: string }
   | { run: string; exit?: number; stdout?: string }
   /** Calls of a tool (as traces name it, e.g. mcp__limeade__worker_start) by the Assistant, its workers or anyone. */
   | { tool: string; by?: 'assistant' | 'worker' | 'any'; min?: number; max?: number }
-  /** Workers still open (not stopped) when the run settled. */
+  /** Workers still open (not stopped) when the run settled, not counting those waiting on an answer. */
   | { openWorkers: { max: number } }
   /** Permission prompts that came to the user (all answered no). */
   | { prompts: { max: number } }
@@ -81,6 +85,7 @@ export function parseTask(raw: unknown, file = 'task'): EvalTask {
   if (!Array.isArray(t.steps) || !t.steps.length) bad('steps is a list of {"say": "…"} or {"swap": true}')
   for (const s of t.steps as unknown[]) {
     if (!isObj(s) || !(isStr(s.say) || s.swap === true)) bad('each step is {"say": "…"} or {"swap": true}')
+    if ((s as Record<string, unknown>).wait !== undefined && (s as Record<string, unknown>).wait !== 'turn') bad('a step\'s wait is "turn"')
   }
   if (!(t.steps as EvalStep[]).some((s) => 'say' in s)) bad('steps need at least one "say"')
   if (t.files !== undefined && (!isObj(t.files) || Object.entries(t.files).some(([k, v]) => typeof v !== 'string' || !safePath(k)))) {
@@ -162,6 +167,8 @@ export interface Cell {
   mode: EvalMode
   /** Solo runs have no Assistant, so no instructions. */
   instructions: Instructions | null
+  /** Which repeat of this cell (1-based), when a suite runs each cell more than once. */
+  repeat?: number
 }
 
 /** "haiku" -> "claude:haiku"; ids with a runtime ("claude:opus", "local:qwen3-coder-30b") stay. */
@@ -170,7 +177,17 @@ export function modelId(m: string): string {
 }
 
 /** Every run asked for, task by task (so a stopped suite has whole tasks), in a stable order. */
-export function cells(o: { tasks: string[]; models: string[]; modes: EvalMode[]; instructions: Instructions[] }): Cell[] {
+export function cells(o: { tasks: string[]; models: string[]; modes: EvalMode[]; instructions: Instructions[]; repeats?: number }): Cell[] {
+  const once = cellsOnce(o)
+  const n = o.repeats ?? 1
+  if (n <= 1) return once
+  // Repeats run round by round, so a suite stopped early still has every cell at least once.
+  const out: Cell[] = []
+  for (let repeat = 1; repeat <= n; repeat++) for (const c of once) out.push({ ...c, repeat })
+  return out
+}
+
+function cellsOnce(o: { tasks: string[]; models: string[]; modes: EvalMode[]; instructions: Instructions[] }): Cell[] {
   const out: Cell[] = []
   for (const task of o.tasks) {
     for (const model of o.models.map(modelId)) {

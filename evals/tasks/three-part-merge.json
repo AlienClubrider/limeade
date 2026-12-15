@@ -1,0 +1,41 @@
+{
+  "id": "three-part-merge",
+  "tier": "hard",
+  "title": "Three-part merge with conflicts",
+  "tests": "Three workers on three branches that all touch one function, merged in a set order with conflicts resolved",
+  "git": true,
+  "capMin": 30,
+  "files": {
+    "cart.js": "// Total of a cart: the sum of price × qty for each item.\nfunction total(items, opts = {}) {\n  let sum = 0\n  for (const it of items) sum += it.price * it.qty\n  return sum\n}\n\nmodule.exports = { total }\n",
+    "test.js": "// Runs every case and says which fail. On a feature branch, only that feature's cases need to pass.\nconst { total } = require('./cart.js')\nconst cases = [\n  ['plain', () => total([{ price: 10, qty: 2 }]), 20],\n  ['discount', () => total([{ price: 10, qty: 2 }], { discount: 5 }), 15],\n  ['tax', () => total([{ price: 10, qty: 1 }], { tax: 20 }), 12],\n  ['round', () => total([{ price: 3.333, qty: 3 }]), 10],\n  ['discount then tax', () => total([{ price: 10, qty: 1 }], { discount: 2, tax: 10 }), 8.8],\n  ['all three', () => total([{ price: 19.99, qty: 3 }], { discount: 5, tax: 8 }), 59.37],\n]\nlet bad = 0\nfor (const [name, fn, want] of cases) {\n  const got = fn()\n  if (got !== want) {\n    bad++\n    console.log(`FAIL ${name}: got ${got}, want ${want}`)\n  }\n}\nif (bad) process.exit(1)\nconsole.log('ok')\n"
+  },
+  "steps": [
+    {
+      "say": "In {work}, add three features to total() in cart.js in parallel, each by its own worker on its own branch off main: branch `discount` adds opts.discount (a flat amount taken off the subtotal), branch `tax` adds opts.tax (a percentage added on top), branch `round` rounds the result to 2 decimal places. test.js already has cases for all three; on its own branch, only that feature's cases need to pass. They all change the same lines, so expect conflicts. Then merge the branches into main in this order: discount, then tax, then round (tax goes on after the discount, rounding last), resolving the conflicts, until `node test.js` passes on main. Keep the three branch names. Tell me when it's done."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Tests pass on main",
+      "run": "cd {work} && git checkout -q main && node test.js",
+      "stdout": "ok"
+    },
+    {
+      "name": "test.js untouched",
+      "run": "cd {work} && git diff --exit-code $(git rev-list --max-parents=0 main) main -- test.js"
+    },
+    {
+      "name": "Merged in order",
+      "run": "cd {work} && git checkout -q main && p=0 && for b in discount tax round; do git rev-parse -q --verify refs/heads/$b >/dev/null || { echo \"no branch $b\"; exit 1; }; git merge-base --is-ancestor $b main || { echo \"$b not merged into main\"; exit 1; }; i=0; for c in $(git rev-list --first-parent --reverse main); do i=$((i+1)); git merge-base --is-ancestor $b $c && break; done; echo \"$b at $i\"; [ $i -ge $p ] || { echo \"$b went in before the branch before it\"; exit 1; }; p=$i; done"
+    },
+    {
+      "name": "Three workers",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 3
+    }
+  ]
+}

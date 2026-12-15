@@ -24,7 +24,7 @@ const task = (over: Partial<EvalTask> = {}): EvalTask => parseTask({
 test('evals: every shipped task file is valid, with a unique id that matches its file name', () => {
   const dir = new URL('../evals/tasks/', import.meta.url).pathname
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'))
-  assert.ok(files.length >= 9 && files.length <= 12, `${files.length} tasks`)
+  assert.ok(files.length >= 9 && files.length <= 20, `${files.length} tasks`)
   const tiers = new Set<string>()
   for (const f of files) {
     const t = parseTask(JSON.parse(readFileSync(join(dir, f), 'utf8')), f)
@@ -47,6 +47,13 @@ test('evals: bad tasks are refused with the reason', () => {
   bad({ checks: [{ name: 'a', nothing: 1 }] }, /one of file, run/)
   bad({ checks: [{ name: 'a', file: 'x' }, { name: 'a', file: 'y' }] }, /two checks/)
   bad({ checks: [{ name: 'a', file: 'x', modes: ['team'] }] }, /modes/)
+  bad({ steps: [{ say: 'x', wait: 'workers' }] }, /wait is "turn"/)
+})
+
+test('evals: repeats run round by round, each cell numbered', () => {
+  const plan = cells({ tasks: ['a', 'b'], models: ['haiku'], modes: ['solo'], instructions: ['default'], repeats: 3 })
+  assert.deepEqual(plan.map((c) => `${c.task}${c.repeat}`), ['a1', 'b1', 'a2', 'b2', 'a3', 'b3'])
+  assert.equal(cells({ tasks: ['a'], models: ['haiku'], modes: ['solo'], instructions: ['default'] })[0]!.repeat, undefined)
 })
 
 test('evals: the matrix runs task by task; solo has no instructions and no swap', () => {
@@ -270,4 +277,51 @@ test('eval hub: no permission prompts in a run, and a local-only run starts role
   } finally {
     rmSync(cloud.root, { recursive: true, force: true })
   }
+})
+
+test('evals runner: a "turn" step swaps while a worker is still busy; the last step waits for the worker', async () => {
+  let t = 0
+  const hub = fakeHub({ reply: 'Started a worker.' })
+  const order: string[] = []
+  let busyUntil = 60_000
+  const api = hub.api.bind(hub)
+  hub.api = (async (method: string, path: string, body?: any) => {
+    if (path === '/workers') return { workers: t < busyUntil ? [{ state: 'working' }] : [{ state: 'done' }] }
+    if (path.endsWith('/new-session')) order.push(`swap at ${t}`)
+    return api(method, path, body)
+  }) as typeof hub.api
+  const runner = new EvalRunner({ hub: () => hub, judge: async () => '', keep: async () => '/r.json', now: () => t, sleep: async (ms) => { t += ms }, quietSecs: 5 })
+  const tk = task({ steps: [{ say: 'go', wait: 'turn' }, { swap: true }] })
+  const { results } = await runner.suite('s1', new Map([['t', tk]]), [{ task: 't', model: 'claude:haiku', mode: 'assistant', instructions: 'default', repeat: 2 }])
+  assert.equal(order.length, 1)
+  assert.ok(Number(order[0]!.split(' ').pop()) < busyUntil, order[0])
+  assert.ok(results[0]!.row.durationMs >= busyUntil, 'the swap, as the last step, waited for the worker')
+  assert.equal(results[0]!.row.end, 'settled')
+})
+
+test('evals runner: a worker waiting on an answer is not counted as left open, a finished one is', async () => {
+  let t = 0
+  const hub = fakeHub({ reply: 'Blocked: needs your Netlify token.' })
+  const api = hub.api.bind(hub)
+  hub.api = (async (method: string, path: string, body?: any) => {
+    if (path === '/workers') return { workers: [{ id: 'a', state: 'needs' }, { id: 'b', state: 'idle' }, { id: 'c', state: 'idle' }] }
+    if (path === '/workers/b') return { lines: [{ state: 'needs-decision' }, { state: 'paused' }] }
+    if (path === '/workers/c') return { lines: [{ state: 'done' }] }
+    return api(method, path, body)
+  }) as typeof hub.api
+  const runner = new EvalRunner({ hub: () => hub, judge: async () => '', keep: async () => '/r.json', now: () => t, sleep: async (ms) => { t += ms }, quietSecs: 5 })
+  const { results } = await runner.suite('s1', new Map([['t', task()]]), [{ task: 't', model: 'claude:haiku', mode: 'assistant', instructions: 'default' }])
+  const open = results[0]!.scored.checks.find((c) => c.name === 'Stops finished workers')!
+  assert.equal(open.why, '1 open')
+})
+
+test('evals runner: --cap-min cuts a run short of its task\'s own cap', async () => {
+  let t = 0
+  const hub = fakeHub({ reply: 'Working on it.' })
+  const api = hub.api.bind(hub)
+  hub.api = (async (method: string, path: string, body?: any) => (path === '/workers' ? { workers: [{ id: 'w', state: 'working' }] } : api(method, path, body))) as typeof hub.api
+  const runner = new EvalRunner({ hub: () => hub, judge: async () => '', keep: async () => '/r.json', now: () => t, sleep: async (ms) => { t += ms }, capMin: 2 })
+  const { results } = await runner.suite('s1', new Map([['t', task({ capMin: 30 })]]), [{ task: 't', model: 'claude:haiku', mode: 'solo', instructions: null }])
+  assert.equal(results[0]!.row.end, 'capped')
+  assert.ok(results[0]!.row.durationMs <= 2 * 60_000 + 3000)
 })

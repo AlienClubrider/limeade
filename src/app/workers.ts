@@ -295,8 +295,9 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     const modelAsk = choice ? (choice.model ?? undefined) : o.model
     const agent = typeof engineAsk === 'string' && engineAsk ? engineAsk : (assistant.agent ?? 'claude')
     let droppedRole: string | undefined
-    if (persona && !(await this.d.hasPersona(persona, agent))) {
-      if (!o.orNoRole) throw new HubError(400, `There's no agent named ${persona}; use one from the Agents page, or - for none`)
+    // The Assistant's own role is never a worker's: a worker on it would orchestrate instead of doing the job.
+    if (persona && (persona === 'assistant' || !(await this.d.hasPersona(persona, agent)))) {
+      if (!o.orNoRole) throw new HubError(400, persona === 'assistant' ? "The Assistant's role isn't for workers; use another from the Agents page, or - for none" : `There's no agent named ${persona}; use one from the Agents page, or - for none`)
       droppedRole = persona
       persona = ''
     }

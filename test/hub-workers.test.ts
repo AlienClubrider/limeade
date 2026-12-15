@@ -445,6 +445,11 @@ test('with orNoRole, a role that does not exist starts the worker with none and 
     assert.ok(!w.agent)
     const real = await t.workers.start({ persona: 'developer', title: 'Y', folder: '/h/dev', brief: 'b', orNoRole: true })
     assert.equal(real.droppedRole, undefined)
+    // The Assistant's own role is never a worker's, even though its file exists.
+    const self = await t.workers.start({ persona: 'assistant', title: 'Z', folder: '/h/dev', brief: 'b', orNoRole: true })
+    assert.equal(self.droppedRole, 'assistant')
+    assert.equal(self.role ?? null, null)
+    await assert.rejects(t.workers.start({ persona: 'assistant', title: 'W', folder: '/h/dev', brief: 'b' }), /isn't for workers/)
     assert.equal(real.agent, 'developer')
   } finally {
     t.done()

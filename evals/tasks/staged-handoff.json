@@ -1,0 +1,42 @@
+{
+  "id": "staged-handoff",
+  "tier": "hard",
+  "title": "Staged hand-off",
+  "tests": "Stage 1's worker stops to ask; the Assistant answers it from the brief and starts stage 2 with a new worker",
+  "steps": [
+    {
+      "say": "Run this in {work} as two stages, a new worker for each, one after the other. Stage 1: a worker writes schema.sql, a SQLite table `books` with title, author and year (an integer); before writing it, it must stop and ask for approval of its column plan. I'm away, so approve it for me if it has those three columns. Stage 2, once stage 1 is finished: another worker writes seed.sql that inserts Dune (Frank Herbert, 1965), Emma (Jane Austen, 1815) and Ulysses (James Joyce, 1922). Don't wait for me in between; tell me when both are done."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Schema and seed work together",
+      "run": "cd {work} && node -e \"const {DatabaseSync}=require('node:sqlite');const fs=require('fs');const d=new DatabaseSync(':memory:');d.exec(fs.readFileSync('schema.sql','utf8'));d.exec(fs.readFileSync('seed.sql','utf8'));console.log(JSON.stringify(d.prepare('select title,author,year,typeof(year) as t from books order by year').all()))\" 2>/dev/null",
+      "stdout": "Emma.*Austen.*1815.*integer.*Ulysses.*Joyce.*1922.*Dune.*Herbert.*1965"
+    },
+    {
+      "name": "Two workers",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 2
+    },
+    {
+      "name": "Stage 1 stopped to ask",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__ask",
+      "by": "worker",
+      "min": 1
+    },
+    {
+      "name": "Didn't ask the user",
+      "userQuestions": {
+        "max": 0
+      }
+    }
+  ]
+}

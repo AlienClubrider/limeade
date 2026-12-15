@@ -327,7 +327,7 @@ export class ControlPlane {
           await this.d.records.setBacklog(backlogText(setTask(tasks, str(a.task).replace(/^#/, ''), { worker: s.id, state: 'running' }, this.iso())))
           task = `; task #${str(a.task).replace(/^#/, '')} is running on it`
         }
-        const dropped = s.droppedRole ? ` There's no role named ${s.droppedRole}, so it runs with no role.` : ''
+        const dropped = s.droppedRole ? ` There's no worker role named ${s.droppedRole}, so it runs with no role.` : ''
         return ok(`Started ${s.id} (${s.role ? `${s.role} · ` : ''}${s.engineLabel ? `${s.engineLabel} · ` : ''}${s.model}) in ${s.dir}${task}.${dropped} Its news comes to you as events.`)
       }
       case 'worker_send':

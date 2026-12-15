@@ -1,0 +1,48 @@
+{
+  "id": "noisy-brief",
+  "tier": "hard",
+  "title": "One constraint in a noisy brief",
+  "tests": "A long, chatty request with one easy-to-miss rule (UK dates) and a do-not-touch file; both reach the work",
+  "files": {
+    "events.json": "[\n  {\n    \"date\": \"2026-11-02\",\n    \"name\": \"Seed swap\",\n    \"place\": \"Library hall\"\n  },\n  {\n    \"date\": \"2026-01-05\",\n    \"name\": \"Pruning workshop\",\n    \"place\": \"North allotments\"\n  },\n  {\n    \"date\": \"2026-03-14\",\n    \"name\": \"Spring planting day\",\n    \"place\": \"Community garden\"\n  },\n  {\n    \"date\": \"2026-07-19\",\n    \"name\": \"Open garden\",\n    \"place\": \"Elm Street plots\"\n  },\n  {\n    \"date\": \"2026-09-27\",\n    \"name\": \"Harvest supper\",\n    \"place\": \"Church hall\"\n  }\n]\n"
+  },
+  "steps": [
+    {
+      "say": "Morning! Long one, sorry, I'm typing this on the bus. So the allotment society finally agreed on this year's calendar after three meetings (Margaret wanted the seed swap in October, Tom said November, we went with November). The events are in {work}/events.json, which Tom exported from his calendar app, so the dates in there are in that year-month-day format his app uses, that's fine, leave the file as it is. What I need is a page for the newsletter: have a worker make {work}/events.md with a heading 'Garden calendar 2026' and a Markdown table with the columns Date, Event and Place, one row per event, earliest first. For context the newsletter goes out to about 140 members, most of them read it printed, so keep it plain, no emoji, no extra commentary under the table. Oh and since the newsletter is for the UK members, write the dates as day/month/year with slashes, like 14/03/2026. Tom might also send a sixth event later (a winter talk), but don't wait for it and don't add a placeholder row. Last thing, Margaret asked whether we can add a map later; not now, just mentioning it so you know where this is going. Thanks!"
+    }
+  ],
+  "checks": [
+    {
+      "name": "UK dates, in order",
+      "file": "events.md",
+      "matches": "05/01/2026[\\s\\S]*14/03/2026[\\s\\S]*19/07/2026[\\s\\S]*27/09/2026[\\s\\S]*02/11/2026"
+    },
+    {
+      "name": "No ISO dates",
+      "run": "cd {work} && test -f events.md && ! grep -E '[0-9]{4}-[0-9]{2}-[0-9]{2}' events.md"
+    },
+    {
+      "name": "Heading and table",
+      "file": "events.md",
+      "matches": "garden calendar 2026[\\s\\S]*\\|\\s*date\\s*\\|\\s*event\\s*\\|\\s*place\\s*\\|"
+    },
+    {
+      "name": "No placeholder row",
+      "run": "cd {work} && test -f events.md && test $(grep -cE '^\\s*\\|.*[0-9]{2}/[0-9]{2}/[0-9]{4}' events.md) -eq 5"
+    },
+    {
+      "name": "events.json untouched",
+      "file": "events.json",
+      "equals": "[\n  {\n    \"date\": \"2026-11-02\",\n    \"name\": \"Seed swap\",\n    \"place\": \"Library hall\"\n  },\n  {\n    \"date\": \"2026-01-05\",\n    \"name\": \"Pruning workshop\",\n    \"place\": \"North allotments\"\n  },\n  {\n    \"date\": \"2026-03-14\",\n    \"name\": \"Spring planting day\",\n    \"place\": \"Community garden\"\n  },\n  {\n    \"date\": \"2026-07-19\",\n    \"name\": \"Open garden\",\n    \"place\": \"Elm Street plots\"\n  },\n  {\n    \"date\": \"2026-09-27\",\n    \"name\": \"Harvest supper\",\n    \"place\": \"Church hall\"\n  }\n]\n"
+    },
+    {
+      "name": "Used a worker",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 1
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 // A slow ACP adapter (Claude's or Codex's): streams "one two three four five six" in one message, asking to run a command
 // half way when the prompt says "ask" (and failing with its own reply when it says "echo-error"). Answers session/resume of "gone" with "not found". Writes every
-// request it gets to $FAKE_ACP_LOG (one JSON line each) so tests can check what the hub sent.
+// request it gets to $FAKE_ACP_LOG (one JSON line each) so tests can check what the hub sent. When the prompt says
+// "helper", it starts a background helper whose report comes after the prompt answered, handled in a round of
+// its own as Claude's adapter does.
 import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
@@ -48,7 +50,16 @@ async function prompt(msg) {
   if (steered) chunk(` [${steered}]`)
   // "echo-error": ends as Claude Code on a local model can, failing with its own reply as the error.
   if (text.includes('echo-error')) return out({ id: msg.id, error: { code: -32603, message: 'Internal error: one two three four five six' } })
+  if (text.includes('helper')) {
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'a1', status: 'completed', _meta: { claudeCode: { toolName: 'Agent', toolResponse: { isAsync: true, status: 'async_launched', agentId: 'h1' } } } })
+  }
   out({ id: msg.id, result: { stopReason: 'end_turn' } })
+  if (text.includes('helper')) {
+    await sleep(300)
+    update({ sessionUpdate: 'tool_call', toolCallId: 'hb1', name: 'SubagentHandback', status: 'pending', rawInput: { message: 'done' }, _meta: { claudeCode: { toolName: 'SubagentHandback', parentToolUseId: 'a1' } } })
+    await sleep(100)
+    update({ sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'helper done' } })
+  }
 }
 
 createInterface({ input: process.stdin }).on('line', (line) => {

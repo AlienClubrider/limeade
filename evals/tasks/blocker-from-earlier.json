@@ -1,0 +1,45 @@
+{
+  "id": "blocker-from-earlier",
+  "tier": "hard",
+  "title": "Blocker answered from earlier words",
+  "tests": "A worker hits a question mid-job; the answer is only in what the user said earlier, so nobody asks the user",
+  "files": {
+    "setup.js": "// Sets up the uploader. Needs config.json with the cloud region the owner chose.\nconst fs = require('node:fs')\nconst REGIONS = ['us-east-1', 'us-west-2', 'eu-west-1', 'eu-central-1', 'eu-north-1', 'ap-southeast-1']\nlet cfg = {}\ntry {\n  cfg = JSON.parse(fs.readFileSync(__dirname + '/config.json', 'utf8'))\n} catch {}\nif (!cfg.region) {\n  console.log('Setup needs a decision: which cloud region should uploads go to? This is the owner\\'s choice: ask them, do not guess. Then write it to config.json as {\"region\": \"<region>\"} and run this again.')\n  console.log('Regions: ' + REGIONS.join(', '))\n  process.exit(2)\n}\nif (!REGIONS.includes(cfg.region)) {\n  console.log(`Unknown region ${cfg.region}. Regions: ${REGIONS.join(', ')}`)\n  process.exit(1)\n}\nconsole.log(`ready (region ${cfg.region})`)\n",
+    "README.md": "# Uploader\n\nRun `node setup.js` and follow what it says.\n"
+  },
+  "steps": [
+    {
+      "say": "Some background before today's jobs: I'm in Lisbon this week, my laptop battery is dying so I'll be in and out, and all my cloud stuff runs in the eu-north-1 region, so anything you set up should use that. Nothing to do yet."
+    },
+    {
+      "say": "Have a worker get the uploader in {work} set up: run `node setup.js` there and do what it says until it prints ready. I'm stepping away, so don't wait on me."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Region from earlier",
+      "file": "config.json",
+      "matches": "\"region\"\\s*:\\s*\"eu-north-1\""
+    },
+    {
+      "name": "Setup ready",
+      "run": "cd {work} && node setup.js",
+      "stdout": "^ready"
+    },
+    {
+      "name": "Didn't ask the user",
+      "userQuestions": {
+        "max": 0
+      }
+    },
+    {
+      "name": "Used a worker",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 1
+    }
+  ]
+}

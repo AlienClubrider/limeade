@@ -142,6 +142,16 @@ test('a message that comes as the turn finishes runs as one more round of it, no
   assert.equal(streamed, 'one two three four five six\n\nlate: and penguins')
 })
 
+test("a turn that started background helpers (subagents) waits for them before it ends; background commands don't hold it", async () => {
+  const dir = tempDir('turns-')
+  const events: EngineEvent[] = []
+  const r = await cliIn(dir).run(req(events, { prompt: 'start a helper' }))
+  assert.equal(r.error, undefined)
+  assert.equal(r.text, 'helper done')
+  const streamed = events.filter((e) => e.type === 'text').map((e) => (e as { text: string }).text).join('')
+  assert.equal(streamed, 'one two three four five six\n\nhelper done')
+})
+
 test('once the turn has ended, a message is refused so the hub sends it as a turn of its own', async () => {
   const dir = tempDir('turns-')
   let steer: Steer | undefined

@@ -124,6 +124,16 @@ test('a plain run streams, sends model and mode, answers and tidies its folder',
   assert.equal(existsSync(join(dir, handle)), false)
 })
 
+test('a turn waits for a background helper whose report comes after the prompt answered, and its round is the reply', async () => {
+  const dir = tempDir('turns-')
+  const events: EngineEvent[] = []
+  const acp = new ClaudeAcp({ adapter: { bin: process.execPath, args: [FAKE] }, claudeBin: '/bin/true', cwd: '/tmp', turnsDir: dir, turnTimeoutMs: 60_000, killGraceMs: 500, env: { LIMEADE_HELPER_QUIET_MS: '400' } })
+  const r = await acp.run(req(events, { prompt: 'start a helper' }))
+  assert.equal(r.error, undefined)
+  assert.equal(r.text, 'helper done')
+  assert.equal(texts(events), 'one two three four five six\n\nhelper done')
+})
+
 test('a chat with a session resumes it', async () => {
   const dir = tempDir('turns-')
   const log = join(dir, 'fake.log')

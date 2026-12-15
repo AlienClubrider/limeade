@@ -36,6 +36,8 @@ export interface RunnerDeps {
   log?: (line: string) => void
   /** Seconds of nothing happening before a step counts as finished. */
   quietSecs?: number
+  /** Minutes any one run may take, when lower than its task's own cap (to keep a slow model's suite short). */
+  capMin?: number
 }
 
 export interface RunResult {
@@ -45,6 +47,7 @@ export interface RunResult {
   file: string
 }
 
+const WAITING = ['needs-decision', 'blocked', 'paused']
 const RATE_LIMIT = /rate.?limit|usage limit|limit reached|too many requests|\b429\b|overloaded/i
 
 export class EvalRunner {
@@ -71,7 +74,7 @@ export class EvalRunner {
     for (const [i, cell] of cells.entries()) {
       if (this.stopped) return { results, stoppedBy: 'stopped' }
       const task = tasks.get(cell.task)!
-      this.log(`[${i + 1}/${cells.length}] ${cell.task} · ${cell.model} · ${cell.mode}${cell.instructions ? ` · ${cell.instructions}` : ''}`)
+      this.log(`[${i + 1}/${cells.length}] ${cell.task} · ${cell.model} · ${cell.mode}${cell.instructions ? ` · ${cell.instructions}` : ''}${cell.repeat ? ` · #${cell.repeat}` : ''}`)
       const r = await this.one(suite, task, cell)
       results.push(r)
       this.log(`  ${r.row.pass ? 'PASS' : 'FAIL'} ${Math.round(r.row.score * 100)}% in ${Math.round(r.row.durationMs / 1000)} s` +
@@ -84,7 +87,8 @@ export class EvalRunner {
   async one(suite: string, task: EvalTask, cell: Cell): Promise<RunResult> {
     const hub = this.d.hub(cell.instructions)
     const start = this.now()
-    const deadline = start + (task.capMin ?? CAP_MIN[task.tier]) * 60_000
+    const cap = Math.min(task.capMin ?? CAP_MIN[task.tier], this.d.capMin ?? Infinity)
+    const deadline = start + cap * 60_000
     const checks = checksFor(task, cell.mode)
     const said: string[] = []
     let prompts = 0
@@ -106,15 +110,20 @@ export class EvalRunner {
       }
       if (cell.mode === 'assistant') await hub.api('PATCH', '/chats/assistant', { model: cell.model })
       else chatId = (await hub.api<{ id: string }>('POST', '/chats', { model: cell.model, where: { folder: hub.work } })).id
-      for (const step of stepsFor(task, cell.mode)) {
+      const steps = stepsFor(task, cell.mode)
+      for (const [i, step] of steps.entries()) {
+        const last = i === steps.length - 1
         if ('swap' in step) {
           await hub.api('POST', '/chats/assistant/new-session')
-          continue
+          if (!last) continue
+        } else {
+          const text = fill(step.say, hub.work)
+          said.push(text)
+          await hub.api('POST', `/chats/${chatId}/messages`, { text })
         }
-        const text = fill(step.say, hub.work)
-        said.push(text)
-        await hub.api('POST', `/chats/${chatId}/messages`, { text })
-        const s = await this.settle(hub, chatId, deadline)
+        // The last step always waits for everything; a "turn" step only for the chat's own turn.
+        const turnOnly = 'say' in step && step.wait === 'turn' && !last
+        const s = await this.settle(hub, chatId, deadline, turnOnly)
         prompts += s.prompts
         if (s.end !== 'settled') {
           end = s.end
@@ -133,7 +142,13 @@ export class EvalRunner {
     const runs: Observation['runs'] = {}
     let openWorkers = 0
     try {
-      openWorkers = (await hub.api<{ workers: unknown[] }>('GET', '/workers')).workers.length
+      // A worker waiting on an answer (its last report blocked, needs-decision or paused) is open on purpose;
+      // only finished ones count.
+      for (const w of (await hub.api<{ workers: { id: string; state?: string }[] }>('GET', '/workers')).workers) {
+        if (w.state === 'needs') continue
+        const last = (await hub.api<{ lines?: { state: string }[] }>('GET', `/workers/${w.id}`).catch(() => null))?.lines?.at(-1)?.state
+        if (!last || !WAITING.includes(last)) openWorkers++
+      }
     } catch {}
     for (const f of p.files) files[f] = hub.readWorkFile(f)
     for (const r of p.runs) runs[r] = hub.run(r)
@@ -154,7 +169,7 @@ export class EvalRunner {
     const totals = hub.totals()
     const scored = score(checks, obs, hub.work)
     const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals })
-    const name = `${task.id}--${row.combo.replace(/[^a-z0-9]+/gi, '-')}`
+    const name = `${task.id}--${row.combo.replace(/[^a-z0-9]+/gi, '-')}${cell.repeat ? `--r${cell.repeat}` : ''}`
     const record = { row, scored, cell, said, transcript, obs: { ...obs, work: hub.work }, hubLog: hub.hubLog().slice(-20_000) }
     // Diagnosis copy of the whole throwaway hub (sessions, traces, fleet) when asked for.
     if (process.env.EVAL_KEEP_DIR) {
@@ -173,8 +188,9 @@ export class EvalRunner {
    * Waits until nothing is happening: the chat's turn and queue empty, no worker working, for `quietSecs`.
    * Every permission prompt is answered no (and counted). A rate-limit error ends it at once.
    */
-  private async settle(hub: RunHub, chatId: string, deadline: number): Promise<{ end: Observation['end']; prompts: number; error?: string }> {
-    const quietMs = (this.d.quietSecs ?? 20) * 1000
+  private async settle(hub: RunHub, chatId: string, deadline: number, turnOnly = false): Promise<{ end: Observation['end']; prompts: number; error?: string }> {
+    // Waiting for the turn alone needs only a short quiet (the turn has ended; nothing else counts).
+    const quietMs = turnOnly ? 5000 : (this.d.quietSecs ?? 20) * 1000
     let quietSince: number | null = null
     let prompts = 0
     let seenErrors = 0
@@ -189,7 +205,7 @@ export class EvalRunner {
       for (const e of errors.slice(seenErrors)) if (RATE_LIMIT.test(e.text)) return { end: 'rate-limited', prompts, error: e.text.slice(0, 300) }
       seenErrors = errors.length
       const workers = (await hub.api<{ workers: { state: string }[] }>('GET', '/workers')).workers
-      const busy = chat.busy || !!chat.waiting?.length || workers.some((w) => w.state === 'working')
+      const busy = chat.busy || !!chat.waiting?.length || (!turnOnly && workers.some((w) => w.state === 'working'))
       if (busy) quietSince = null
       else if (quietSince === null) quietSince = this.now()
       else if (this.now() - quietSince >= quietMs) return { end: 'settled', prompts }

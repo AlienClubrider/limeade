@@ -445,7 +445,7 @@ test('worker_start: an unknown role starts it with none and says so; a refused s
     const a = (name: string, args: Record<string, unknown> = {}) => t.cp.call(A, name, args)
     const started = await a('worker_start', { role: 'nobody', title: 'Pages', folder: '/h/dev/site', brief: 'Make two pages' })
     assert.ok(!started.isError)
-    assert.match(text(started), /^Started pages \(.*There's no role named nobody, so it runs with no role\./)
+    assert.match(text(started), /^Started pages \(.*There's no worker role named nobody, so it runs with no role\./)
     const refused = await a('worker_start', { role: '-', title: 'Pages', folder: 'site', brief: 'x' })
     assert.equal(refused.isError, true)
     assert.match(text(refused), /^NOT STARTED: folder must be a full path .*No worker is running and nothing was done\./)
