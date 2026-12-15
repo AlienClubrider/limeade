@@ -3,7 +3,7 @@
 // a rate limit (the Claude subscription is shared with the live Assistant), never retries.
 
 import {
-  checksFor, evalRow, fill, firstReplySecs, isRival, judgePrompt, JUDGE_SYSTEM, parseVerdict, probes, score, stepsFor,
+  checksFor, evalRow, fill, firstReplySecs, isRival, judgePrompt, threadEvents, JUDGE_SYSTEM, parseVerdict, probes, score, stepsFor,
   type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored,
 } from '../domain/evals.ts'
 import { CAP_MIN } from '../domain/evals.ts'
@@ -189,9 +189,10 @@ export class EvalRunner {
     const mine = transcript.filter((m) => m.role === 'assistant' && m.text.trim())
     const replies = mine.map((m) => m.text)
     const replyAt = mine.map((m) => Date.parse(m.at) || 0)
+    const events = threadEvents(transcript)
     const records = hub.workerRecords()
     const obs = this.observe(checks, hub, {
-      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt,
+      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt, events,
       proofs: records.proofs, end, ...(error ? { error } : {}),
     })
     await this.judgeAll(checks, obs, said)
@@ -260,7 +261,7 @@ export class EvalRunner {
     for (const c of checks) {
       if (!('judge' in c)) continue
       try {
-        obs.judged[c.name] = parseVerdict(await this.d.judge(JUDGE_SYSTEM, judgePrompt(c.judge, said, obs.replies, obs.sentAt && obs.replyAt ? { sentAt: obs.sentAt, replyAt: obs.replyAt } : undefined)))
+        obs.judged[c.name] = parseVerdict(await this.d.judge(JUDGE_SYSTEM, judgePrompt(c.judge, said, obs.replies, obs.sentAt && obs.replyAt ? { sentAt: obs.sentAt, replyAt: obs.replyAt, ...(obs.events ? { events: obs.events } : {}) } : undefined)))
       } catch (err) {
         obs.judged[c.name] = { pass: false, why: `judge failed: ${(err as Error).message}` }
       }

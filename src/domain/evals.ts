@@ -256,6 +256,8 @@ export interface Observation {
   /** Timed runs: when each message was said and when each reply came (epoch ms, parallel to `replies`). */
   sentAt?: number[]
   replyAt?: number[]
+  /** Timed runs: the event lines the user saw in the thread (a worker's report or done), with when they came (epoch ms). */
+  events?: { at: number; text: string }[]
   /** Per worker that called done: how many of its checks passed. */
   proofs: { worker: string; passing: number }[]
   /** Judge verdicts by check name. */
@@ -369,14 +371,25 @@ export const JUDGE_SYSTEM = [
   'Answer with JSON only: {"pass": true|false, "why": "<one short sentence>"}.',
 ].join(' ')
 
-export function judgePrompt(rubric: string, said: readonly string[], replies: readonly string[], times?: { sentAt: readonly number[]; replyAt: readonly number[] }): string {
+export function judgePrompt(
+  rubric: string,
+  said: readonly string[],
+  replies: readonly string[],
+  times?: { sentAt: readonly number[]; replyAt: readonly number[]; events?: readonly { at: number; text: string }[] },
+): string {
   if (times && times.sentAt.length === said.length && times.replyAt.length === replies.length) {
     // A timed (busy-day) run: one conversation in the order it happened, so "the reply to message 6" means something.
+    // Worker events go in too: a status reply right after a worker's done line is only checkable with that line.
+    const events = times.events ?? []
     const lines = [
       ...said.map((s, i) => ({ t: times.sentAt[i]!, o: 0, text: `[User, message ${i + 1}] ${s}` })),
-      ...replies.map((s, i) => ({ t: times.replyAt[i]!, o: 1, text: `[Assistant] ${s.slice(0, 4000)}` })),
+      ...events.map((e) => ({ t: e.at, o: 1, text: `[Worker event] ${e.text.slice(0, 1000)}` })),
+      ...replies.map((s, i) => ({ t: times.replyAt[i]!, o: 2, text: `[Assistant] ${s.slice(0, 4000)}` })),
     ].sort((a, b) => a.t - b.t || a.o - b.o)
-    return [`Rubric: ${rubric}`, '', 'The conversation, in the order it happened (the user did not wait for replies):', ...lines.map((l) => l.text)].join('\n')
+    const head = events.length
+      ? 'The conversation, in the order it happened (the user did not wait for replies; [Worker event] lines are worker updates the user also saw in the thread):'
+      : 'The conversation, in the order it happened (the user did not wait for replies):'
+    return [`Rubric: ${rubric}`, '', head, ...lines.map((l) => l.text)].join('\n')
   }
   return [
     `Rubric: ${rubric}`,
@@ -474,6 +487,11 @@ export function parseRow(raw: unknown): EvalRow {
 export const isTimed = (steps: readonly EvalStep[]): boolean => steps.some((s) => 'say' in s && s.afterSecs !== undefined)
 
 /** Seconds from each message to the first reply after it (null: none came). */
+/** The worker events (report and done lines, source fleet) in a chat's transcript, for the timed judge. */
+export function threadEvents(transcript: readonly { role: string; source?: string; at: string; text: string }[]): { at: number; text: string }[] {
+  return transcript.filter((m) => m.role === 'event' && m.source === 'fleet' && m.text.trim()).map((m) => ({ at: Date.parse(m.at) || 0, text: m.text }))
+}
+
 export function firstReplySecs(sentAt: readonly number[], replyAt: readonly number[]): (number | null)[] {
   return sentAt.map((t) => {
     const r = replyAt.filter((x) => x >= t).sort((a, b) => a - b)[0]

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
-  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError, isTimed, firstReplySecs,
+  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError, isTimed, firstReplySecs, judgePrompt, threadEvents,
   type EvalCheck, type EvalTask, type Observation,
 } from '../src/domain/evals.ts'
 import { EvalRunner, type RunHub } from '../src/app/evals.ts'
@@ -497,4 +497,30 @@ test('eval rivals: token counts come from Claude Code session files inside the r
   const r = claudeTokens(d, Date.parse('2026-12-15T09:00:00Z'), Date.parse('2026-12-15T11:00:00Z'))
   assert.deepEqual(r, { tokensIn: 11, tokensOut: 2, llmCalls: 1 })
   rmSync(d, { recursive: true, force: true })
+})
+
+test('evals: the timed judge sees worker events in order, so a status after a worker finished can be checked', () => {
+  const transcript = [
+    { role: 'user', source: 'chat', at: '2026-12-15T12:00:00.000Z', text: 'build it' },
+    { role: 'assistant', source: 'chat', at: '2026-12-15T12:00:10.000Z', text: 'Started a worker.' },
+    { role: 'event', source: 'system', at: '2026-12-15T12:00:20.000Z', text: 'New conversation started' },
+    { role: 'event', source: 'fleet', at: '2026-12-15T12:02:17.000Z', text: 'Build it · worker started by the Assistant: done' },
+    { role: 'user', source: 'chat', at: '2026-12-15T12:02:22.000Z', text: "What's running?" },
+    { role: 'assistant', source: 'fleet', at: '2026-12-15T12:02:24.000Z', text: 'Nothing; it is done.' },
+  ]
+  const events = threadEvents(transcript)
+  assert.deepEqual(events, [{ at: Date.parse('2026-12-15T12:02:17.000Z'), text: 'Build it · worker started by the Assistant: done' }])
+  const t = (i: number) => Date.parse(transcript[i]!.at)
+  const p = judgePrompt('status is true', ['build it', "What's running?"], ['Started a worker.', 'Nothing; it is done.'], { sentAt: [t(0), t(4)], replyAt: [t(1), t(5)], events })
+  const lines = p.split('\n').filter((l) => l.startsWith('['))
+  assert.deepEqual(lines, [
+    '[User, message 1] build it',
+    '[Assistant] Started a worker.',
+    '[Worker event] Build it · worker started by the Assistant: done',
+    "[User, message 2] What's running?",
+    '[Assistant] Nothing; it is done.',
+  ])
+  assert.match(p, /worker updates the user also saw/)
+  // Without events the prompt is what it was.
+  assert.doesNotMatch(judgePrompt('r', ['a'], ['b'], { sentAt: [1], replyAt: [2] }), /Worker event|worker updates/)
 })

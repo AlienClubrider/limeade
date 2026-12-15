@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readTokenFile } from '../src/domain/claude-health.ts'
-import { checksFor, JUDGE_SYSTEM, judgePrompt, parseTask, parseVerdict, score, type Observation } from '../src/domain/evals.ts'
+import { checksFor, JUDGE_SYSTEM, judgePrompt, parseTask, parseVerdict, score, threadEvents, type Observation } from '../src/domain/evals.ts'
 
 // The same long-lived sign-in `limeade evals run` uses.
 const configDir = () => process.env.LIMEADE_CONFIG || join(homedir(), '.config/limeade')
@@ -44,13 +44,14 @@ for (const f of process.argv.slice(2)) {
     const mine = r.transcript.filter((m: any) => m.role === 'assistant' && m.text.trim())
     obs.replies = mine.map((m: any) => m.text)
     obs.replyAt = mine.map((m: any) => Date.parse(m.at) || 0)
+    obs.events = threadEvents(r.transcript)
   }
   const checks = checksFor(task, r.cell.mode)
   obs.judged = {}
   for (const c of checks) {
     if (!('judge' in c)) continue
     // Reply times of 0 (a record from before Infinitary's were read) can't be placed in the conversation.
-    const times = obs.sentAt && obs.replyAt && !obs.replyAt.includes(0) ? { sentAt: obs.sentAt, replyAt: obs.replyAt } : undefined
+    const times = obs.sentAt && obs.replyAt && !obs.replyAt.includes(0) ? { sentAt: obs.sentAt, replyAt: obs.replyAt, events: obs.events ?? [] } : undefined
     if (process.env.KEEP_JUDGED && r.obs.judged?.[c.name]) {
       obs.judged[c.name] = r.obs.judged[c.name]
       continue
