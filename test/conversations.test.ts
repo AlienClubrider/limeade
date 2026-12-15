@@ -1374,6 +1374,8 @@ test("with the control plane, a worker's session gets its own limeade server and
   assert.match(WORKER_NOTE, /Only if you have no limeade tools, report with `fleet status/)
   assert.doesNotMatch(WORKER_NOTE + WORKER_CLI_NOTE, /fleet (start|wait|show|stop)/)
   assert.match(WORKER_NOTE, /You can't start, steer or stop other workers/)
+  // A new change keeps the earlier ones, on every runtime.
+  for (const note of [WORKER_NOTE, WORKER_CLI_NOTE]) assert.match(note, /never undo, restore or rewrite away earlier changes/)
   // The token is in the server entry only: never in the brief, the note or the environment.
   assert.doesNotMatch(call.prompt + call.appendSystemPrompt + JSON.stringify(call.env), /tok-/)
 })

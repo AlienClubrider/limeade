@@ -77,3 +77,11 @@ export function outsideSet(set: RoleToolSet, stepTool: string): string | null {
   if (!BUILTIN_STEPS.has(stepTool) || allowsBuiltin(set, stepTool)) return null
   return `${stepTool} isn't one of this role's tools`
 }
+
+/**
+ * What an agent is told after Limeade refuses one of its calls (a bare reject reads as "the user said no"):
+ * what and why, not to retry it another way, and to say so plainly instead of promising to do it.
+ */
+export function refusalNote(why: string | undefined): string {
+  return `(From Limeade: that call was refused before it ran because ${why ?? "it's outside this role's tools"}. Don't retry it or work around it. Say plainly in your reply what was refused and why, and carry on with the rest of the job without it.)`
+}

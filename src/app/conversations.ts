@@ -119,6 +119,8 @@ const WORKER_JOB = "You are a worker: the user's Assistant started you for one j
 const WORKER_WAITS = [
   'Nothing wakes you once your turn ends: wait for anything you start (a build, a deploy, CI) in the foreground before you end it, never leave it running in the background.',
   "You can't start, steer or stop other workers; if the job needs more hands or a different worker, say so with your report.",
+  // Codex on UI work kept dropping earlier edits when a new change came in: each change builds on the last.
+  'Each change adds on to the work so far: edit the files as they are now, change only what was asked, and never undo, restore or rewrite away earlier changes (yours or anyone\'s) unless told to.',
 ]
 
 /** Told to every worker the hub runs with Limeade's own tools (the control plane), on top of its persona. */

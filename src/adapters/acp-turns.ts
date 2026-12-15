@@ -11,6 +11,7 @@ import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { errorIsReply, stepFor, type Step } from '../domain/chat.ts'
+import { refusalNote } from '../domain/role-tools.ts'
 import type { AgentInputId } from '../domain/steering.ts'
 import { tokenAside } from '../domain/agent-mcp.ts'
 import type { ApprovalDecision, ApprovalRequest, CallTokens, EngineEvent, SteerMessage, TraceSignal, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
@@ -453,7 +454,11 @@ export class AcpTurns implements TurnEngine {
           const kinds = own.verdict === 'allow' ? ['allow_once'] : ['reject_once', 'reject_always']
           const pick = options.find((o) => kinds.includes(o.kind ?? ''))
           reply(pick ? { outcome: { outcome: 'selected', optionId: pick.optionId } } : { outcome: { outcome: 'cancelled' } })
-          if (own.verdict === 'refuse') req.onEvent({ type: 'step', step: stepFor('Refused', { description: own.why ?? 'outside the role' }) })
+          if (own.verdict === 'refuse') {
+            req.onEvent({ type: 'step', step: stepFor('Refused', { description: own.why ?? 'outside the role' }) })
+            // A bare reject reads to the agent as "the user said no", with no reason: it's told what and why.
+            if (protocol ? negotiated : this.agent.steering !== false) write({ keeper: 'steer', text: refusalNote(own.why) })
+          }
           return
         }
         req.onEvent({

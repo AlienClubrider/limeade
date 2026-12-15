@@ -149,7 +149,8 @@ test("a role missing one of Codex's jobs: Codex asks (read-only) and Limeade ans
   const noBash = roleToolSet('---\ntools: Read, Edit, Grep\n---\n', { noSubagents: false })
   const events: EngineEvent[] = []
   const r = await codexIn(dir, log).run(req(events, { prompt: 'ask', cwd: dir, mode: 'auto', toolSet: noBash }))
-  assert.equal(r.text, 'one two three four five six (reject)')
+  // Refused, then told what and why (a bare reject reads as "the user said no").
+  assert.match(r.text, /^one two three four five six \(reject\) \[\(From Limeade: that call was refused before it ran because Bash isn't one of this role's tools\. Don't retry it/)
   assert.ok(!events.some((e) => e.type === 'approval'))
   assert.ok(events.some((e) => e.type === 'step' && e.step.tool === 'Refused'))
   assert.equal(sent(log).find((m) => m.method === 'session/set_mode')!.params.modeId, 'read-only')
