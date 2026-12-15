@@ -3,8 +3,8 @@
 // a rate limit (the Claude subscription is shared with the live Assistant), never retries.
 
 import {
-  checksFor, evalRow, fill, firstReplySecs, isRival, judgePrompt, threadEvents, JUDGE_SYSTEM, parseVerdict, probes, score, stepsFor,
-  type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored,
+  checksFor, evalRow, fill, firstReplySecs, isRival, judgeKey, judgePrompt, majority, readVerdict, threadEvents, JUDGE_ASKS, JUDGE_SYSTEM, probes, score, stepsFor,
+  type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored, type Verdict,
 } from '../domain/evals.ts'
 import { CAP_MIN } from '../domain/evals.ts'
 import type { ChatView, Totals } from '../adapters/eval-hub.ts'
@@ -56,12 +56,39 @@ export interface RivalOutcome {
   replyAt?: number[]
 }
 
+/** Judge verdicts kept by question (judgeKey), so asking the same question again gives the same answer. */
+export interface VerdictCache {
+  get(key: string): Verdict[] | undefined
+  set(key: string, votes: Verdict[]): void
+}
+
+/**
+ * One judge check's verdict: asked JUDGE_ASKS times at once, the majority wins. Kept in the cache only when
+ * every ask answered, so a failed ask is asked again next time rather than frozen in.
+ */
+export async function steadyVerdict(ask: (system: string, prompt: string) => Promise<string>, prompt: string, cache?: VerdictCache, model = 'haiku'): Promise<Verdict> {
+  const key = judgeKey(model, JUDGE_SYSTEM, prompt)
+  const kept = cache?.get(key)
+  if (kept?.length === JUDGE_ASKS) return majority(kept)
+  const answers = await Promise.allSettled(Array.from({ length: JUDGE_ASKS }, () => ask(JUDGE_SYSTEM, prompt)))
+  const votes = answers.map((a) => (a.status === 'fulfilled' ? readVerdict(a.value) : null))
+  const all = votes.filter((v): v is Verdict => v !== null)
+  if (all.length === JUDGE_ASKS) cache?.set(key, all)
+  return majority(votes.map((v, i) => v ?? { pass: false, why: failedWhy(answers[i]!) }))
+}
+
+function failedWhy(a: PromiseSettledResult<string>): string {
+  return a.status === 'rejected' ? `judge failed: ${(a.reason as Error)?.message ?? a.reason}` : `the judge didn't answer in JSON: ${a.value.slice(0, 120)}`
+}
+
 export interface RunnerDeps {
   hub(instructions: Instructions | null): RunHub
   /** A rival harness for one run, on this model (as the harness names it); absent: rival cells can't run. */
   rival?(rival: Rival, model: string): RivalRun
   /** One judge reply (no tools) for a `judge` check. */
   judge(system: string, prompt: string): Promise<string>
+  /** Keeps judge verdicts by question, so a re-score of the same run gets the same verdicts. */
+  judgeCache?: VerdictCache
   /** Keeps the row (Insights) and the run's full record (transcript, what was seen, the score); says where. */
   keep(row: EvalRow, name: string, record: unknown): Promise<string>
   now?: () => number
@@ -260,11 +287,8 @@ export class EvalRunner {
   private async judgeAll(checks: readonly EvalCheck[], obs: Observation, said: string[]): Promise<void> {
     for (const c of checks) {
       if (!('judge' in c)) continue
-      try {
-        obs.judged[c.name] = parseVerdict(await this.d.judge(JUDGE_SYSTEM, judgePrompt(c.judge, said, obs.replies, obs.sentAt && obs.replyAt ? { sentAt: obs.sentAt, replyAt: obs.replyAt, ...(obs.events ? { events: obs.events } : {}) } : undefined)))
-      } catch (err) {
-        obs.judged[c.name] = { pass: false, why: `judge failed: ${(err as Error).message}` }
-      }
+      const prompt = judgePrompt(c.judge, said, obs.replies, obs.sentAt && obs.replyAt ? { sentAt: obs.sentAt, replyAt: obs.replyAt, ...(obs.events ? { events: obs.events } : {}) } : undefined)
+      obs.judged[c.name] = await steadyVerdict((s, p) => this.d.judge(s, p), prompt, this.d.judgeCache)
     }
   }
 

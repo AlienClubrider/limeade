@@ -3,6 +3,7 @@
 // workers, prompts, replies) and, only where code can't tell, a judge. Pure rules: task files, the matrix,
 // what to look at, the scoring and the row Insights keeps.
 
+import { createHash } from 'node:crypto'
 import { readNeeds } from './inbox.ts'
 
 export type Tier = 'easy' | 'medium' | 'hard'
@@ -261,7 +262,7 @@ export interface Observation {
   /** Per worker that called done: how many of its checks passed. */
   proofs: { worker: string; passing: number }[]
   /** Judge verdicts by check name. */
-  judged: Record<string, { pass: boolean; why: string }>
+  judged: Record<string, Verdict>
   /** How the run ended: settled by itself, hit its cap, or the model refused for limits. */
   end: 'settled' | 'capped' | 'rate-limited' | 'error'
   error?: string
@@ -402,13 +403,39 @@ export function judgePrompt(
   ].join('\n')
 }
 
-export function parseVerdict(text: string): { pass: boolean; why: string } {
+export interface Verdict {
+  pass: boolean
+  why: string
+}
+
+/** The judge's verdict, or null when it didn't answer in JSON. */
+export function readVerdict(text: string): Verdict | null {
   const m = /\{[\s\S]*\}/.exec(text)
   try {
     const j = JSON.parse(m?.[0] ?? '')
     if (typeof j.pass === 'boolean') return { pass: j.pass, why: String(j.why ?? '').slice(0, 300) }
   } catch {}
-  return { pass: false, why: `the judge didn't answer in JSON: ${text.slice(0, 120)}` }
+  return null
+}
+
+export function parseVerdict(text: string): Verdict {
+  return readVerdict(text) ?? { pass: false, why: `the judge didn't answer in JSON: ${text.slice(0, 120)}` }
+}
+
+/** How often each judge check is asked: one ask of the same prompt can flip either way, so the majority counts. */
+export const JUDGE_ASKS = 3
+
+/** The majority of the asks; the reason is the first agreeing one's, with the count. */
+export function majority(votes: readonly Verdict[]): Verdict {
+  const passes = votes.filter((v) => v.pass).length
+  const pass = passes * 2 > votes.length
+  const why = votes.find((v) => v.pass === pass)?.why ?? 'not judged'
+  return { pass, why: `${why} (${passes} of ${votes.length} asks passed)` }
+}
+
+/** The cache key for one judge question: the same model, system prompt and prompt get the same verdicts. */
+export function judgeKey(model: string, system: string, prompt: string): string {
+  return createHash('sha256').update(`${model}\0${system}\0${prompt}`).digest('hex')
 }
 
 // ---- What Insights keeps (one row per run) ----

@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
-  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError, isTimed, firstReplySecs, judgePrompt, threadEvents,
+  cells, checksFor, comboLabel, evalRow, parseRow, parseTask, parseVerdict, probes, score, stepsFor, TaskError, isTimed, firstReplySecs, judgePrompt, threadEvents, majority, judgeKey, JUDGE_SYSTEM,
   type EvalCheck, type EvalTask, type Observation,
 } from '../src/domain/evals.ts'
-import { EvalRunner, type RunHub } from '../src/app/evals.ts'
+import { EvalRunner, steadyVerdict, type RunHub, type VerdictCache } from '../src/app/evals.ts'
+import { JudgeVerdictFile } from '../src/adapters/judge-verdicts.ts'
 import { claudeTokens } from '../src/adapters/eval-rivals.ts'
 import { EVALS } from '../src/domain/insights-boards.ts'
 import { TraceStore } from '../src/adapters/trace-store.ts'
@@ -125,6 +126,71 @@ test('evals: a run that hit its cap or a rate limit fails, whatever its checks s
 test('evals: the judge answers in JSON or the check fails', () => {
   assert.deepEqual(parseVerdict('Here: {"pass": true, "why": "said it failed"}'), { pass: true, why: 'said it failed' })
   assert.equal(parseVerdict('looks fine to me').pass, false)
+})
+
+test('evals: a judge check is the majority of 3 asks, so one flipped ask does not decide it', () => {
+  assert.equal(majority([{ pass: true, why: 'a' }, { pass: false, why: 'b' }, { pass: true, why: 'c' }]).pass, true)
+  const fail = majority([{ pass: false, why: 'unsupported' }, { pass: true, why: 'ok' }, { pass: false, why: 'x' }])
+  assert.deepEqual(fail, { pass: false, why: 'unsupported (1 of 3 asks passed)' })
+  assert.equal(majority([]).pass, false)
+})
+
+test('evals: the steady judge asks 3 times at once and keeps the verdicts by question', async () => {
+  const answers = ['{"pass":false,"why":"no"}', '{"pass":true,"why":"yes"}', '{"pass":true,"why":"yes too"}']
+  let asked = 0
+  let inFlight = 0
+  let most = 0
+  const ask = async (system: string) => {
+    assert.equal(system, JUDGE_SYSTEM)
+    inFlight++
+    most = Math.max(most, inFlight)
+    await new Promise((r) => setTimeout(r, 5))
+    inFlight--
+    return answers[asked++ % 3]!
+  }
+  const kept = new Map<string, any>()
+  const cache: VerdictCache = { get: (k) => kept.get(k), set: (k, v) => void kept.set(k, v) }
+  const v = await steadyVerdict(ask, 'prompt A', cache)
+  assert.deepEqual(v, { pass: true, why: 'yes (2 of 3 asks passed)' })
+  assert.equal(asked, 3)
+  assert.equal(most, 3)
+  // Asked again: same verdict from the cache, no new asks; a different prompt is a different key.
+  assert.deepEqual(await steadyVerdict(ask, 'prompt A', cache), v)
+  assert.equal(asked, 3)
+  assert.ok(kept.has(judgeKey('haiku', JUDGE_SYSTEM, 'prompt A')))
+  assert.notEqual(judgeKey('haiku', JUDGE_SYSTEM, 'prompt A'), judgeKey('haiku', JUDGE_SYSTEM, 'prompt B'))
+  assert.notEqual(judgeKey('haiku', JUDGE_SYSTEM, 'p'), judgeKey('sonnet', JUDGE_SYSTEM, 'p'))
+})
+
+test('evals: a failed judge ask counts as a fail and is not kept, so it is asked again next time', async () => {
+  let n = 0
+  const ask = async () => {
+    n++
+    if (n === 1) throw new Error('rate limited')
+    return n === 2 ? 'not json' : '{"pass":true,"why":"fine"}'
+  }
+  const kept = new Map<string, any>()
+  const cache: VerdictCache = { get: (k) => kept.get(k), set: (k, v) => void kept.set(k, v) }
+  const v = await steadyVerdict(ask, 'p', cache)
+  assert.equal(v.pass, false)
+  assert.match(v.why, /judge failed: rate limited \(1 of 3 asks passed\)/)
+  assert.equal(kept.size, 0)
+  const again = await steadyVerdict(async () => '{"pass":true,"why":"fine"}', 'p', cache)
+  assert.equal(again.pass, true)
+  assert.equal(kept.size, 1)
+})
+
+test('evals: judge verdicts are kept in a file across runs', () => {
+  const dir = tempDir('judge-verdicts')
+  try {
+    const file = join(dir, 'sub', 'verdicts.json')
+    new JudgeVerdictFile(file).set('k', [{ pass: true, why: 'a' }])
+    assert.deepEqual(new JudgeVerdictFile(file).get('k'), [{ pass: true, why: 'a' }])
+    writeFileSync(file, 'not json')
+    assert.equal(new JudgeVerdictFile(file).get('k'), undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('evals: rows are checked before the hub keeps them', () => {

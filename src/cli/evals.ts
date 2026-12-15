@@ -10,6 +10,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { EvalHub } from '../adapters/eval-hub.ts'
+import { JudgeVerdictFile, judgeVerdictPath } from '../adapters/judge-verdicts.ts'
 import { InfinitaryRun, OpenWorkerRun, OpenWorkerTeamRun } from '../adapters/eval-rivals.ts'
 import { readTokenFile } from '../domain/claude-health.ts'
 import {
@@ -240,6 +241,7 @@ async function main() {
       return new InfinitaryRun({ checkout: flags.infinitary!, driver: join(APP, 'evals', 'rivals', 'infinitary.ts'), claudeToken: token, path: env.PATH ?? '', ...(pin ? { pin } : {}) })
     },
     judge: judge(token),
+    judgeCache: new JudgeVerdictFile(judgeVerdictPath(env)),
     keep: async (row, name, record) => {
       try {
         const r = await hub('POST', '/insights/evals', { row, name, record })

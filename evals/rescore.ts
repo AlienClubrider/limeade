@@ -1,12 +1,16 @@
 // Re-scores busy-day eval records after a rubric or judge-prompt change, without re-running them: the files and
 // commands they saw are kept in each record, so only the judge checks are asked again (with the current task file).
+// Each judge check is asked 3 times and the majority counts; verdicts are kept by question ($LIMEADE_JUDGE_VERDICTS),
+// so re-scoring the same record twice gives the same result.
 // usage: [LIMEADE_CONFIG=<dir>] [KEEP_JUDGED=1] node evals/rescore.ts <record.json>...   (rewrites each record's scored/row.pass; keeps the old score as `scoredBefore`)
 import { readFileSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readTokenFile } from '../src/domain/claude-health.ts'
-import { checksFor, JUDGE_SYSTEM, judgePrompt, parseTask, parseVerdict, score, threadEvents, type Observation } from '../src/domain/evals.ts'
+import { checksFor, JUDGE_SYSTEM, judgePrompt, parseTask, score, threadEvents, type Observation } from '../src/domain/evals.ts'
+import { steadyVerdict } from '../src/app/evals.ts'
+import { JudgeVerdictFile, judgeVerdictPath } from '../src/adapters/judge-verdicts.ts'
 
 // The same long-lived sign-in `limeade evals run` uses.
 const configDir = () => process.env.LIMEADE_CONFIG || join(homedir(), '.config/limeade')
@@ -17,6 +21,7 @@ const token = (() => {
     return process.env.CLAUDE_CODE_OAUTH_TOKEN ?? ''
   }
 })()
+const verdicts = new JudgeVerdictFile(judgeVerdictPath())
 function judge(prompt: string): Promise<string> {
   return new Promise((resolve) => {
     const c = spawn('claude', ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', 'haiku', '--system-prompt', JUDGE_SYSTEM], {
@@ -56,7 +61,7 @@ for (const f of process.argv.slice(2)) {
       obs.judged[c.name] = r.obs.judged[c.name]
       continue
     }
-    obs.judged[c.name] = parseVerdict(await judge(judgePrompt(c.judge, r.said, obs.replies, times)))
+    obs.judged[c.name] = await steadyVerdict((_s, p) => judge(p), judgePrompt(c.judge, r.said, obs.replies, times), verdicts)
   }
   const scored = score(checks, obs, r.obs.work)
   // Checks other than the judge's keep the result they had when the run was scored (their commands may have been reworded since).
