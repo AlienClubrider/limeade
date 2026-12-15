@@ -5,11 +5,12 @@
 import type { Mode } from './chat.ts'
 import { mcpSelectionProblems } from './agent-mcp.ts'
 import { sandboxSpecProblems, type AgentSandboxSpec } from './acp-sandbox.ts'
+import { leanHookProblems, type LeanToolsHook } from './lean-runtimes.ts'
 import { advertisedSteering, blockHash, steeringFor, steeringProblems, type HeldSteer, type SteeringProtocol, type SteeringResult, type SteeringState } from './steering.ts'
 
 export const DEFINITION_KEYS = [
   'id', 'name', 'enabled', 'transport', 'command', 'args', 'adapter', 'options', 'cwd', 'env', 'models', 'modes',
-  'instructions', 'sessionMeta', 'config', 'effortConfig', 'capabilities', 'mcpServers', 'sandbox', 'steering',
+  'instructions', 'sessionMeta', 'config', 'effortConfig', 'capabilities', 'mcpServers', 'sandbox', 'steering', 'leanTools',
 ] as const
 
 /** Ids a definition can't take: the built-in agents and words the app already uses. */
@@ -52,6 +53,11 @@ export interface AgentDefinition {
   sandbox?: AgentSandboxSpec
   /** How it takes messages mid-turn (issue #26, domain/steering.ts); on only once negotiated with the running agent. */
   steering?: SteeringProtocol
+  /**
+   * How it switches off the built-ins (and its own MCP servers) a role doesn't use (domain/lean-runtimes.ts).
+   * Gemini CLI and OpenCode get Limeade's presets without it; with none, calls outside the role are refused.
+   */
+  leanTools?: LeanToolsHook
 }
 
 /** One app mode's complete settings on the agent: its ACP mode and the config options set with it. */
@@ -295,6 +301,10 @@ export function checkDefinition(raw: unknown, o: { file?: string; commandFound?:
   if (raw.sandbox !== undefined) {
     if (transport === 'adapter') err('sandbox', 'sandbox is only for ACP agents: a plugin runs inside Limeade, which the OS sandbox can\'t fence in')
     else for (const [path, message] of sandboxSpecProblems(raw.sandbox)) err(path, message)
+  }
+  if (raw.leanTools !== undefined) {
+    if (transport === 'adapter') err('leanTools', 'leanTools is only for ACP agents: a plugin gets the role\'s tools as req.toolSet and trims itself')
+    else for (const p of leanHookProblems(raw.leanTools)) err(p.path, p.message)
   }
   return out
 }

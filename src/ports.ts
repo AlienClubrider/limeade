@@ -128,6 +128,11 @@ export interface TurnRequest {
    */
   controlPlane?: import('./domain/agent-mcp.ts').AcpMcpServer
   /**
+   * What the turn's role may use (domain/role-tools.ts), set by the tool-call guard for runtimes that don't
+   * take the role themselves: each trims to it with its own switch, or refuses calls outside it.
+   */
+  toolSet?: import('./domain/role-tools.ts').RoleToolSet
+  /**
    * An experiment run: the engine's settings that turn its OS sandbox on (no network, writes only in cwd,
    * refuses to start without it): Claude Code's --settings, or Codex's whole config. And the whole environment
    * the engine gets (nothing else is inherited), and the skills it leaves out. No user or project settings,

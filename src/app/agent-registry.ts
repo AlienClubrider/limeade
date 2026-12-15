@@ -92,6 +92,8 @@ export interface RegistryDeps {
   envValue(name: string): string | undefined
   /** A fixed cwd from a definition, expanded; null when it's outside home or missing. */
   folder(path: string): string | null
+  /** A plugin's turns with the tool-call guard around them (they get the role's tools as req.toolSet). */
+  guardPlugin?: (engine: TurnEngine) => TurnEngine
   /** Turns for an ACP definition. */
   acp(o: {
     def: AgentDefinition; bin: string; env: () => Record<string, string>; fixedCwd?: string; discovered: () => Discovered | null; remember: (d: Discovered) => void
@@ -388,7 +390,8 @@ export class AgentRegistry {
       if (def.transport === 'adapter') {
         const p = await this.d.plugins.load(def.adapter!)
         if (!p.plugin) throw new Error(p.error)
-        return keepsItsTurn(await p.plugin.create(def, this.ctx(def, env())))
+        const made = await p.plugin.create(def, this.ctx(def, env()))
+        return keepsItsTurn(this.d.guardPlugin ? this.d.guardPlugin(made) : made)
       }
       const fixedCwd = def.cwd && def.cwd !== 'chat' ? this.d.folder(def.cwd) ?? undefined : undefined
       return this.d.acp({

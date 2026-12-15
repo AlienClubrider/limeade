@@ -203,7 +203,7 @@ export interface RoleDefinition {
 }
 
 /** A frontmatter list: "a, b", "[a, b]" or a YAML block of "- a" lines (which frontmatter() folds to "- a - b"). */
-const listOf = (v: string | undefined): string[] => {
+export const listOf = (v: string | undefined): string[] => {
   const t = (v ?? '').trim()
   const items = t.startsWith('- ') ? t.slice(2).split(/\s+-\s+/) : t.replace(/^\[|\]$/g, '').split(',')
   return items.map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean)

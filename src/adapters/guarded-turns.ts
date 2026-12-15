@@ -5,6 +5,7 @@
 import type { Step } from '../domain/chat.ts'
 import { fullToolNames, LOOP_LIMIT, loopError, missedCalls } from '../domain/local-tool-calls.ts'
 import type { TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
+import { outsideSet, type RoleToolSet } from '../domain/role-tools.ts'
 
 /** How many times a turn whose tool calls went nowhere is told so (missedCalls) before its reply stands. */
 export const RETRIES = 2
@@ -14,6 +15,11 @@ export interface GuardOptions {
   toolName?: ((server: string, tool: string) => string) | null
   /** Extra system prompt line (a local model's truth line). */
   extra?: string
+  /**
+   * The turn's role's tools (role-tools.ts), handed to the engine as req.toolSet; a step with a built-in
+   * outside them stops the turn. For runtimes that don't take the role themselves.
+   */
+  toolSet?: (req: TurnRequest) => Promise<RoleToolSet>
 }
 
 /** Runs one turn through `run` with the guard around it. */
@@ -22,12 +28,14 @@ export async function guardedTurn(req: TurnRequest, run: (r: TurnRequest) => Pro
   const full = server && o.toolName ? (n: string) => o.toolName!(server, n) : null
   const named = (t: string) => (full ? fullToolNames(t, full) : t)
   const system = [req.appendSystemPrompt ? named(req.appendSystemPrompt) : '', o.extra ?? ''].filter(Boolean).join('\n\n')
-  const told: TurnRequest = { ...req, prompt: named(req.prompt), ...(system ? { appendSystemPrompt: system } : {}) }
+  const set = o.toolSet ? await o.toolSet(req) : undefined
+  const told: TurnRequest = { ...req, prompt: named(req.prompt), ...(system ? { appendSystemPrompt: system } : {}), ...(set ? { toolSet: set } : {}) }
   const steps: Step[] = []
   const stop = new AbortController()
   if (req.signal.aborted) stop.abort()
   else req.signal.addEventListener('abort', () => stop.abort(), { once: true })
   let looped: string | null = null
+  let outside: string | null = null
   let last = ''
   let times = 0
   const watched = (r: TurnRequest): TurnRequest => ({
@@ -43,11 +51,17 @@ export async function guardedTurn(req: TurnRequest, run: (r: TurnRequest) => Pro
           looped = e.step.tool
           stop.abort()
         }
+        const why = set && !outside ? outsideSet(set, e.step.tool) : null
+        if (why) {
+          outside = why
+          stop.abort()
+        }
       }
       req.onEvent(e)
     },
   })
-  const ended = (r: TurnResult): TurnResult => (looped ? { ...r, error: loopError(looped) } : r)
+  const ended = (r: TurnResult): TurnResult =>
+    outside ? { ...r, error: `Stopped by Limeade: ${outside}, so the turn was stopped (a role's tools are set in its file).` } : looped ? { ...r, error: loopError(looped) } : r
   let r = ended(await run(watched(told)))
   for (let i = 0; i < RETRIES && !r.error && r.sessionId; i++) {
     const nudge = missedCalls({ text: r.text, steps: steps.splice(0) }, full)

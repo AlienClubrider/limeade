@@ -14,6 +14,9 @@ import { withControlPlane, type AcpMcpServer } from '../domain/agent-mcp.ts'
 import { discoveredFrom } from './acp-discovery.ts'
 import { blockHash, initializeParams, negotiate, steeringFor, type SteeringProtocol } from '../domain/steering.ts'
 import { AcpTurns, modeNotice, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
+import { leanHookOf, type LeanToolsHook } from '../domain/lean-runtimes.ts'
+import { allowsBuiltin, allowsServer, BUILTIN_STEPS, type RoleToolSet } from '../domain/role-tools.ts'
+import { leanStart } from './lean-runtime-env.ts'
 
 /** A registry agent's kept sessions are marked with this when the agent can't reopen them: the hub tells the next turn the conversation instead. */
 export const NO_SESSION = 'limeade-nosession-'
@@ -40,6 +43,8 @@ export interface RegistryAcpOptions extends Omit<AcpTurnsOptions, 'adapter'> {
   mcp?: () => Promise<{ servers: AcpMcpServer[]; env: Record<string, string> } | { error: string }>
   /** An experiment run: the agent started inside the OS sandbox with only this environment (acp-sandbox.ts). */
   sandboxed?: { bin: string; args: string[]; env: Record<string, string> }
+  /** Folder for the files a lean-tools hook needs (Gemini's policy files, lean-runtime-env.ts). */
+  leanDir?: string
 }
 
 /** A tool call as the app's step: ACP's kind says what it is, the title says the rest. */
@@ -67,11 +72,37 @@ export function genericTool(call: any): AcpTool | null {
   }
 }
 
+/** What a turn runs with on its role's tools: the set, the agent's switch for it, and the mode Limeade answers for. */
+interface TurnTools {
+  set: RoleToolSet
+  hook: LeanToolsHook | null
+  /** No switch: the agent runs in its asking mode and Limeade answers in-set calls as this mode would. */
+  answersFor: Mode | null
+}
+
+/** Files and folders: inside the turn's folder (what Accept edits lets through without asking). */
+const inside = (path: unknown, cwd: string) => typeof path === 'string' && (path === cwd || path.startsWith(cwd.endsWith('/') ? cwd : `${cwd}/`))
+
+/**
+ * A permission request against the role's tools: a built-in outside them refused; in-set calls approved
+ * when the agent only asked because Limeade runs it in its asking mode (answersFor) and that mode wouldn't.
+ */
+export function permitFor(t: TurnTools | undefined, call: any, cwd: string): { verdict: 'allow' | 'refuse'; why?: string } | null {
+  if (!t) return null
+  const name = genericTool(call)?.name ?? ''
+  if (BUILTIN_STEPS.has(name) && !allowsBuiltin(t.set, name)) return { verdict: 'refuse', why: `${name} isn't one of this role's tools` }
+  if (t.answersFor === 'auto') return { verdict: 'allow' }
+  const edits = ['Edit', 'Write', 'Read', 'Grep', 'Glob'].includes(name)
+  if (t.answersFor === 'acceptEdits' && edits && (call?.locations ?? []).every((l: any) => inside(l?.path, cwd))) return { verdict: 'allow' }
+  return null
+}
+
 const cantKeepSessions = (d: Discovered | null) => !!d && !d.agentCapabilities?.sessionCapabilities?.resume && !d.agentCapabilities?.loadSession
 
 function registryAgent(o: RegistryAcpOptions): AcpAgent {
   const { def } = o
   const steering = steeringFor(def)
+  const tools = new WeakMap<TurnRequest, TurnTools>()
   return {
     name: def.name,
     handlePrefix: registryHandlePrefix(def.id),
@@ -99,26 +130,39 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
     turn: async (req) => {
       const instructions = (req as TurnRequest & { instructions?: string }).instructions
       const d = o.discovered()
+      // The role's tools (domain/role-tools.ts): trimmed by the agent's own switch (its lean-tools hook), or,
+      // with none, enforced by running it in its asking mode and answering for the picked one (permitFor).
+      // Not in an experiment's sandbox, which has its own setup.
+      const set = o.sandboxed ? undefined : req.toolSet
+      const hook = set ? leanHookOf(def, d) : null
+      const answersFor = set && !hook && (req.mode === 'auto' || req.mode === 'acceptEdits') && modeFor(def, 'ask') ? req.mode : null
+      if (set) tools.set(req, { set, hook, answersFor })
+      const mode: Mode = answersFor ? 'ask' : req.mode
       // Every option any mode sets, at this mode's values: nothing from an earlier mode stays in the session.
-      const settings = modeConfig(def, req.mode)
+      const settings = modeConfig(def, mode)
       if ('error' in settings) throw new Error(settings.error)
       // What its agent held in this session when it last stopped unexpectedly: checked on this connection.
       const held = steering && req.sessionId ? (d?.steeringHeld ?? []).filter((h) => h.sessionId === req.sessionId).map((h) => ({ id: h.messageId, agentInput: h.agentInput })) : []
       const mcp = (await o.mcp?.()) ?? { servers: [], env: {} }
       if ('error' in mcp) throw new Error(mcp.error)
+      const env = { ...mcp.env, ...o.agentEnv() }
+      const lean = set && hook && o.leanDir ? leanStart({ hook, set, id: def.id, env: { ...process.env, ...o.env, ...env }, dir: o.leanDir }) : null
+      // Limeade's servers for it (the picked ones) cut to the role's; its own control plane always stays.
+      const servers = set ? mcp.servers.filter((s) => allowsServer(set, s.name)) : mcp.servers
       return {
-        env: { ...mcp.env, ...o.agentEnv() },
+        env: { ...env, ...lean?.env },
+        ...(lean?.args.length ? { args: lean.args } : {}),
         spec: {
           session: {
             cwd: o.fixedCwd ?? req.cwd ?? o.cwd,
-            mcpServers: withControlPlane(mcp.servers, req.controlPlane),
+            mcpServers: withControlPlane(servers, req.controlPlane),
             ...(def.instructions === 'session' && instructions ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions }] } } : {}),
             ...(def.sessionMeta ? { _meta: def.sessionMeta } : {}),
           },
-          modeId: modeFor(def, req.mode) ?? '',
+          modeId: modeFor(def, mode) ?? '',
           ...(def.config?.length ? { config: def.config } : {}),
           generic: {
-            appMode: req.mode,
+            appMode: mode,
             name: def.name,
             ...(settings.config.length ? { modeConfig: settings.config } : {}),
             ...(req.model && req.model !== 'default' ? { model: req.model } : {}),
@@ -131,6 +175,7 @@ function registryAgent(o: RegistryAcpOptions): AcpAgent {
       }
     },
     tool: genericTool,
+    permit: (call, req) => permitFor(tools.get(req), call, o.fixedCwd ?? req.cwd ?? o.cwd),
     discovered: (info) => {
       const was = o.discovered()
       o.remember({ ...info, at: new Date().toISOString(), ...(was?.steering ? { steering: was.steering } : {}), ...(was?.steeringHeld ? { steeringHeld: was.steeringHeld } : {}) })

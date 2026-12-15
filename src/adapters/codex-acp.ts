@@ -9,6 +9,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Mode } from '../domain/chat.ts'
 import { withControlPlane } from '../domain/agent-mcp.ts'
+import { allowsServer, type RoleToolSet } from '../domain/role-tools.ts'
 import type { TurnRequest } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
 import { AcpTurns, packageEntry, type AcpAgent, type AcpTool, type AcpTurnsOptions } from './acp-turns.ts'
@@ -40,6 +41,21 @@ export interface CodexAcpOptions extends AcpTurnsOptions {
    * the Codex CLI.
    */
   models?: (env: NodeJS.ProcessEnv) => Promise<string>
+  /** The MCP servers in Codex's own config (cut to the role's for each turn, codexRoleConfig). */
+  mcpServerNames?: () => Promise<string[]>
+}
+
+/**
+ * Codex's config for the role's tools (domain/role-tools.ts): its own MCP servers the role doesn't name
+ * switched off for the turn, and web search off when the role has no WebSearch. Its other built-ins have no
+ * switch: a step outside the role stops the turn (guarded-turns.ts).
+ */
+export function codexRoleConfig(set: RoleToolSet | undefined, servers: readonly string[]): Record<string, unknown> {
+  if (!set) return {}
+  return {
+    ...(set.builtins.has('WebSearch') ? {} : { web_search: 'disabled' }),
+    ...Object.fromEntries(servers.filter((n) => !allowsServer(set, n)).map((n) => [`mcp_servers.${n}.enabled`, false])),
+  }
 }
 
 /** The adapter's own entry point, from the installed package. */
@@ -249,7 +265,7 @@ function codexAgent(o: CodexAcpOptions): AcpAgent {
       return {
         env: {
           CODEX_PATH: codexPath,
-          CODEX_CONFIG: JSON.stringify(codexConfig(req, local)),
+          CODEX_CONFIG: JSON.stringify({ ...codexConfig(req, local), ...codexRoleConfig(req.toolSet, req.toolSet ? ((await o.mcpServerNames?.().catch(() => [])) ?? []) : []) }),
           // No browser sign-in from a server, and no predicted next prompts (the app doesn't show them).
           NO_BROWSER: '1',
           CODEX_ACP_PROMPT_SUGGESTIONS: 'false',

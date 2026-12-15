@@ -33,8 +33,10 @@ export function missedCalls(o: { text: string; steps: readonly Pick<Step, 'tool'
     const names = [...short].map((n) => `\`${n}\` is \`${full(n)}\``).join(', ')
     return `(From Limeade: those calls didn't run. Limeade's tools have full names here: ${names}. Make the calls again with those names, then carry on. Don't say anything was done that a tool result didn't show.)`
   }
-  // A Limeade tool named in full in the reply but never called: written out instead of made.
-  const written = full ? [...NAMES].filter((n) => o.text.includes(full(n)) && !o.steps.some((s) => s.tool.endsWith(` · ${n}`) || s.tool === full(n))) : []
+  // A Limeade tool named in full in the reply but never called: written out instead of made. A made call's step
+  // is "<server> · <name>" (Claude Code), its full name, or "<name>(args)" / "<name> (<server> MCP Server)" (Gemini CLI).
+  const made = (n: string) => o.steps.some((s) => s.tool.endsWith(` · ${n}`) || s.tool === full!(n) || s.tool.startsWith(`${n}(`) || s.tool.startsWith(`${n} (`))
+  const written = full ? [...NAMES].filter((n) => o.text.includes(full(n)) && !made(n)) : []
   if (CALL_AS_TEXT.test(o.text) || written.length) {
     return "(From Limeade: your last reply wrote a tool call as text, so it didn't run and nothing happened. Make that call now as a real tool call, then carry on.)"
   }

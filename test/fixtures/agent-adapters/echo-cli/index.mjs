@@ -11,7 +11,8 @@
 // the definition's env with keys filled in, ctx.dir a private folder. create returns { run(req) }: req.prompt,
 // req.history, req.model, req.mode, req.cwd, req.signal (stop when it aborts) and req.onEvent, which takes
 // { type: 'text', text }, { type: 'step', step: { tool, text } } and { type: 'approval', request, answer(decision) }.
-// run resolves to { text, sessionId }. A plugin must not grant more than req.mode allows, and applies
+// req.toolSet is what the turn's role may use ({ builtins: Set of Claude Code names, servers: Map or null for
+// every server }): a plugin whose agent has tools offers it only those. run resolves to { text, sessionId }. A plugin must not grant more than req.mode allows, and applies
 // def.modes[req.mode] itself. Settings go in the definition's options, never keys; plugins get no MCP servers.
 import { spawn } from 'node:child_process'
 

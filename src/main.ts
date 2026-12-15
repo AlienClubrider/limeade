@@ -24,6 +24,8 @@ import { checkMcpServer } from './adapters/mcp-check.ts'
 import { AgentCli, findAgentBin } from './adapters/agent-cli.ts'
 import { NpmInstall, quietCodex } from './adapters/agent-install.ts'
 import { GuardedTurns, claudeToolName } from './adapters/guarded-turns.ts'
+import { leanHookOf, mcpToolNamer } from './domain/lean-runtimes.ts'
+import { roleToolSet } from './domain/role-tools.ts'
 import { CliSignIn } from './adapters/agent-sign-in.ts'
 import { KeyFile, Keychain } from './adapters/agent-keys.ts'
 import { Agents } from './app/agents.ts'
@@ -63,7 +65,7 @@ import { parseBacklog } from './domain/backlog.ts'
 import { ControlPlane, ControlTokens } from './app/control-plane.ts'
 import { ProofChecker } from './app/proof.ts'
 import { runCheck } from './adapters/check-runner.ts'
-import type { LimeadeServerFor } from './ports.ts'
+import type { LimeadeServerFor, TurnRequest } from './ports.ts'
 import { Roles } from './app/roles.ts'
 import { modelList } from './app/model-list.ts'
 import { Monitors } from './app/monitors.ts'
@@ -245,6 +247,9 @@ const turnsDir = join(stateDir, 'turns')
 mkdirSync(turnsDir, { recursive: true, mode: 0o700 })
 // A role's Claude agent file: a turn as a role whose own tool list leaves out Limeade's tools gets them added.
 const claudeRole = async (id: string): Promise<string | null> => (await claudeShelf.agents()).find((a) => a.id === id && !a.plugin)?.markdown ?? null
+// What a turn's role may use, for runtimes that don't take Claude's role files themselves (domain/role-tools.ts).
+const toolSet = async (req: TurnRequest) =>
+  roleToolSet(req.agent ? await claudeRole(req.agent).catch(() => null) : null, { noSubagents: !!req.noSubagents, ...(req.controlPlane ? { controlPlane: req.controlPlane.name } : {}) })
 const claudeCli = new ClaudeCli({
   bin: claudeBin,
   role: claudeRole,
@@ -314,6 +319,8 @@ await agents.load()
 const codexOptions = {
   adapter: { bin: process.execPath, args: [codexAdapterEntry()] },
   codexBin,
+  // Its own MCP servers, cut per turn to the role's (codexRoleConfig).
+  mcpServerNames: () => codexContext.mcpServers(),
   env: codexEnv,
   cwd: workDir,
   turnsDir,
@@ -324,7 +331,7 @@ const codexOptions = {
   persona: (id: string) => shared.instructions(id),
 }
 // Codex: its name for an MCP tool isn't pinned down here, so short names aren't rewritten; text calls and loops are caught.
-const codexTurns = new GuardedTurns(new CodexAcp(codexOptions))
+const codexTurns = new GuardedTurns(new CodexAcp(codexOptions), { toolSet })
 const trash = new Bin(join(stateDir, 'bin'))
 const codexShelf = new CodexShelf({ home, ...(cfg.codexHome ? { codexHome: cfg.codexHome } : {}), bin: codexBin, trash })
 const codexContext = new CodexContext({ codexHome: cfg.codexHome ?? join(home, '.codex'), cwd: workDir, skills: () => codexShelf.skills(), persona: (id) => shared.instructions(id) })
@@ -380,13 +387,16 @@ const registry = new AgentRegistry({
       return null
     }
   },
+  // Runtimes whose MCP tool names Limeade knows (Gemini CLI, OpenCode: their lean-tools presets) get short names rewritten too.
+  guardPlugin: (engine) => new GuardedTurns(engine, { toolSet }),
   acp: (o) => new GuardedTurns(new RegistryAcp({
     def: o.def, bin: o.bin, agentEnv: o.env, ...(o.fixedCwd ? { fixedCwd: o.fixedCwd } : {}), discovered: o.discovered, remember: o.remember, mcp: o.mcp,
     cwd: workDir, turnsDir, turnTimeoutMs: cfg.turnTimeoutMs, env: registryEnv, addDirs: agentDirs,
     // An experiment run gets no keys from Limeade's store: only its own definition's, inside the sandbox.
     ...(o.sandboxed ? { sandboxed: o.sandboxed } : { keys }),
     persona: (id: string) => shared.instructions(id),
-  })),
+    leanDir: join(stateDir, 'runtime-settings'),
+  }), { toolName: mcpToolNamer(leanHookOf(o.def, o.discovered())), toolSet }),
   probe: (o) => probeAcp({ ...o, env: { ...process.env, ...registryEnv, ...o.env }, dir: join(stateDir, 'agent-registry') }),
   pluginDir: (id) => {
     const d = join(stateDir, 'agent-registry', 'plugins', id)

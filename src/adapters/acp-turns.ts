@@ -36,7 +36,12 @@ export interface AcpAgent {
   /** Its turns' handles (and folders) start with this, so a kept turn goes back to the right engine. */
   handlePrefix: string
   /** The adapter's environment and the session for one turn. */
-  turn(req: TurnRequest): Promise<{ env: Record<string, string>; spec: Omit<AcpTurnSpec, 'sessionId' | 'prompt'>; inlinePhotos: boolean }>
+  turn(req: TurnRequest): Promise<{ env: Record<string, string>; spec: Omit<AcpTurnSpec, 'sessionId' | 'prompt'>; inlinePhotos: boolean; args?: string[] }>
+  /**
+   * A permission request the hub answers itself, before any card: 'refuse' (outside the role's tools) or
+   * 'allow' (inside them, in a mode that wouldn't have asked). Null: ask as usual.
+   */
+  permit?(toolCall: any, req: TurnRequest): { verdict: 'allow' | 'refuse'; why?: string } | null
   /** A tool call (or permission request's toolCall) as the app's tool; null when it isn't a step (thinking). */
   tool(call: any): AcpTool | null
   /** Which Claude version an alias is, from an update; Claude only. */
@@ -343,7 +348,7 @@ export class AcpTurns implements TurnEngine {
     } catch (err) {
       return { text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` }
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.adapter.bin, ...this.o.adapter.args], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.adapter.bin, ...this.o.adapter.args, ...(turn.args ?? [])], {
       cwd: req.cwd ?? this.o.cwd,
       env: { ...(this.o.bareEnv ?? { ...process.env, ...this.o.keys?.(), ...this.o.env, ...turn.env, ...req.env }), ...aside.env },
       stdio: 'ignore',
@@ -442,6 +447,15 @@ export class AcpTurns implements TurnEngine {
       const ask = (msg: any) => {
         const options = (msg.params?.options ?? []) as PermissionOption[]
         const reply = (result: unknown) => write({ jsonrpc: '2.0', id: msg.id, result })
+        // The role's tools decide first (registry agents without a switch of their own: domain/role-tools.ts).
+        const own = this.agent.permit?.(msg.params?.toolCall, req)
+        if (own) {
+          const kinds = own.verdict === 'allow' ? ['allow_once'] : ['reject_once', 'reject_always']
+          const pick = options.find((o) => kinds.includes(o.kind ?? ''))
+          reply(pick ? { outcome: { outcome: 'selected', optionId: pick.optionId } } : { outcome: { outcome: 'cancelled' } })
+          if (own.verdict === 'refuse') req.onEvent({ type: 'step', step: stepFor('Refused', { description: own.why ?? 'outside the role' }) })
+          return
+        }
         req.onEvent({
           type: 'approval',
           request: approvalFor(msg.params, (c) => this.agent.tool(c), this.agent.strictChoices),

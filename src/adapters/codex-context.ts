@@ -68,7 +68,7 @@ export class CodexContext {
   }
 
   /** Server names from Codex's config.toml ([mcp_servers.name] or [mcp_servers."a name"]). */
-  private async mcpServers(): Promise<string[]> {
+  async mcpServers(): Promise<string[]> {
     const text = await readFile(join(this.o.codexHome, 'config.toml'), 'utf8').catch(() => '')
     const names = new Set<string>()
     for (const m of text.matchAll(/^\s*\[\s*mcp_servers\.(?:"((?:[^"\\]|\\.)*)"|([A-Za-z0-9_-]+))\s*\]/gm)) names.add(m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : m[2]!)
