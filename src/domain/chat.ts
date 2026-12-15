@@ -256,6 +256,24 @@ export const LOCAL_ALLOW: readonly string[] = ['Bash(fleet:*)', 'Bash(limeade:*)
  */
 export const LOCAL_TOOLS: readonly string[] = ['Bash', 'Read', 'Write', 'Edit', 'Skill']
 
+/**
+ * Claude Code's built-ins for the Assistant on Claude's own models: what an orchestrator that does quick jobs
+ * itself uses. Left out: Workflow (~8k tokens on its own), Monitor, Cron, ScheduleWakeup, worktrees, agent
+ * teams, RemoteTrigger, NotebookEdit, ReportFindings and its subagents. ToolSearch stays so the user's own MCP
+ * servers stay deferred. A first call drops from about 17k to 11k tokens.
+ */
+export const LEAN_ASSISTANT_TOOLS: readonly string[] = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill', 'WebFetch', 'WebSearch', 'ToolSearch']
+
+/** The same for workers and chats: plus subagents (Agent, which a big job can use) and notebooks. */
+export const LEAN_TOOLS: readonly string[] = [...LEAN_ASSISTANT_TOOLS, 'Agent', 'NotebookEdit']
+
+/** A Claude turn's built-ins: a local model's, a lean set on Claude's models, or all (a sandboxed run, as its setup says). */
+export function builtinTools(req: { noSubagents?: boolean; sandbox?: unknown }, local: boolean): readonly string[] | undefined {
+  if (local) return LOCAL_TOOLS
+  if (req.sandbox) return undefined
+  return req.noSubagents ? LEAN_ASSISTANT_TOOLS : LEAN_TOOLS
+}
+
 export function cliPermissionMode(mode: Mode): string {
   return mode === 'ask' ? 'manual' : mode
 }

@@ -62,7 +62,9 @@ export function codexMode(mode: Mode): { modeId: string; config: NonNullable<Acp
  */
 export function codexConfig(req: Pick<TurnRequest, 'model' | 'effort' | 'noSubagents' | 'lean'> & { mode?: TurnRequest['mode'] }, local: OllamaModel | null): Record<string, unknown> {
   const features = req.noSubagents ? { features: { multi_agent: false, multi_agent_v2: false } } : {}
-  if (!local) return { model: req.model, model_reasoning_effort: req.effort, ...features }
+  // Outside Plan, Codex's collaboration-mode notes do nothing for a Limeade turn: left out of every prompt.
+  const lean = req.mode && req.mode !== 'plan' ? { include_collaboration_mode_instructions: false } : {}
+  if (!local) return { model: req.model, model_reasoning_effort: req.effort, ...features, ...lean }
   return {
     ...features,
     ...(req.lean ? leanConfig(req.lean.mcpServers, req.mode === 'plan') : {}),

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { claudeMcpConfig, roleWithServer, type RoleDefinition } from '../domain/agent-mcp.ts'
 import { backgroundGuard } from '../domain/assistant-shell.ts'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
-import { LOCAL_ALLOW, LOCAL_TOOLS, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
+import { LOCAL_ALLOW, builtinTools, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, ContextRequest, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { KEEPER_FILES, allowSteers, recordSteer, steerIds, turnLimit, writeLimit } from './turn-files.ts'
 
@@ -303,7 +303,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox || req.noSubagents ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined, agents, this.o.endpoint ? LOCAL_TOOLS : undefined)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox || req.noSubagents ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined, agents, builtinTools(req, !!this.o.endpoint))], {
       cwd: req.cwd ?? this.o.cwd,
       // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
       env: req.sandbox
@@ -634,7 +634,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
       const settings = turnSettings(req, this.o.endpoint, writeKey(dir, req, this.o.endpoint))
       if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
       if (req.sandbox?.mcpServers) writeFileSync(join(dir, MCP_FILE), JSON.stringify({ mcpServers: req.sandbox.mcpServers }), { mode: 0o600 })
-      args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined, null, this.o.endpoint ? LOCAL_TOOLS : undefined), '--no-session-persistence']
+      args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined, null, builtinTools(req, !!this.o.endpoint)), '--no-session-persistence']
     } catch {
       rmSync(dir, { recursive: true, force: true })
       return Promise.resolve(null)

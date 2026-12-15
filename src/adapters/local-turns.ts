@@ -3,13 +3,10 @@
 // is fitted to the model's context window first, when there's a fit for it. Turns go through the restart
 // gate, so LiteLLM only restarts (for a new model list) between them.
 
-import type { Step } from '../domain/chat.ts'
-import { fullToolNames, LOCAL_TRUTH, LOOP_LIMIT, loopError, missedCalls } from '../domain/local-tool-calls.ts'
+import { LOCAL_TRUTH } from '../domain/local-tool-calls.ts'
+import { guardedTurn } from './guarded-turns.ts'
 import type { RestartGate } from '../domain/restart-gate.ts'
 import type { ContextFit, EngineEvent, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
-
-/** How many times a turn whose tool calls went nowhere is told so (missedCalls) before its reply stands. */
-const RETRIES = 2
 
 export class LocalTurns implements TurnEngine {
   private o: {
@@ -21,49 +18,10 @@ export class LocalTurns implements TurnEngine {
     this.o = o
   }
 
-  /**
-   * An agent turn: Limeade's tools named in full, the truth line added, and when its calls went nowhere
-   * (short names, or a call written as text) the hub says so in the same session, up to RETRIES times.
-   */
+  /** An agent turn, with the tool-call guard (guarded-turns.ts) and the truth line a small model needs. */
   async run(req: TurnRequest): Promise<TurnResult> {
     if (req.plainChat || !(await this.o.usesTools(req.model).catch(() => false))) return this.once(req)
-    const server = req.controlPlane?.name
-    const full = server && this.o.toolName ? (n: string) => this.o.toolName!(server, n) : null
-    const named = (t: string) => (full ? fullToolNames(t, full) : t)
-    const told: TurnRequest = { ...req, prompt: named(req.prompt), appendSystemPrompt: [req.appendSystemPrompt ? named(req.appendSystemPrompt) : '', LOCAL_TRUTH].filter(Boolean).join('\n\n') }
-    const steps: Step[] = []
-    // The same call over and over (a small model stuck in a loop) ends the turn instead of running to its time limit.
-    const stop = new AbortController()
-    if (req.signal.aborted) stop.abort()
-    else req.signal.addEventListener('abort', () => stop.abort(), { once: true })
-    let looped: string | null = null
-    let last = ''
-    let times = 0
-    const watched = (r: TurnRequest): TurnRequest => ({
-      ...r,
-      signal: stop.signal,
-      onEvent: (e) => {
-        if (e.type === 'step') {
-          steps.push(e.step)
-          const key = `${e.step.tool}\n${e.step.text}`
-          times = key === last ? times + 1 : 1
-          last = key
-          if (times >= LOOP_LIMIT && !looped) {
-            looped = e.step.tool
-            stop.abort()
-          }
-        }
-        req.onEvent(e)
-      },
-    })
-    const ended = (r: TurnResult): TurnResult => (looped ? { ...r, error: loopError(looped) } : r)
-    let r = ended(await this.once(watched(told)))
-    for (let i = 0; i < RETRIES && !r.error && r.sessionId; i++) {
-      const nudge = missedCalls({ text: r.text, steps: steps.splice(0) }, full)
-      if (!nudge) break
-      r = ended(await this.once(watched({ ...told, prompt: nudge, sessionId: r.sessionId, recap: undefined, attachments: undefined })))
-    }
-    return r
+    return guardedTurn(req, (r) => this.once(r), { toolName: this.o.toolName ?? null, extra: LOCAL_TRUTH })
   }
 
   private async once(req: TurnRequest): Promise<TurnResult> {

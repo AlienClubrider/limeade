@@ -63,7 +63,7 @@ test('an Assistant turn starts Codex on the solo catalog, read fresh from Codex;
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'codex-solo-models.json'), 'utf8')), { models: [{ slug: 'gpt-6.1-sol' }] })
   writeFileSync(log, '')
   assert.equal((await codex.run(req([]))).error, undefined)
-  assert.deepEqual(JSON.parse(sent(log).find((m) => m.env)!.env.CODEX_CONFIG), { model: 'gpt-6.1-sol', model_reasoning_effort: 'high' })
+  assert.deepEqual(JSON.parse(sent(log).find((m) => m.env)!.env.CODEX_CONFIG), { model: 'gpt-6.1-sol', model_reasoning_effort: 'high', include_collaboration_mode_instructions: false })
   assert.equal(sent(log).find((m) => m.env)!.env.CODEX_PATH, '/bin/true')
 })
 
@@ -130,7 +130,7 @@ test("a Codex turn sends Codex's config, mode and folders, streams, and answers 
   assert.equal(approval.request.tool, 'Bash')
   assert.equal(approval.request.text, 'ls')
   const msgs = sent(log)
-  assert.deepEqual(JSON.parse(msgs.find((m) => m.env)!.env.CODEX_CONFIG), { model: 'gpt-6.1-sol', model_reasoning_effort: 'high' })
+  assert.deepEqual(JSON.parse(msgs.find((m) => m.env)!.env.CODEX_CONFIG), { model: 'gpt-6.1-sol', model_reasoning_effort: 'high', include_collaboration_mode_instructions: false })
   assert.equal(msgs.find((m) => m.env)!.env.CODEX_PATH, '/bin/true')
   // Keys MCP servers need reach the agent as environment variables.
   assert.equal(msgs.find((m) => m.env)!.env.DD_API_KEY, 'k1')

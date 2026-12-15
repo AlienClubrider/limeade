@@ -1,3 +1,4 @@
+import { LEAN_TOOLS } from '../src/domain/chat.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -34,7 +35,7 @@ test('session params carry model, effort, agent, the Assistant note and the uplo
   const p = sessionParams({ model: 'opus', effort: 'high', agent: 'assistant', appendSystemPrompt: 'Note.' }, { cwd: '/home/x/dev', addDirs: ['/up'] }) as any
   assert.equal(p.cwd, '/home/x/dev')
   assert.deepEqual(p.additionalDirectories, ['/up'])
-  assert.deepEqual(p._meta.claudeCode.options, { model: 'opus', effort: 'high', promptSuggestions: false, agent: 'assistant' })
+  assert.deepEqual(p._meta.claudeCode.options, { model: 'opus', effort: 'high', promptSuggestions: false, agent: 'assistant', tools: [...LEAN_TOOLS] })
   assert.deepEqual(p._meta.systemPrompt, { append: 'Note.' })
   const plain = sessionParams({ model: 'haiku', effort: 'low', cwd: '/w' }, { cwd: '/home/x/dev' }) as any
   assert.equal(plain.cwd, '/w')

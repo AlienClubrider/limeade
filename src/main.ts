@@ -23,6 +23,7 @@ import { AgentMcp } from './app/agent-mcp.ts'
 import { checkMcpServer } from './adapters/mcp-check.ts'
 import { AgentCli, findAgentBin } from './adapters/agent-cli.ts'
 import { NpmInstall, quietCodex } from './adapters/agent-install.ts'
+import { GuardedTurns, claudeToolName } from './adapters/guarded-turns.ts'
 import { CliSignIn } from './adapters/agent-sign-in.ts'
 import { KeyFile, Keychain } from './adapters/agent-keys.ts'
 import { Agents } from './app/agents.ts'
@@ -284,7 +285,8 @@ const acpOptions = {
   addDirs: agentDirs,
 }
 const useAcp = () => claudeOnAcp(settings.get())
-const claudeTurns = new ChosenEngine({ cli: claudeCli, acp: new ClaudeAcp(acpOptions), useAcp })
+// Every runtime's agent turns get the tool-call guard (short names, calls written as text, loops: guarded-turns.ts).
+const claudeTurns = new GuardedTurns(new ChosenEngine({ cli: claudeCli, acp: new ClaudeAcp(acpOptions), useAcp }), { toolName: claudeToolName })
 // Local models never get a saved Anthropic key: their own environment, not Claude's.
 const localWithTools = new ChosenEngine({ cli: localCli, acp: new ClaudeAcp({ ...acpOptions, env: { ...quiet, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...fleetEnv }, endpoint: localEndpoint }), useAcp })
 
@@ -321,7 +323,8 @@ const codexOptions = {
   // The Assistant on Codex: its persona, from Codex's agents (or Claude Code's until it's mirrored).
   persona: (id: string) => shared.instructions(id),
 }
-const codexTurns = new CodexAcp(codexOptions)
+// Codex: its name for an MCP tool isn't pinned down here, so short names aren't rewritten; text calls and loops are caught.
+const codexTurns = new GuardedTurns(new CodexAcp(codexOptions))
 const trash = new Bin(join(stateDir, 'bin'))
 const codexShelf = new CodexShelf({ home, ...(cfg.codexHome ? { codexHome: cfg.codexHome } : {}), bin: codexBin, trash })
 const codexContext = new CodexContext({ codexHome: cfg.codexHome ?? join(home, '.codex'), cwd: workDir, skills: () => codexShelf.skills(), persona: (id) => shared.instructions(id) })
@@ -377,13 +380,13 @@ const registry = new AgentRegistry({
       return null
     }
   },
-  acp: (o) => new RegistryAcp({
+  acp: (o) => new GuardedTurns(new RegistryAcp({
     def: o.def, bin: o.bin, agentEnv: o.env, ...(o.fixedCwd ? { fixedCwd: o.fixedCwd } : {}), discovered: o.discovered, remember: o.remember, mcp: o.mcp,
     cwd: workDir, turnsDir, turnTimeoutMs: cfg.turnTimeoutMs, env: registryEnv, addDirs: agentDirs,
     // An experiment run gets no keys from Limeade's store: only its own definition's, inside the sandbox.
     ...(o.sandboxed ? { sandboxed: o.sandboxed } : { keys }),
     persona: (id: string) => shared.instructions(id),
-  }),
+  })),
   probe: (o) => probeAcp({ ...o, env: { ...process.env, ...registryEnv, ...o.env }, dir: join(stateDir, 'agent-registry') }),
   pluginDir: (id) => {
     const d = join(stateDir, 'agent-registry', 'plugins', id)
@@ -448,7 +451,7 @@ function bundledSkills() {
 }
 bundledSkills()
 
-const localTurns = new LocalTurns({ withTools: localWithTools, chatOnly: localModels, usesTools: (m) => localModels.usesTools(m), gate: litellmGate, toolName: (server, tool) => `mcp__${server}__${tool}` })
+const localTurns = new LocalTurns({ withTools: localWithTools, chatOnly: localModels, usesTools: (m) => localModels.usesTools(m), gate: litellmGate, toolName: claudeToolName })
 // Insights traces (DESIGN-insights.md): one SQLite file here; collectors write through insights.sink.
 const insights = (() => {
   let store: TraceStore | null = null
@@ -871,17 +874,27 @@ if (lm.kind === 'litellm' ? lm.sync : true) syncModels()
 if (lm.kind === 'ollama') setInterval(syncModels, 60_000)
 
 // Fleet events: same 10 s rhythm as fleet-rewake; acts only while the fleet mode is "app". Built-in workers'
-// reports become events here first.
+// reports become events here first. A new event (a worker's report through its tools, a turn that ended
+// without one) is handed over at once instead of up to a tick later; the tick stays as the fallback.
 let checking = false
-setInterval(async () => {
-  if (checking) return
+let again = false
+const fleetTick = async () => {
+  if (checking) {
+    again = true
+    return
+  }
   checking = true
   try {
-    if (workers instanceof HubWorkers) await workers.watch()
-    await conversations.checkFleet()
+    do {
+      again = false
+      if (workers instanceof HubWorkers) await workers.watch()
+      await conversations.checkFleet()
+    } while (again)
   } catch (err) {
     console.error(`fleet check failed: ${(err as Error).message}`)
   } finally {
     checking = false
   }
-}, cfg.fleetPollMs)
+}
+fleet.onEvent = () => void setTimeout(fleetTick, 100)
+setInterval(fleetTick, cfg.fleetPollMs)

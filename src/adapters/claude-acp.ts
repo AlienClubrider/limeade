@@ -3,7 +3,7 @@
 // is the Claude Code session id, so a chat moves between the two without losing its conversation. The
 // turn itself runs in acp-turns.ts; this file is what's Claude's own.
 
-import { LOCAL_TOOLS, localMode, type Mode } from '../domain/chat.ts'
+import { builtinTools, localMode, type Mode } from '../domain/chat.ts'
 import { withControlPlane, type RoleDefinition } from '../domain/agent-mcp.ts'
 import type { TraceSignal, TurnRequest, TurnResult } from '../ports.ts'
 import type { AcpTurnSpec } from './acp-keeper.ts'
@@ -57,8 +57,8 @@ export function sessionParams(
           ...(req.agent ? { agent: req.agent } : {}),
           // The role with Limeade's tools added, over its own file (reportingRole).
           ...(o.agents ? { agents: o.agents } : {}),
-          // A local model gets only the built-ins it needs (LOCAL_TOOLS).
-          ...(o.endpoint ? { tools: [...LOCAL_TOOLS] } : {}),
+          // Only the built-ins the turn needs (builtinTools): a local model's, or the lean set.
+          tools: [...builtinTools(req, !!o.endpoint)!],
           ...(req.noSubagents ? { disallowedTools: [...SUBAGENT_TOOLS] } : {}),
           // Reporting never waits on an approval.
           ...(req.controlPlane ? { allowedTools: [`mcp__${req.controlPlane.name}`] } : {}),

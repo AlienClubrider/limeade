@@ -5,7 +5,10 @@ import { fullToolNames, LOCAL_TRUTH, LOOP_LIMIT, missedCalls } from '../src/doma
 import { LocalTurns } from '../src/adapters/local-turns.ts'
 import { sessionParams } from '../src/adapters/claude-acp.ts'
 import { claudeArgs } from '../src/adapters/claude-cli.ts'
-import { LOCAL_TOOLS } from '../src/domain/chat.ts'
+import { LOCAL_TOOLS, LEAN_TOOLS, LEAN_ASSISTANT_TOOLS, builtinTools } from '../src/domain/chat.ts'
+import { GuardedTurns } from '../src/adapters/guarded-turns.ts'
+import { codexConfig } from '../src/adapters/codex-acp.ts'
+import { FleetDir } from '../src/adapters/files.ts'
 import type { EngineEvent, TurnRequest, TurnResult } from '../src/ports.ts'
 
 const full = (n: string) => `mcp__limeade__${n}`
@@ -88,13 +91,19 @@ test('a plain local chat is left as it is', async () => {
   assert.equal(k.seen[0]!.prompt, k.req.prompt)
 })
 
-test('a local model session gets only the built-in tools it needs; a Claude one keeps them all', () => {
+test('a local model session gets only the built-in tools it needs; a Claude one gets the lean set', () => {
   const endpoint = { url: 'http://ollama:11434', key: null }
   const local = sessionParams({ model: 'qwen3-coder-30b', effort: 'low' }, { cwd: '/w', endpoint }) as any
   assert.deepEqual(local._meta.claudeCode.options.tools, [...LOCAL_TOOLS])
   for (const t of ['Agent', 'Monitor', 'Workflow', 'CronCreate', 'ToolSearch']) assert.ok(!LOCAL_TOOLS.includes(t), t)
   const claude = sessionParams({ model: 'opus', effort: 'low' }, { cwd: '/w' }) as any
-  assert.equal(claude._meta.claudeCode.options.tools, undefined)
+  assert.deepEqual(claude._meta.claudeCode.options.tools, [...LEAN_TOOLS])
+  const assistant = sessionParams({ model: 'opus', effort: 'low', noSubagents: true }, { cwd: '/w' }) as any
+  assert.deepEqual(assistant._meta.claudeCode.options.tools, [...LEAN_ASSISTANT_TOOLS])
+  for (const t of ['Workflow', 'Monitor', 'CronCreate', 'ScheduleWakeup', 'EnterWorktree', 'RemoteTrigger']) assert.ok(!LEAN_TOOLS.includes(t), t)
+  assert.ok(!LEAN_ASSISTANT_TOOLS.includes('Agent'))
+  assert.ok(LEAN_TOOLS.includes('ToolSearch'), 'the user\'s own MCP servers stay deferred')
+  assert.equal(builtinTools({ sandbox: {} }, false), undefined, 'a sandboxed run keeps what its setup says')
   const base = { model: 'm', effort: 'low', mode: 'auto', sessionId: null } as const
   const args = claudeArgs(base, [], '/s.json', undefined, null, LOCAL_TOOLS)
   assert.equal(args[args.indexOf('--tools') + 1], LOCAL_TOOLS.join(','))
@@ -116,4 +125,50 @@ test('a local turn making the same call over and over is stopped, and says why',
   assert.ok(aborted)
   assert.equal(steps.length, LOOP_LIMIT)
   assert.match(r.error!, /same call \(limeade · ack\) 8 times in a row/)
+})
+
+/** The same fake agent behind the guard any runtime gets (Claude Code, Codex, ACP agents). */
+function guarded(replies: ((req: TurnRequest) => TurnResult & { steps?: string[] })[], toolName?: (s: string, n: string) => string) {
+  const k = turns(replies)
+  const inner = { run: async (req: TurnRequest) => { k.seen.push(req); const r = replies[Math.min(k.seen.length - 1, replies.length - 1)]!(req); for (const tool of r.steps ?? []) req.onEvent({ type: 'step', step: { tool, text: 'same' } }); return { text: r.text, sessionId: r.sessionId } } }
+  return { ...k, t: new GuardedTurns(inner, toolName ? { toolName } : {}) }
+}
+
+test('every runtime: short names on Claude Code are named in full and retried, without the local truth line', async () => {
+  const k = guarded([() => ({ text: 'Done.', sessionId: 's1', steps: ['worker_start'] }), () => ({ text: 'Started.', sessionId: 's1', steps: ['limeade · worker_start'] })], (s, n) => `mcp__${s}__${n}`)
+  const r = await k.t.run(k.req)
+  assert.equal(r.text, 'Started.')
+  assert.equal(k.seen.length, 2)
+  assert.match(k.seen[0]!.appendSystemPrompt!, /`mcp__limeade__worker_start`/)
+  assert.ok(!k.seen[0]!.appendSystemPrompt!.includes(LOCAL_TRUTH))
+  assert.match(k.seen[1]!.prompt, /`worker_start` is `mcp__limeade__worker_start`/)
+})
+
+test('every runtime: a runtime whose tool naming is unknown (Codex, ACP agents) still gets the text-call retry and the loop guard', async () => {
+  const k = guarded([() => ({ text: '<function=Write>{}', sessionId: 's1' }), () => ({ text: 'ok', sessionId: 's1' })])
+  assert.equal((await k.t.run(k.req)).text, 'ok')
+  assert.equal(k.seen[0]!.prompt, k.req.prompt, 'names left as they are')
+  assert.match(k.seen[1]!.prompt, /wrote a tool call as text/)
+  const loop = guarded([() => ({ text: 'x', sessionId: 's1', steps: Array(LOOP_LIMIT).fill('Bash') })])
+  assert.match((await loop.t.run(loop.req)).error ?? '', /same call \(Bash\) 8 times/)
+  const plain = guarded([() => ({ text: '<function=Write>', sessionId: 's1' })])
+  await plain.t.run({ ...plain.req, plainChat: true })
+  assert.equal(plain.seen.length, 1)
+})
+
+test('Codex leaves out its collaboration-mode notes outside Plan', () => {
+  assert.equal(codexConfig({ model: 'gpt', effort: 'low', mode: 'auto' }, null).include_collaboration_mode_instructions, false)
+  assert.equal(codexConfig({ model: 'gpt', effort: 'low', mode: 'plan' }, null).include_collaboration_mode_instructions, undefined)
+})
+
+test('a new fleet event is announced at once, so the hub can hand it over without waiting for its tick', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const dir = mkdtempSync(`${tmpdir()}/fleet-`)
+  const f = new FleetDir(dir)
+  let told = 0
+  f.onEvent = () => { told++ }
+  await f.addEvent('w1', 'reported', 'done: ok')
+  assert.equal(told, 1)
+  rmSync(dir, { recursive: true, force: true })
 })

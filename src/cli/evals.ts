@@ -22,7 +22,7 @@ import { EvalRunner } from '../app/evals.ts'
 const USAGE = `limeade evals: the same tasks, scored by code, across models, with and without the Assistant
   limeade evals tasks [--json]                       the task set (evals/tasks), easy to hard
   limeade evals run [--tasks a,b | --tier easy,medium] [--models haiku,opus] [--modes assistant,solo]
-                    [--instructions default,mine] [--repeats 1] [--max-runs 40] [--cap-min n] [--quiet-secs 20] [--ollama <url>] [--judge opus] [--dry-run]
+                    [--instructions default,mine] [--repeats 1] [--max-runs 40] [--cap-min n] [--quiet-secs 6] [--ollama <url>] [--judge opus] [--dry-run]
       Runs one at a time, each on a throwaway Limeade (its own HOME, config, state and fleet folder).
       Defaults: every task, haiku, both modes, default instructions, once each. --repeats runs every cell
       that many times, round by round. --cap-min lowers every run's time cap. --judge is the Claude model for judged checks (default opus). A rate limit stops the suite (exit 3).

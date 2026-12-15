@@ -115,6 +115,9 @@ export interface RunResult {
 const WAITING = ['needs-decision', 'blocked', 'paused']
 const RATE_LIMIT = /rate.?limit|usage limit|limit reached|out of quota|too many requests|\b429\b|overloaded/i
 
+/** Seconds of nothing happening before a step counts as settled. */
+export const QUIET_SECS = 6
+
 export class EvalRunner {
   private d: RunnerDeps
   private now: () => number
@@ -426,8 +429,9 @@ export class EvalRunner {
    */
   private async settle(hub: RunHub, chatIds: string | (() => string[]), deadline: number, turnOnly = false, until?: number): Promise<{ end: Observation['end']; prompts: number; error?: string }> {
     const ids = typeof chatIds === 'string' ? () => [chatIds] : chatIds
-    // Waiting for the turn alone needs only a short quiet (the turn has ended; nothing else counts).
-    const quietMs = turnOnly ? 5000 : (this.d.quietSecs ?? 20) * 1000
+    // Turns end on the runtime's own signal and worker news reaches the Assistant at once, so a short quiet
+    // is enough to see nothing else is coming (it was 20 s while news waited for the hub's 10 s tick).
+    const quietMs = turnOnly ? 3000 : (this.d.quietSecs ?? QUIET_SECS) * 1000
     let quietSince: number | null = null
     let prompts = 0
     const seenErrors = new Map<string, number>()
@@ -453,7 +457,7 @@ export class EvalRunner {
       if (busy) quietSince = null
       else if (quietSince === null) quietSince = this.now()
       else if (this.now() - quietSince >= quietMs) return { end: 'settled', prompts }
-      await this.sleep(3000)
+      await this.sleep(1000)
     }
     return { end: 'capped', prompts, error: 'hit its time cap' }
   }

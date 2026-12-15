@@ -154,6 +154,8 @@ export class JsonDoc<T> {
 export class FleetDir implements FleetLog, FleetModeStore, FleetRecords, ControlRecords {
   private dir: string
   private appending: Promise<unknown> = Promise.resolve()
+  /** Called after each event is written (the hub hands it to the Assistant now, not at the next tick). */
+  onEvent: (() => void) | null = null
   constructor(dir: string) {
     this.dir = dir
   }
@@ -176,6 +178,7 @@ export class FleetDir implements FleetLog, FleetModeStore, FleetRecords, Control
       const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
       await fs.mkdir(this.dir, { recursive: true, mode: 0o700 })
       await fs.appendFile(join(this.dir, 'events.log'), `${last + 1} ${at} ${slug} ${kind}: ${text.replace(/\s+/g, ' ').trim()}\n`, { mode: 0o600 })
+      this.onEvent?.()
     })
     this.appending = run.catch(() => undefined)
     return run
