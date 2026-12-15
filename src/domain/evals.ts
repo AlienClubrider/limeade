@@ -8,17 +8,18 @@ import { readNeeds } from './inbox.ts'
 
 export type Tier = 'easy' | 'medium' | 'hard'
 /**
- * How a run is driven: Limeade's Assistant and its workers, one plain Limeade chat, or a rival harness given
- * the same messages in a throwaway folder (outcome checks only: what it left and said, not how).
+ * How a run is driven: Limeade's Assistant and its workers, one plain Limeade chat, a router in front of plain
+ * chats (eval-only, domain/eval-router.ts), or a rival harness given the same messages in a throwaway folder
+ * (outcome checks only: what it left and said, not how).
  */
-export type EvalMode = 'assistant' | 'solo' | Rival
+export type EvalMode = 'assistant' | 'solo' | 'router' | Rival
 export type Rival = 'openworker' | 'openworker-team' | 'infinitary'
 /** Whose Assistant instructions: Limeade's defaults/assistant.md, or the user's own. */
 export type Instructions = 'default' | 'mine'
 
 export const TIERS: readonly Tier[] = ['easy', 'medium', 'hard']
 export const RIVALS: readonly Rival[] = ['openworker', 'openworker-team', 'infinitary']
-export const MODES: readonly EvalMode[] = ['assistant', 'solo', ...RIVALS]
+export const MODES: readonly EvalMode[] = ['assistant', 'solo', 'router', ...RIVALS]
 export const isRival = (m: EvalMode): m is Rival => (RIVALS as readonly string[]).includes(m)
 export const INSTRUCTIONS: readonly Instructions[] = ['default', 'mine']
 /** Minutes a run may take before it's stopped, by tier, unless the task says otherwise. */
@@ -172,7 +173,8 @@ export function fill(text: string, work: string): string {
 
 /** The checks a run in this mode is scored on: the task's own (for this mode), then the global ones. */
 export function checksFor(task: EvalTask, mode: EvalMode): EvalCheck[] {
-  if (isRival(mode)) return task.checks.filter((c) => (!c.modes || c.modes.includes('solo')) && isOutcome(c))
+  // Router mode (domain/eval-router.ts) is scored like a rival: on outcomes, so it compares with them.
+  if (isRival(mode) || mode === 'router') return task.checks.filter((c) => (!c.modes || c.modes.includes('solo')) && isOutcome(c))
   return [...task.checks, ...GLOBAL_CHECKS].filter((c) => !c.modes || c.modes.includes(mode))
 }
 

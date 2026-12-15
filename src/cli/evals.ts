@@ -36,6 +36,8 @@ Modes: assistant = the Assistant and its workers; solo = one plain chat with the
   openworker-team = OpenWorker's team mode (Claude Code Lead + workers) in its TUI, messages typed on the clock:
     --openworker-bots <workerbots dist/main.js> [--meridian http://127.0.0.1:3456/v1] [--meridian-home <its HOME>]
   {model} in a harness's model is the --models name (sonnet). Default --modes: assistant,solo.
+  router = an eval-only router in front of plain chats: each message goes to the chat already doing that job,
+    a new chat, or a status answer from the records; held to the outcome checks. [--router-model haiku] classifies.
 Instructions: default = Limeade's defaults/assistant.md; mine = your ~/.claude/agents/assistant.md.
 Results: Insights › Evals board, or \`limeade insights query '{"from":"evals","measures":["avg:pass"],"by":"combo"}'\`.`
 
@@ -107,7 +109,18 @@ function claudeToken(): string {
 
 /** One judge reply from Claude (`model`, no tools, no settings, nothing saved). */
 function judge(token: string, model: string) {
-  return (system: string, prompt: string): Promise<string> =>
+  const ask = reply(token, model, 180_000)
+  return async (system: string, prompt: string): Promise<string> => (await ask(system, prompt)).text
+}
+
+/** Router mode's classifier: one short reply from a fast model, with its tokens. */
+function classifier(token: string, model: string) {
+  return reply(token, model, 30_000)
+}
+
+/** One reply from Claude (`model`, no tools, no settings, nothing saved) and the tokens it took. */
+function reply(token: string, model: string, timeoutMs: number) {
+  return (system: string, prompt: string): Promise<{ text: string; tokensIn: number; tokensOut: number }> =>
     new Promise((resolve, reject) => {
       const args = ['-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--output-format', 'json', '--model', model, '--system-prompt', system]
       const child = spawn(env.CLAUDE_BIN || 'claude', args, {
@@ -116,7 +129,7 @@ function judge(token: string, model: string) {
         stdio: ['pipe', 'pipe', 'pipe'],
       })
       let out = ''
-      const timer = setTimeout(() => child.kill('SIGTERM'), 180_000)
+      const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs)
       child.stdout.on('data', (d: Buffer) => (out += d))
       child.on('error', reject)
       child.on('close', () => {
@@ -124,7 +137,12 @@ function judge(token: string, model: string) {
         try {
           const j = JSON.parse(out)
           if (j.is_error) return reject(new Error(String(j.result || 'Claude could not judge')))
-          resolve(String(j.result ?? ''))
+          const u = j.usage ?? {}
+          resolve({
+            text: String(j.result ?? ''),
+            tokensIn: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+            tokensOut: u.output_tokens ?? 0,
+          })
         } catch {
           reject(new Error('the judge did not answer'))
         }
@@ -242,6 +260,7 @@ async function main() {
       return new InfinitaryRun({ checkout: flags.infinitary!, driver: join(APP, 'evals', 'rivals', 'infinitary.ts'), claudeToken: token, path: env.PATH ?? '', ...(pin ? { pin } : {}) })
     },
     judge: judge(token, judgeModel),
+    route: classifier(token, flags['router-model'] || 'haiku'),
     judgeModel,
     judgeCache: new JudgeVerdictFile(judgeVerdictPath(env)),
     keep: async (row, name, record) => {

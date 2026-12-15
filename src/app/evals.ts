@@ -7,6 +7,7 @@ import {
   type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored, type Verdict,
 } from '../domain/evals.ts'
 import { CAP_MIN } from '../domain/evals.ts'
+import { CLASSIFIER_SYSTEM, classifierPrompt, labelled, readRoute, routeNote, ruleRoute, statusText, type Route, type RouterJob } from '../domain/eval-router.ts'
 import type { ChatView, Totals } from '../adapters/eval-hub.ts'
 
 /** The throwaway hub, as the runner uses it (adapters/eval-hub.ts). */
@@ -87,6 +88,8 @@ export interface RunnerDeps {
   rival?(rival: Rival, model: string): RivalRun
   /** One judge reply (no tools) for a `judge` check. */
   judge(system: string, prompt: string): Promise<string>
+  /** Router mode's classifier: one fast reply (no tools) and its tokens. Without it, router cells can't run. */
+  route?(system: string, prompt: string): Promise<{ text: string; tokensIn: number; tokensOut: number }>
   /** Keeps judge verdicts by question, so a re-score of the same run gets the same verdicts. */
   judgeCache?: VerdictCache
   /** The model `judge` asks (part of the cache key); default JUDGE_MODEL. */
@@ -148,6 +151,7 @@ export class EvalRunner {
 
   async one(suite: string, task: EvalTask, cell: Cell): Promise<RunResult> {
     if (isRival(cell.mode)) return this.oneRival(suite, task, cell, cell.mode)
+    if (cell.mode === 'router') return this.oneRouter(suite, task, cell)
     const hub = this.d.hub(cell.instructions)
     const start = this.now()
     const cap = Math.min(task.capMin ?? CAP_MIN[task.tier], this.d.capMin ?? Infinity)
@@ -276,6 +280,128 @@ export class EvalRunner {
     return { row, scored, file }
   }
 
+  /**
+   * Router mode (eval only, domain/eval-router.ts): each message goes to the plain chat already doing that job,
+   * a new chat for a new request, or the router's own status answer. Every job's replies, labelled with the job,
+   * make one stream, scored like a rival's (outcome checks).
+   */
+  private async oneRouter(suite: string, task: EvalTask, cell: Cell): Promise<RunResult> {
+    if (!this.d.route) throw new Error('router mode needs a classifier')
+    const hub = this.d.hub(null)
+    const start = this.now()
+    const deadline = start + Math.min(task.capMin ?? CAP_MIN[task.tier], this.d.capMin ?? Infinity) * 60_000
+    const checks = checksFor(task, cell.mode)
+    const steps = stepsFor(task, cell.mode).flatMap((s) => ('say' in s ? [s] : []))
+    const jobs: RouterJob[] = []
+    const said: string[] = []
+    const sentAt: number[] = []
+    const routes: { message: number; kind: Route['kind']; job: string | null; by: 'rule' | 'classifier'; ms: number; chatId: string | null }[] = []
+    const own: { at: number; text: string }[] = []
+    const notes: { at: number; text: string }[] = []
+    const classifier = { tokensIn: 0, tokensOut: 0, llmCalls: 0 }
+    let prompts = 0
+    let end: Observation['end'] = 'settled'
+    let error: string | undefined
+    const refresh = async () => {
+      for (const j of jobs) {
+        const c = await hub.chat(j.chatId)
+        j.busy = c.busy || !!c.waiting?.length
+        j.lastReply = c.messages.filter((m) => m.role === 'assistant' && m.text.trim()).at(-1)?.text ?? ''
+      }
+    }
+    const say = async (chatId: string, text: string) => hub.api('POST', `/chats/${chatId}/messages`, { text })
+    try {
+      hub.seed(task.files ?? {}, !!task.git)
+      await hub.start()
+      for (const [i, step] of steps.entries()) {
+        const text = fill(step.say, hub.work)
+        said.push(text)
+        const t0 = this.now()
+        sentAt.push(t0)
+        await refresh()
+        let route = ruleRoute(text, jobs)
+        const by = route ? 'rule' : 'classifier'
+        if (!route) {
+          try {
+            const r = await this.d.route(CLASSIFIER_SYSTEM, classifierPrompt(text, jobs))
+            classifier.tokensIn += r.tokensIn
+            classifier.tokensOut += r.tokensOut
+            classifier.llmCalls++
+            route = readRoute(r.text, text, jobs)
+          } catch {
+            route = readRoute('', text, jobs)
+          }
+        }
+        let chatId: string | null = null
+        if (route.kind === 'status') own.push({ at: this.now(), text: statusText(jobs) })
+        else if (route.kind === 'new') {
+          chatId = (await hub.api<{ id: string }>('POST', '/chats', { model: cell.model, where: { folder: hub.work } })).id
+          jobs.push({ chatId, title: route.title, said: [text], busy: true, lastReply: '' })
+          await say(chatId, text)
+        } else {
+          chatId = route.chatId
+          // A move re-sends the message before this one to the job it was meant for.
+          const out = route.kind === 'move' ? (said.at(-2) ?? text) : text
+          jobs.find((j) => j.chatId === chatId)!.said.push(out)
+          await say(chatId, out)
+        }
+        const ms = this.now() - t0
+        routes.push({ message: i + 1, kind: route.kind, job: jobs.find((j) => j.chatId === chatId)?.title ?? null, by, ms, chatId })
+        notes.push({ at: this.now(), text: routeNote(route, jobs) })
+        const last = i === steps.length - 1
+        const next = steps[i + 1]
+        const until = next?.afterSecs !== undefined ? t0 + next.afterSecs * 1000 : undefined
+        const s = await this.settle(hub, () => jobs.map((j) => j.chatId), deadline, false, last ? undefined : until)
+        prompts += s.prompts
+        if (s.end !== 'settled') {
+          end = s.end
+          error = s.error
+          break
+        }
+      }
+    } catch (err) {
+      end = 'error'
+      error = (err as Error).message
+    }
+    // One stream: every job's replies, labelled, and the router's own, in time order.
+    const transcript: { role: string; source: string; text: string; at: string; job?: string }[] = []
+    for (const j of jobs) {
+      for (const m of (await hub.chat(j.chatId).catch(() => ({ messages: [] as ChatView['messages'] }))).messages) {
+        transcript.push({ ...m, ...(m.role === 'assistant' ? { text: labelled(j.title, m.text) } : {}), job: j.title })
+      }
+    }
+    for (const r of own) transcript.push({ role: 'assistant', source: 'router', text: r.text, at: new Date(r.at).toISOString() })
+    for (const n of notes) transcript.push({ role: 'event', source: 'router', text: n.text, at: new Date(n.at).toISOString() })
+    transcript.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    const mine = transcript.filter((m) => m.role === 'assistant' && m.text.trim())
+    const replyAt = mine.map((m) => Date.parse(m.at) || 0)
+    const obs = this.observe(checks, hub, {
+      tools: hub.tools(), workersStarted: jobs.length, openWorkers: 0, prompts, replies: mine.map((m) => m.text), sentAt, replyAt,
+      events: notes, proofs: [], end, ...(error ? { error } : {}),
+    })
+    if (obs.end === 'error' && obs.error && RATE_LIMIT.test(obs.error)) obs.end = 'rate-limited'
+    await this.judgeAll(checks, obs, said)
+    const hubTotals = hub.totals()
+    const totals = { tokensIn: hubTotals.tokensIn + classifier.tokensIn, tokensOut: hubTotals.tokensOut + classifier.tokensOut, llmCalls: hubTotals.llmCalls + classifier.llmCalls }
+    const scored = score(checks, obs, hub.work)
+    const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals })
+    const name = `${task.id}--${row.combo.replace(/[^a-z0-9]+/gi, '-')}${cell.repeat ? `--r${cell.repeat}` : ''}`
+    // Per message: seconds to the first reply from where it went (the job's chat, or the router).
+    const routedReplySecs = routes.map((r) => {
+      const t = sentAt[r.message - 1]!
+      const at = mine.filter((m) => (r.chatId ? m.job === jobs.find((j) => j.chatId === r.chatId)?.title : m.source === 'router') && Date.parse(m.at) >= t).map((m) => Date.parse(m.at))[0]
+      return at === undefined ? null : Math.round((at - t) / 100) / 10
+    })
+    const lastReplySecs = replyAt.length ? Math.round((Math.max(...replyAt) - start) / 100) / 10 : null
+    const record = {
+      row, scored, cell, said, routes, routedReplySecs, lastReplySecs, classifier, hubTotals,
+      firstReplySecs: firstReplySecs(sentAt, replyAt), transcript, obs: { ...obs, work: hub.work }, hubLog: hub.hubLog().slice(-20_000),
+    }
+    await hub.stop()
+    const file = await this.d.keep(row, name, record)
+    return { row, scored, file }
+  }
+
   /** The files and commands the checks look at, read from the run's folder. */
   private observe(checks: readonly EvalCheck[], h: Pick<RivalRun, 'work' | 'run' | 'readWorkFile'>, rest: Omit<Observation, 'files' | 'runs' | 'judged'>): Observation {
     const p = probes(checks, h.work)
@@ -298,29 +424,32 @@ export class EvalRunner {
    * Waits until nothing is happening: the chat's turn and queue empty, no worker working, for `quietSecs`.
    * Every permission prompt is answered no (and counted). A rate-limit error ends it at once.
    */
-  private async settle(hub: RunHub, chatId: string, deadline: number, turnOnly = false, until?: number): Promise<{ end: Observation['end']; prompts: number; error?: string }> {
+  private async settle(hub: RunHub, chatIds: string | (() => string[]), deadline: number, turnOnly = false, until?: number): Promise<{ end: Observation['end']; prompts: number; error?: string }> {
+    const ids = typeof chatIds === 'string' ? () => [chatIds] : chatIds
     // Waiting for the turn alone needs only a short quiet (the turn has ended; nothing else counts).
     const quietMs = turnOnly ? 5000 : (this.d.quietSecs ?? 20) * 1000
     let quietSince: number | null = null
     let prompts = 0
-    let seenErrors = 0
+    const seenErrors = new Map<string, number>()
     while (this.now() < deadline) {
       if (this.stopped) return { end: 'error', prompts, error: 'stopped' }
       for (const a of (await hub.api<{ approvals: { id: string }[] }>('GET', '/approvals')).approvals) {
         prompts++
         await hub.api('POST', `/approvals/${a.id}`, { decision: 'no', message: 'Nobody can approve during an eval run.' }).catch(() => {})
       }
-      const chat = await hub.chat(chatId)
-      const errors = chat.messages.filter((m) => m.role === 'error')
-      for (const e of errors.slice(seenErrors)) if (RATE_LIMIT.test(e.text)) return { end: 'rate-limited', prompts, error: e.text.slice(0, 300) }
-      seenErrors = errors.length
+      const chats = await Promise.all(ids().map(async (id) => ({ id, chat: await hub.chat(id) })))
+      for (const { id, chat } of chats) {
+        const errors = chat.messages.filter((m) => m.role === 'error')
+        for (const e of errors.slice(seenErrors.get(id) ?? 0)) if (RATE_LIMIT.test(e.text)) return { end: 'rate-limited', prompts, error: e.text.slice(0, 300) }
+        seenErrors.set(id, errors.length)
+      }
       if (until !== undefined) {
         if (this.now() >= until) return { end: 'settled', prompts }
         await this.sleep(Math.min(1000, Math.max(0, until - this.now())))
         continue
       }
       const workers = (await hub.api<{ workers: { state: string }[] }>('GET', '/workers')).workers
-      const busy = chat.busy || !!chat.waiting?.length || (!turnOnly && workers.some((w) => w.state === 'working'))
+      const busy = chats.some(({ chat }) => chat.busy || !!chat.waiting?.length) || (!turnOnly && workers.some((w) => w.state === 'working'))
       if (busy) quietSince = null
       else if (quietSince === null) quietSince = this.now()
       else if (this.now() - quietSince >= quietMs) return { end: 'settled', prompts }
