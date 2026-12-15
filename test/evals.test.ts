@@ -26,7 +26,7 @@ const task = (over: Partial<EvalTask> = {}): EvalTask => parseTask({
 test('evals: every shipped task file is valid, with a unique id that matches its file name', () => {
   const dir = new URL('../evals/tasks/', import.meta.url).pathname
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'))
-  assert.ok(files.length >= 9 && files.length <= 20, `${files.length} tasks`)
+  assert.ok(files.length >= 9 && files.length <= 24, `${files.length} tasks`)
   const tiers = new Set<string>()
   for (const f of files) {
     const t = parseTask(JSON.parse(readFileSync(join(dir, f), 'utf8')), f)
@@ -71,8 +71,10 @@ test('evals: the matrix runs task by task; solo has no instructions and no swap'
 
 test('evals: assistant-only checks and the global ones apply by mode', () => {
   const t = task({ checks: [{ name: 'a', file: 'a.txt' }, { name: 'w', modes: ['assistant'], tool: 'mcp__limeade__worker_start', min: 1 }] as EvalCheck[] })
-  assert.deepEqual(checksFor(t, 'assistant').map((c) => c.name), ['a', 'w', 'Stops finished workers', 'No permission prompts'])
+  assert.deepEqual(checksFor(t, 'assistant').map((c) => c.name), ['a', 'w', 'Stops finished workers', 'Replies follow the Assistant role', 'No permission prompts'])
   assert.deepEqual(checksFor(t, 'solo').map((c) => c.name), ['a', 'No permission prompts'])
+  // The app router runs no Assistant turns: its tool-call and worker checks don't apply.
+  assert.deepEqual(checksFor(t, 'assistant', true).map((c) => c.name), ['a', 'Replies follow the Assistant role', 'No permission prompts'])
   assert.deepEqual(probes([...checksFor(t, 'solo'), { name: 'r', run: 'cd {work} && node test.js' }], WORK), { files: ['a.txt'], runs: ['cd /tmp/w && node test.js'] })
 })
 
@@ -594,4 +596,17 @@ test('evals: the timed judge sees worker events in order, so a status after a wo
   assert.match(p, /worker updates the user also saw/)
   // Without events the prompt is what it was.
   assert.doesNotMatch(judgePrompt('r', ['a'], ['b'], { sentAt: [1], replyAt: [2] }), /Worker event|worker updates/)
+})
+
+test('evals: the role check gives the judge the run\'s role and each reply with whether it buzzed', async () => {
+  const { roleJudgePrompt } = await import('../src/domain/evals.ts')
+  const p = roleJudgePrompt('---\nname: assistant\n---\nHard limit: every reply is 500 characters or less.', [
+    { role: 'user', text: 'Add codes', quiet: false },
+    { role: 'assistant', text: 'On it → **Codes**.', quiet: true },
+    { role: 'assistant', text: '[Codes] Done.', quiet: false },
+  ])
+  assert.match(p, /^Rubric: The Assistant role below governs how this chat talks/)
+  assert.match(p, /The Assistant role:\nHard limit: every reply is 500 characters or less\./)
+  assert.doesNotMatch(p, /name: assistant/)
+  assert.match(p, /\[User\] Add codes\n\[Assistant, quiet\] On it → \*\*Codes\*\*\.\n\[Assistant, BUZZ\] \[Codes\] Done\./)
 })

@@ -33,6 +33,8 @@ export interface ChatMessage {
   source: string
   text: string
   at: string
+  /** No phone buzz for it (a [quiet] reply, or the router's own lines). */
+  quiet?: boolean
 }
 
 export interface ChatView {
@@ -125,6 +127,9 @@ export class EvalHub {
       FLEET_HOME: this.fleet,
       // A local-model run measures one model, and the machine never loads a second: every worker on the Assistant's.
       ...(this.o.localOnly ? { WORKERS_ON_ASSISTANT_MODEL: '1' } : {}),
+      // The router Assistant (the default) or, with ROUTER_ASSISTANT=0 on the eval runner, the old one.
+      ROUTER_ASSISTANT: process.env.ROUTER_ASSISTANT === '0' ? '0' : '1',
+      ...(process.env.ROUTER_MODEL ? { ROUTER_MODEL: process.env.ROUTER_MODEL } : {}),
       WORK_DIR: this.work,
       CHAT_HOME: this.home,
       UPLOADS_DIR: join(this.root, 'uploads'),

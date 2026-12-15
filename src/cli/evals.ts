@@ -38,6 +38,8 @@ Modes: assistant = the Assistant and its workers; solo = one plain chat with the
   {model} in a harness's model is the --models name (sonnet). Default --modes: assistant,solo.
   router = an eval-only router in front of plain chats: each message goes to the chat already doing that job,
     a new chat, or a status answer from the records; held to the outcome checks. [--router-model haiku] classifies.
+Assistant mode runs the router Assistant (the default; ROUTER_MODEL picks its model), held to outcome checks;
+  ROUTER_ASSISTANT=0 on the runner measures the old Assistant, every message a turn, on all its checks.
 Instructions: default = Limeade's defaults/assistant.md; mine = your ~/.claude/agents/assistant.md.
 Results: Insights › Evals board, or \`limeade insights query '{"from":"evals","measures":["avg:pass"],"by":"combo"}'\`.`
 
@@ -246,6 +248,8 @@ async function main() {
   const suite = `${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}-${randomBytes(2).toString('hex')}`
   const fallback = join(tmpdir(), `limeade-evals-${process.getuid?.() ?? 'user'}`, suite)
   const runner = new EvalRunner({
+    routerApp: env.ROUTER_ASSISTANT !== '0',
+    assistantRole: (i) => texts.get(i ?? 'default') ?? assistantText('default'),
     hub: (i) => new EvalHub({ appDir: APP, assistant: texts.get(i ?? 'default') ?? assistantText('default'), claudeToken: token, path: env.PATH ?? '', ollamaUrl: flags.ollama, localOnly: models.every((m) => m.startsWith('local:')), log: say }),
     rival: (rival, model) => {
       const bare = model.slice(model.indexOf(':') + 1)

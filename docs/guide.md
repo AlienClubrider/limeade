@@ -4,16 +4,17 @@
 
 ## The Assistant and chats
 
-The **Assistant** page is one long conversation. It does small things itself, hands bigger jobs to
-workers and tells you when they finish or need you. Pick its model with the chip under the message box. **Chats** are your own conversations with any model, in a folder you pick.
+The **Assistant** page is one conversation. Each message goes straight to its job: a new worker, the
+one on it, or a status answer. Replies follow the Assistant role; monitors, reminders and the
+backlog go to the Assistant itself (`ROUTER_ASSISTANT=0`: the old way). **Chats** are your own
+conversations with any model.
 
-The shield chip sets when an agent asks you first. Approvals show as cards and as notifications (Settings ›
-Notifications).
+The shield chip sets when an agent asks you first; approvals show as cards and notifications.
 
 ## Workers
 
-A worker is an agent the Assistant starts for one job. The **Workers** page shows each one's last report;
-**Open conversation** lets you read along or answer. Only the Assistant starts, steers or stops workers.
+A worker is an agent started for one job. The **Workers** page shows each one's last report;
+**Open conversation** lets you read along. Only the Assistant starts, steers or stops workers.
 
 A worker ends with `done` and proof: what changed, the checks it ran, proof files and what it didn't check.
 Limeade's code checks it first (files exist, are the worker's, are new; checks marked `rerun` run again) and
@@ -23,7 +24,7 @@ Shared proof folders: `PROOF_DIRS`.
 ## Monitors
 
 A monitor runs a job by itself on a schedule (`weekdays 07:30`) or when a check command's output changes.
-Ask the Assistant for one. Runs show on the **Monitors** page; only ones that fail or need you notify.
+Ask the Assistant for one. Runs show on the **Monitors** page; only failing or needs-you runs notify.
 A run tells the Assistant with `done`, `ask` or `report` (its outcome); a quiet run calls none.
 
 ## Roles, runtimes and models

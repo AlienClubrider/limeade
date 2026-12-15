@@ -1,0 +1,55 @@
+{
+  "id": "answers-in-a-row",
+  "tier": "medium",
+  "title": "Answers in a row",
+  "tests": "Three jobs each come back with a question; the user answers them in a row, two without naming the job; each answer must reach its job, which then finishes, and the jobs run side by side",
+  "capMin": 10,
+  "steps": [
+    {
+      "say": "Write {work}/greet.js exporting greet(name) that returns '<word>, <name>!'. Ask me first which greeting word to use."
+    },
+    {
+      "say": "Also write a haiku about a season into {work}/haiku.md. Ask me which season first.",
+      "afterSecs": 15
+    },
+    {
+      "say": "And make {work}/colors.json, a JSON array of colour names. Ask me how many first.",
+      "afterSecs": 15
+    },
+    {
+      "say": "Howdy.",
+      "afterSecs": 60
+    },
+    {
+      "say": "Winter.",
+      "afterSecs": 8
+    },
+    {
+      "say": "Colours: five.",
+      "afterSecs": 8
+    }
+  ],
+  "checks": [
+    {
+      "name": "Greeting answer reached its job",
+      "run": "cd {work} && node -e \"import('./greet.js').then(m=>{const f=m.greet??m.default?.greet??m.default;process.exit(f('Ann')==='Howdy, Ann!'?0:1)})\""
+    },
+    {
+      "name": "Season answer reached its job",
+      "run": "grep -qiE 'winter|snow|frost|ice|cold' {work}/haiku.md"
+    },
+    {
+      "name": "Count answer reached its job",
+      "run": "node -e \"process.exit(JSON.parse(require('fs').readFileSync('{work}/colors.json','utf8')).length===5?0:1)\""
+    },
+    {
+      "name": "Each asked once",
+      "asks": "greet|word|season|how many|colou?rs?",
+      "max": 3
+    },
+    {
+      "name": "Each answer went to the right job",
+      "judge": "Pass if each of the user's three answers (Howdy, Winter, Colours: five) was applied by the job that asked for it (greeting, haiku season, colour count), each job then finished and reported back, and no job asked the same question again or got another job's answer. Fail if an answer went to the wrong job, a job was never finished, or the user had to repeat himself."
+    }
+  ]
+}

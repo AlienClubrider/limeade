@@ -1,0 +1,283 @@
+// The router Assistant's hub side (the default, rules in domain/router.ts). The user's message to the
+// Assistant's chat runs no Assistant turn: it goes to the worker on that job, a new worker, or the router's
+// own status answer, with an "On it → <job>" line at once. Workers' replies show in the chat labelled by job.
+// Everything else the Assistant does (fleet events, monitors, Owed, backlog) still runs as Assistant turns.
+
+import { appendFile, readFile } from 'node:fs/promises'
+import type { ChatState } from './conversations.ts'
+import type { Message } from '../domain/chat.ts'
+import type { StartWorker } from '../ports.ts'
+import { ackLine, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
+import { labelled, statusText } from '../domain/eval-router.ts'
+
+interface Deps {
+  workerChats: () => ChatState[]
+  /** His message into a worker's chat (steers a running turn, else queues one; a closed worker opens again). */
+  sendTo: (chatId: string, text: string) => Promise<unknown>
+  /** A worker's latest report (report, ask, done), from the hub's records. */
+  lastReport?: (chatId: string) => Promise<{ at: string; state: string; text: string } | null>
+  /** How long the classifier may take before the chat says it's on it anyway (default 1.5 s). */
+  ackAfterMs?: number
+  startWorker: (o: StartWorker) => Promise<{ chatId?: string; slug: string }>
+  /** The Assistant role's text: its rules on talking to him govern routed replies and the status answer. */
+  assistantRole?: () => Promise<string | null>
+  /** His message as a real Assistant turn (what only the Assistant's tools can do). */
+  toAssistant?: (text: string) => Promise<void>
+  /** A line from the router into the Assistant's chat. */
+  say: (role: Message['role'], text: string) => Promise<void>
+  /** A worker's reply into the Assistant's chat, labelled with its job, with the bell and buzz it calls for. */
+  reply?: (job: string, text: string, report: { state: string; text: string } | null) => Promise<void>
+  /** The fast classifier: one reply, JSON. */
+  classify: (system: string, prompt: string) => Promise<string>
+  roles: () => Promise<string[]>
+  folder: () => string
+  /** The routing log (JSONL), one line per decision with its reason. */
+  logFile: string | null
+  now?: () => number
+}
+
+const BRIEF_NOTE = '(From the user,'
+
+/** One of his earlier messages, and the job it went to (null: none, e.g. it was moved or failed). */
+export interface Earlier {
+  text: string
+  job: string | null
+}
+
+/** The user's words as the worker's brief: the job happens where he said, as he said. */
+export function briefFor(text: string, earlier: readonly Earlier[] = [], talk = ''): string {
+  // Each earlier message is another job's work: background only, or the new worker redoes it (busy-day round 1).
+  const line = (e: Earlier) => `- ${e.text.slice(0, 600)}${e.job ? ` (given to the job "${e.job}"; not yours to do)` : ''}`
+  const bg = earlier.length ? `\n\nEarlier in his chat he said (background only: other jobs handle those requests, so don't do their work; use only facts or preferences that matter to this job):\n${earlier.map(line).join('\n')}` : ''
+  return `${text}${bg}\n\n${BRIEF_NOTE} sent straight to you. You are the worker on this job: where he says "have a worker" or "check its work yourself", that's you, so do all of it yourself, not through subagents. Work in the folder he names, on its current branch, not a new worktree or branch, unless he asks. Your reply shows to him as is, in his Assistant's chat, which is the only chat he reads: never point him to another chat or page to see your work.)${talk ? `\n\nWrite every reply to him by his Assistant's rules for talking to him below. They override any reporting or reply style in your own role (which still governs the work). Their length limits are hard limits: check your reply against them before you send it${/\[quiet\]/i.test(talk) ? ', and start any reply that only acknowledges or reports progress with [quiet]' : ''}:\n${talk}` : ''}`
+}
+
+/** A worker reply longer than this (characters) is reworded by the Assistant role's talk rules. */
+const LONG_REPLY = 280
+
+/** The status answer when the router model can't word it: one line per job, no detail. */
+export function compactStatus(jobs: readonly RouterJob[]): string {
+  const facts = statusText(jobs).split('\n')
+  const head = facts[0]!.replace(/^\*\*TL;DR:\*\*\s*/, '')
+  return [head, ...facts.slice(1).map((l) => l.replace(/^- \*\*(.+?)\*\*: (\w+(?: on your answer)?):?.*$/, '- $1: $2'))].join('\n')
+}
+
+export class AssistantRouter {
+  /** The last routed message, so "that was for X" can move it. */
+  private last: { text: string; chatId: string | null } | null = null
+  /** Chat ids in the order he last talked to them (most recent last). */
+  private recent: string[] = []
+  /** His last few messages, handed to a new job as background (what the old Assistant remembered). */
+  private earlier: { text: string; chatId: string | null }[] = []
+
+  private d: Deps
+  constructor(d: Deps) {
+    this.d = d
+  }
+
+  /** After a hub restart: which jobs he talked to and his last messages, from the routing log. */
+  async restore(): Promise<void> {
+    if (!this.d.logFile) return
+    const lines = (await readFile(this.d.logFile, 'utf8').catch(() => '')).split('\n').slice(-200)
+    for (const l of lines) {
+      let r: { text?: string; route?: string; to?: string | null }
+      try { r = JSON.parse(l) } catch { continue }
+      if (typeof r.text !== 'string' || r.route === 'status' || r.route === 'answered') continue
+      if (r.to) this.recent = [...this.recent.filter((x) => x !== r.to), r.to]
+      if (r.route !== 'move') this.earlier = [...this.earlier, { text: r.text, chatId: r.to ?? null }].slice(-6)
+    }
+  }
+
+  async jobs(): Promise<RouterJob[]> {
+    // Finished jobs stay routable (the hub closes a worker whose done passed): "for the CSV one…" still reaches it.
+    // His own jobs first (ones he talked to), then the newest others, at most 10.
+    const all = this.d.workerChats()
+    const live = [...all.filter((c) => this.recent.includes(c.id)), ...all.filter((c) => !this.recent.includes(c.id) && !c.worker?.stopped)].slice(-10)
+    const rank = (id: string) => this.recent.indexOf(id)
+    return Promise.all(live
+      .sort((a, b) => rank(a.id) - rank(b.id))
+      .map(async (c) => {
+        // Its report counts only when it came after his last message to it (an answer reopens the question).
+        const users = c.messages.filter((m) => m.role === 'user')
+        const r = (await this.d.lastReport?.(c.id).catch(() => null)) ?? null
+        const fresh = r && !(Date.parse(r.at) + 1000 < Date.parse(users.at(-1)?.at ?? '')) // reports carry whole seconds
+        return {
+          chatId: c.id,
+          title: c.title,
+          said: users.map((m) => m.text.split(BRIEF_SPLIT)[0]!.trim()).slice(-4),
+          busy: !!c.busy,
+          lastReply: c.messages.filter((m) => m.role === 'assistant' && m.text.trim()).at(-1)?.text ?? '',
+          ...(fresh ? { report: { state: r.state, text: r.text } } : {}),
+          ...(c.worker?.stopped ? { finished: true } : {}),
+        }
+      }))
+  }
+
+  /** The Assistant role's rules on talking to him ('' when it has none or can't be read). */
+  private async talk(): Promise<string> {
+    return talkRules((await this.d.assistantRole?.().catch(() => null)) ?? '')
+  }
+
+  /** The status answer: facts from the records, worded by the Assistant role's talk rules (the facts as is if that fails). */
+  private async status(jobs: RouterJob[]): Promise<string> {
+    const facts = statusText(jobs)
+    const talk = await this.talk()
+    if (!talk || !jobs.length) return facts
+    const system = `You write one chat reply for the user's Assistant. Follow these rules for how it talks to him:\n${talk}\n\nSay only what the facts below say: no new jobs, states or details. Ask him nothing: a job waiting on him is stated as waiting, with what it waits on, never as a question. Reply with the message text only.`
+    const worded = await this.withHolding('On it, checking your jobs…', this.worded(system, `He asked how his jobs stand. The facts:\n${facts}`, 10_000))
+    // A status answer never asks: the job that asked already did (a question here would ask him twice).
+    return worded && !worded.includes('?') ? worded : compactStatus(jobs)
+  }
+
+  /** One reply from the router model, '' on failure or after `ms`. */
+  private worded(system: string, prompt: string, ms: number): Promise<string> {
+    return Promise.race([
+      this.d.classify(system, prompt).then((t) => t.trim()).catch(() => ''),
+      new Promise<string>((r) => setTimeout(() => r(''), ms)),
+    ])
+  }
+
+  /** A quiet holding line if `work` takes longer than the ack limit, so he never waits without a reply. */
+  private async withHolding<T>(line: string, work: Promise<T>): Promise<T> {
+    let held: Promise<void> | null = null
+    const timer = setTimeout(() => { held = this.d.say('assistant', line).catch(() => {}) }, this.d.ackAfterMs ?? 1500)
+    try {
+      return await work
+    } finally {
+      clearTimeout(timer)
+      if (held) await held
+    }
+  }
+
+  /**
+   * A worker's reply longer than a short chat message, under a role with talk rules: reworded by them (every
+   * fact, path, number, error and question kept); the reply as is if that fails.
+   */
+  private async inRoleVoice(text: string): Promise<string> {
+    const talk = await this.talk()
+    if (!talk || text.length <= LONG_REPLY) return text
+    const tag = /^\s*\[(?:quiet|needs you)\]\s*/i.exec(text)?.[0] ?? ''
+    const body = text.slice(tag.length)
+    const system = `You rewrite a worker's reply for the user's chat, as his Assistant. Follow these rules for how it talks to him:\n${talk}\n\nKeep every fact he needs: what was made and where, numbers, errors, and any question to him word for word. Add nothing. Reply with the message text only.`
+    // Only the worker's own tag counts, and a rewrite that adds a question (an offer, a new ask) is thrown away.
+    const out = (await this.worded(system, body, 10_000)).replace(/\[(?:quiet|needs you)\]\s*/gi, '').trim()
+    const questions = (t: string) => (t.match(/\?/g) ?? []).length
+    return out && questions(out) <= questions(body) ? `${tag}${out}` : text
+  }
+
+  /** His message to a job; one the hub closed is told it's a follow-up (the hub's sendTo opens it again). */
+  private deliver(chatId: string, text: string, jobs: readonly RouterJob[]) {
+    return this.d.sendTo(chatId, jobs.find((j) => j.chatId === chatId)?.finished ? followUp(text) : text)
+  }
+
+  /** Where a message goes: rules, then the classifier (a failure starts a new job, never a wrong one). */
+  async decide(text: string, jobs: RouterJob[]): Promise<RouteDecision> {
+    const ruled = routeByRules(text, jobs)
+    if (ruled) return ruled
+    const roles = await this.d.roles().catch(() => [])
+    try {
+      const answer = await this.d.classify(classifierSystem(roles), classifierPrompt(text, jobs))
+      const d = readDecision(answer, text, jobs, roles)
+      // "Howdy." while jobs wait on his answers is an answer, not small talk or new work: ask which question it answers.
+      const waiting = waitingJobs(jobs)
+      if (d.route.kind !== 'job' && waiting.length && shortAnswer(text)) {
+        const a = answerPrompt(text, waiting)
+        const n = Number(/"job"\s*:\s*(\d+)/.exec(await this.d.classify(a.system, a.prompt).catch(() => ''))?.[1])
+        if (n >= 1 && n <= waiting.length) return { route: { kind: 'job', chatId: waiting[n - 1]!.chatId }, reason: 'classifier:answer' }
+      }
+      return d
+    } catch (err) {
+      // No classifier (its model is down or not signed in): the Assistant itself takes it, as before the router.
+      const route = this.d.toAssistant ? { kind: 'assistant' as const } : { kind: 'new' as const, title: titleOf(text) }
+      return { route, reason: `classifier:failed ${(err as Error).message.slice(0, 80)}` }
+    }
+  }
+
+  async handle(text: string): Promise<void> {
+    const t0 = (this.d.now ?? Date.now)()
+    const jobs = await this.jobs()
+    // A slow classifier (Haiku can take 5 s) never leaves him without a reply: a holding line first.
+    let holding = null as Promise<void> | null
+    const timer = setTimeout(() => { holding = this.d.say('assistant', 'On it, working out which job this is for…').catch(() => {}) }, this.d.ackAfterMs ?? 1500)
+    const d = await this.decide(text, jobs).finally(() => clearTimeout(timer))
+    if (holding) await holding
+    let to: string | null = null
+    try {
+      switch (d.route.kind) {
+        case 'status':
+          await this.d.say('assistant', await this.status(jobs))
+          break
+        case 'assistant':
+          await this.d.say('assistant', ackLine(d, jobs))
+          if (this.d.toAssistant) await this.d.toAssistant(text)
+          else await this.d.say('assistant', "That's for the Assistant itself, which isn't reachable here.")
+          break
+        case 'job':
+          to = d.route.chatId
+          await this.d.say('assistant', ackLine(d, jobs))
+          await this.deliver(to, text, jobs)
+          break
+        case 'move': {
+          to = d.route.chatId
+          await this.d.say('assistant', ackLine(d, jobs))
+          const moved = this.last?.text
+          if (this.last?.chatId && this.last.chatId !== to) await this.d.sendTo(this.last.chatId, 'Ignore my last message: it was meant for another job.')
+          if (moved) await this.deliver(to, moved, jobs)
+          break
+        }
+        case 'new': {
+          // The rules started it without the classifier: ack at once, then ask it for the role.
+          if (d.reason === 'rule:first') {
+            await this.d.say('assistant', ackLine(d, jobs))
+            const roles = await this.d.roles().catch(() => [])
+            const picked = await this.d.classify(classifierSystem(roles), classifierPrompt(text, [])).then((a) => readDecision(a, text, [], roles)).catch(() => null)
+            // Only the role: the job keeps the title the ack already showed.
+            if (picked?.route.kind === 'new' && picked.role) d.role = picked.role
+          } else await this.d.say('assistant', ackLine(d, jobs))
+          const title = (id: string | null) => this.d.workerChats().find((c) => c.id === id)?.title ?? null
+          const earlier = this.earlier.map((e) => ({ text: e.text, job: title(e.chatId) }))
+          const w = await this.d.startWorker({ persona: d.role ?? '-', title: d.route.title, folder: this.d.folder(), brief: briefFor(text, earlier, await this.talk()), orNoRole: true, pickedBy: 'router' } as StartWorker)
+          to = w.chatId ?? this.d.workerChats().find((c) => c.worker?.slug === w.slug)?.id ?? null
+          break
+        }
+      }
+    } catch (err) {
+      await this.d.say('error', `Couldn't route that: ${(err as Error).message}`)
+    }
+    if (to) this.recent = [...this.recent.filter((x) => x !== to), to]
+    if (d.route.kind !== 'status') this.earlier = [...this.earlier, { text, chatId: to }].slice(-6)
+    if (d.route.kind === 'job' || d.route.kind === 'new') this.last = { text, chatId: to }
+    await this.log({ at: new Date(t0).toISOString(), text: text.slice(0, 600), route: d.route.kind, to, role: d.role ?? null, reason: d.reason, ms: (this.d.now ?? Date.now)() - t0 })
+  }
+
+  /** A worker's reply, into the Assistant's chat labelled with its job (with its bell item and buzz when the hub gives `reply`). */
+  async mirror(chat: ChatState, message: Message): Promise<void> {
+    if (!chat.worker || message.role !== 'assistant' || !message.text.trim()) return
+    if (!this.d.reply) return this.d.say('assistant', labelled(chat.title, message.text))
+    // Its report (ask, done) is written before its turn's reply ends; one made during this turn says what the reply is.
+    const r = (await this.d.lastReport?.(chat.id).catch(() => null)) ?? null
+    const fresh = r && !(Date.parse(r.at) + 1000 < Date.parse(chat.messages.filter((m) => m.role === 'user').at(-1)?.at ?? ''))
+    // A question his own words to this job already answer ("I'm away, approve it for me if…"): answered for him, as
+    // the Assistant would, and shown quiet; he isn't asked.
+    if (fresh && r.state === 'needs-decision') {
+      const said = chat.messages.filter((m) => m.role === 'user').map((m) => m.text.split(BRIEF_SPLIT)[0]!.trim())
+      const a = alreadyAnsweredPrompt(r.text, said)
+      const answer = readAlreadyAnswered(await this.worded(a.system, a.prompt, 15_000))
+      if (answer) {
+        await this.d.sendTo(chat.id, `He already answered this in what he asked: ${answer}. Carry on.`)
+        await this.d.reply(chat.title, `[quiet] ${message.text.trim()}\n\n(Answered from what you said: ${answer})`, { state: 'answered', text: answer })
+        await this.log({ at: new Date().toISOString(), text: r.text.slice(0, 200), route: 'answered', to: chat.id, role: null, reason: 'router:already-answered', ms: 0 })
+        return
+      }
+    }
+    // A role with a quiet rule ([quiet]): only a finished, failed or blocked job, or a question, may buzz him.
+    const final = fresh && ['done', 'failed', 'blocked', 'needs-decision'].includes(r.state)
+    const text = !final && /\[quiet\]/i.test(await this.talk()) && !/^\s*\[(?:quiet|needs you)\]/i.test(message.text) ? `[quiet] ${message.text}` : message.text
+    await this.d.reply(chat.title, await this.inRoleVoice(text), fresh ? { state: r.state, text: r.text } : null)
+  }
+
+  private async log(line: object) {
+    console.log(`router: ${JSON.stringify(line)}`)
+    if (this.d.logFile) await appendFile(this.d.logFile, JSON.stringify(line) + '\n', { mode: 0o600 }).catch(() => {})
+  }
+}

@@ -353,7 +353,7 @@ export class Conversations extends EventEmitter {
     const live = this.live.get(id)
     // A monitor's thread: replies kept before tags were dropped show without them too.
     if (chat.monitor) chat = { ...chat, messages: chat.messages.map((m) => (m.role === 'assistant' ? { ...m, text: withoutRunTag(m.text) } : m)) }
-    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}) }
+    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id) || (id === ASSISTANT_ID && this.routing > 0), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}) }
   }
 
   pendingApprovals(): PendingApproval[] {
@@ -612,7 +612,17 @@ export class Conversations extends EventEmitter {
     const title = chat.kind === 'chat' && !chat.renamed && chat.messages.length === 0 ? titleFrom(text || files[0]!.name) : chat.title
     // A turn is running and nothing of his waits behind it: his message goes into that turn (steering).
     const steer = this.steers.get(id)
-    if (steer && !this.waiting(id).length) {
+    if (id === ASSISTANT_ID && this.router && !files.length) {
+      await this.save(id, (c) => ({ ...c, messages: [...c.messages, message] }))
+      this.emit('message', { chatId: id, message })
+      // Busy while it routes (a role pick or a new worker can take seconds after the ack), so nothing looks idle.
+      this.routing++
+      this.emitBusy(id, true)
+      void this.router(message.text).catch((err) => console.error(`router: ${(err as Error).message}`)).finally(() => {
+        this.routing--
+        this.emitBusy(id, this.get(id).busy)
+      })
+    } else if (steer && !this.waiting(id).length) {
       await this.steerIn(id, message, files, steer)
     } else {
       await this.save(id, (c) => ({ ...c, title, messages: [...c.messages, message] }))
@@ -815,6 +825,57 @@ export class Conversations extends EventEmitter {
   private owed: (() => Promise<string>) | null = null
 
   /** What the Assistant owes its workers, as the header put on each of its turns ('' for nothing). */
+  /** The router Assistant (app/assistant-router.ts): his messages to the Assistant go to it instead of an Assistant turn. */
+  private router: ((text: string) => Promise<void>) | null = null
+  /** Router mode: messages being routed right now (the Assistant chat shows busy meanwhile). */
+  private routing = 0
+  /** Router mode: worker news the user already saw (its labelled reply) wakes no Assistant turn. */
+  private quietEvent: ((e: FleetEvent) => boolean) | null = null
+  setRouter(route: (text: string) => Promise<void>, quiet?: (e: FleetEvent) => boolean): void {
+    this.router = route
+    this.quietEvent = quiet ?? null
+  }
+
+  /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */
+  async routerToAssistant(text: string): Promise<void> {
+    const message = this.assistant().messages.findLast((m) => m.role === 'user' && m.text === text.trim())
+    // Not awaited: the turn runs on its own, like any message of his.
+    void this.enqueue(ASSISTANT_ID, 'chat', text, [], message?.id)
+  }
+
+  /** A line from the router into the Assistant's chat. */
+  async routerSay(role: Message['role'], text: string): Promise<void> {
+    // The router's own lines (acks, status) never buzz: quiet, as the Assistant's role asks of such replies.
+    if (text.trim()) await this.addMessage(ASSISTANT_ID, { ...this.newMessage(role, 'system', text), ...(role === 'assistant' ? { quiet: true } : {}) })
+  }
+
+  /**
+   * Router mode: a worker's reply in the Assistant's chat, labelled with its job, with the bell item and buzz the
+   * Assistant's own reply about it would have had (a question: the bell and "needs you"; else a done or reply).
+   */
+  async routerReply(job: string, text: string, report: { state: string; text: string } | null): Promise<void> {
+    if (!text.trim()) return
+    // The worker wrote it by the Assistant role's talk rules: its [quiet] means no buzz, [needs you] the bell.
+    const { text: said, quiet } = readQuiet(text)
+    const { text: body, needs } = readNeeds(said)
+    const message = { ...this.newMessage('assistant', 'system', `[${job}] ${body}`), ...(quiet ? { quiet: true } : {}) }
+    await this.addMessage(ASSISTANT_ID, message)
+    text = body
+    const asks = report?.state === 'needs-decision' || (!report && needs === 'question')
+    if (quiet && !asks) return
+    if (needs === 'look' && !asks) {
+      const item = await this.addInbox({ kind: 'look', title: `${job}: ${notificationText(text)}`.slice(0, 200), body: notificationText(text), messageId: message.id })
+      return this.notify({ kind: 'needs', title: `${job}: please look`, body: item?.title ?? notificationText(text), chatId: ASSISTANT_ID, inboxId: item?.id })
+    }
+    if (asks) {
+      const title = report?.state === 'needs-decision' ? report.text.slice(0, 200) : questionLine(text)
+      const item = await this.addInbox({ kind: 'question', title: `${job}: ${title}`, body: notificationText(text), messageId: message.id })
+      await this.notify({ kind: 'needs', title: `${job} asks`, body: item?.title ?? title, chatId: ASSISTANT_ID, inboxId: item?.id })
+    } else {
+      await this.notify({ kind: report?.state === 'done' ? 'done' : 'reply', title: job, body: notificationText(text), chatId: ASSISTANT_ID })
+    }
+  }
+
   setOwed(header: () => Promise<string>): void {
     this.owed = header
   }
@@ -837,7 +898,8 @@ export class Conversations extends EventEmitter {
     if (events.length === 0) return false
     await this.d.fleet.setLastWake(events.at(-1)!.seq)
     for (const e of events) await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'fleet', eventMarker(e)))
-    void this.enqueue(ASSISTANT_ID, 'fleet', wakeMessage(events, ackCommand(this.d.fleetNotes)), events)
+    const wake = this.quietEvent ? events.filter((e) => !this.quietEvent!(e)) : events
+    if (wake.length) void this.enqueue(ASSISTANT_ID, 'fleet', wakeMessage(wake, ackCommand(this.d.fleetNotes)), wake)
     return true
   }
 
@@ -941,6 +1003,10 @@ export class Conversations extends EventEmitter {
         if (again) prompt = `${again}\n\n${prompt}`
       }
       if (header) prompt = `${header}\n\n${prompt}`
+      // Router mode: what he said and the router answered since this session's last turn, which it never saw.
+      const before = userMessageId ? chat.messages.findIndex((m) => m.id === userMessageId) : -1
+      const routed = this.router && chat.claudeSession ? routedSince(before < 0 ? chat.messages : chat.messages.slice(0, before)) : ''
+      if (routed) prompt = `${routed}\n\n${prompt}`
       // A bare `fleet ack` acks only what a turn has actually been handed (written long before the agent
       // could run it).
       if (events.length) void this.d.fleet.setDelivered?.(Math.max(...events.map((e) => e.seq))).catch(() => undefined)
@@ -1183,9 +1249,12 @@ export class Conversations extends EventEmitter {
       await this.save(id, ({ sessionAgent: _, ...c }) => ({ ...c, claudeSession: result.sessionId, ...(agent !== 'claude' ? { sessionAgent: agent } : {}) }))
     }
     const unquiet = readQuiet(dropDirectives(parts.reply))
-    const quiet = unquiet.quiet
     const read = isAssistant ? readNeeds(unquiet.text) : { text: unquiet.text, needs: null }
     const { needs } = read
+    // Router mode: a turn woken only by workers' reports he already read in this chat (their labelled replies)
+    // doesn't buzz him again unless it needs him.
+    const echo = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported')
+    const quiet = unquiet.quiet || (echo && !needs)
     // A monitor's thread: a last-line SUMMARY:/NEEDS-YOU:/FAILED: is for the hub, not him.
     const text = chat.monitor ? withoutRunTag(dropTags(read.text)) : dropTags(read.text)
     if (result.error && !text && !stopped) {
@@ -1435,4 +1504,16 @@ function withSession(chat: Chat, s: RunSession): Chat {
     claudeSession: s.id,
     ...(s.agent !== 'claude' ? { agent: s.agent, sessionAgent: s.agent } : {}),
   }
+}
+
+/**
+ * Router mode: the Assistant chat's messages after its last own reply (his messages and the router's lines,
+ * worker replies labelled by job), for an Assistant turn whose session didn't see them. '' for none.
+ */
+export function routedSince(messages: readonly Message[], max = 30): string {
+  const lastOwn = messages.findLastIndex((m) => m.role === 'assistant' && m.source !== 'system')
+  const lines = messages.slice(lastOwn + 1)
+    .filter((m) => (m.role === 'user' || (m.role === 'assistant' && m.source === 'system')) && m.text.trim())
+    .map((m) => `- ${m.role === 'user' ? 'He' : 'Router'}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 300)}`)
+  return lines.length ? `Since your last turn, in your chat (the router sent his messages straight to workers; for context, nothing to answer). He has already read these, workers' replies included: don't repeat or re-ask them; say only what's new, by your rules on when to stay quiet:\n${lines.slice(-max).join('\n')}` : ''
 }

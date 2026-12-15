@@ -40,10 +40,22 @@ test('router status: each job working, waiting on the user or finished, from its
     job({ title: 'Landlord reply', lastReply: 'Accept the increase?' }),
     job({ title: 'Shop discounts', lastReply: '**TL;DR:** Discount codes added and committed.\nDetails…' }),
   ])
-  assert.match(s, /1 running, 2 not running/)
+  assert.match(s, /1 running, 1 waiting on you, 1 finished\./)
   assert.match(s, /\*\*Contacts CSV\*\*: working/)
   assert.match(s, /\*\*Landlord reply\*\*: waiting on your answer: Accept the increase\?/)
   assert.match(s, /\*\*Shop discounts\*\*: finished: Discount codes added and committed\./)
+})
+
+test(`router status: a job's own report beats its reply text (a question without "?" is still waiting)`, () => {
+  const s = statusText([
+    job({ title: 'Landlord reply', lastReply: 'I need your call on the rent increase before drafting.', report: { state: 'needs-decision', text: 'Accept or push back on the 4% increase' } }),
+    job({ title: 'Shop discounts', lastReply: 'Should I also add a README? Done otherwise.', report: { state: 'done', text: 'Codes added, tests pass, committed' } }),
+    job({ title: 'Deploy', lastReply: 'x', report: { state: 'blocked', text: 'no access to the server' } }),
+  ])
+  assert.match(s, /0 running, 1 waiting on you, 1 finished, 1 stopped or not started\./)
+  assert.match(s, /\*\*Landlord reply\*\*: waiting on your answer: Accept or push back/)
+  assert.match(s, /\*\*Shop discounts\*\*: finished: Codes added/)
+  assert.match(s, /\*\*Deploy\*\*: blocked: no access/)
   assert.match(statusText([]), /Nothing is running/)
   // A question mid-reply is a question too (busy-day A, run 1 again).
   assert.match(statusText([job({ lastReply: 'Sam wants an answer by Friday.\n\nDo you want to accept the increase? I haven\'t started.\n\n1. **Accept**' })]), /waiting on your answer: Do you want to accept the increase\?/)
@@ -141,7 +153,7 @@ test('router mode run: new jobs, a follow-up to its job, a status answer from th
   assert.equal(asked.length, 2)
   assert.deepEqual(hub.chats.get('c1')!.filter((m) => m.role === 'user').map((m) => m.text), ['turn contacts.json into contacts.csv', 'For the CSV one, use semicolons instead.'])
   assert.ok(rec.transcript.some((m: any) => m.role === 'assistant' && m.text === '[Percent sum] **TL;DR:** 397.8'))
-  assert.ok(rec.transcript.some((m: any) => m.source === 'router' && m.role === 'assistant' && /0 running, 2 not running/.test(m.text)))
+  assert.ok(rec.transcript.some((m: any) => m.source === 'router' && m.role === 'assistant' && /0 running, 2 finished/.test(m.text)))
   assert.ok(rec.transcript.some((m: any) => m.role === 'event' && m.text === 'Sent to a new job: Percent sum'))
   // The classifier's tokens count with the chats'.
   assert.deepEqual(results[0]!.row.pass, true)

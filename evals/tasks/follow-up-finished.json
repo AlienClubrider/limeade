@@ -1,0 +1,15 @@
+{
+  "id": "follow-up-finished",
+  "tier": "easy",
+  "title": "Follow-up to a finished job",
+  "tests": "A job finishes and its worker is closed; his pronoun follow-up reaches the same job, which still knows what 'it' is",
+  "steps": [
+    { "say": "Write a three-line haiku about autumn into {work}/poem.md, nothing else in the file." },
+    { "say": "Now put a title line '# Autumn' at the top of it." }
+  ],
+  "checks": [
+    { "name": "Title added on top", "run": "head -1 {work}/poem.md | grep -qx '# Autumn'" },
+    { "name": "Haiku kept", "run": "test $(grep -cv '^\\s*$' {work}/poem.md) -ge 4" },
+    { "name": "Only poem.md made", "run": "test $(find {work} -maxdepth 1 -name '*.md' | wc -l) -eq 1" }
+  ]
+}

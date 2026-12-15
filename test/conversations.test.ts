@@ -1514,3 +1514,49 @@ for (const runtime of ['claude', 'codex'] as const) test(`overnight events fill 
   assert.match(morning.prompt, /--- User · [^\n]+ ---\nAnd the DNS\?\n\n--- You · [^\n]+ ---\n\*\*TL;DR:\*\* Point the domain/)
   assert.ok(morning.prompt.endsWith('(The new message:)\n\nWhat did we just discuss?'))
 })
+
+test('router mode: a worker question lands in the bell and buzzes as needs-you; a done buzzes as done', async () => {
+  const { c, notices, inbox } = setup()
+  await c.routerReply('Landlord reply', 'Should I accept the increase?', { state: 'needs-decision', text: 'Accept or push back?' })
+  await c.routerReply('Shop codes', 'Codes added and committed.', { state: 'done', text: 'Codes added' })
+  assert.deepEqual(inbox.all().map((i) => [i.kind, i.title]), [['question', 'Landlord reply: Accept or push back?']])
+  assert.deepEqual(notices.items.map((n) => [n.kind, n.title]), [['needs', 'Landlord reply asks'], ['done', 'Shop codes']])
+  assert.match(c.get('assistant').messages.at(-1)!.text, /^\[Shop codes\] Codes added/)
+})
+
+test('router mode: the Assistant chat shows busy while a message is routed, idle after', async () => {
+  const { c } = setup()
+  let release!: () => void
+  c.setRouter(() => new Promise<void>((r) => (release = r)))
+  await c.send('assistant', 'Add discount codes')
+  assert.equal(c.get('assistant').busy, true)
+  release()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(c.get('assistant').busy, false)
+})
+
+test('router mode: a worker reply marked [quiet] shows without the marker and never buzzes; router lines are quiet', async () => {
+  const { c, notices } = setup()
+  await c.routerReply('Shop codes', '[quiet] Still running the slow suite.', null)
+  await c.routerSay('assistant', 'On it → **Shop codes**.')
+  const msgs = c.get('assistant').messages.slice(-2)
+  assert.deepEqual(msgs.map((m) => [m.text, m.quiet]), [['[Shop codes] Still running the slow suite.', true], ['On it → **Shop codes**.', true]])
+  assert.equal(notices.items.length, 0)
+})
+
+test('router mode: an Assistant turn woken only by a worker report he already read stays quiet unless it needs him', async () => {
+  const claude = new FakeEngine(async () => ({ text: 'The install failed with a 404; should I drop that dependency?', sessionId: 's1' }) as TurnResult)
+  const { c, notices } = setup({ claude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1 2026-11-17T10:00:00Z deps reported: done: npm install failed (404)'] })
+  c.setRouter(async () => {})
+  await c.checkFleet()
+  await idle(c, 'assistant')
+  // A question still needs him: it buzzes.
+  assert.equal(notices.items.at(-1)?.kind, 'needs')
+  const quietClaude = new FakeEngine(async () => ({ text: 'The install failed with a 404 and nothing changed.', sessionId: 's1' }) as TurnResult)
+  const h = setup({ claude: quietClaude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1 2026-11-17T10:00:00Z deps reported: done: npm install failed (404)'] })
+  h.c.setRouter(async () => {})
+  await h.c.checkFleet()
+  await idle(h.c, 'assistant')
+  assert.equal(h.notices.items.length, 0)
+  assert.equal(h.c.get('assistant').messages.at(-1)!.quiet, true)
+})

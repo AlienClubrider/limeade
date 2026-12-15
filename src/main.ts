@@ -1,5 +1,7 @@
 // Wires the hub together from environment settings and starts it.
 
+import { AssistantRouter } from './app/assistant-router.ts'
+import type { Message } from './domain/chat.ts'
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -58,7 +60,7 @@ import { SHIPPED_ROLE_COMBOS } from './domain/shipped-roles.ts'
 import { fleetDirProblem, parseOwnerMark, sharedOwner } from './domain/shared-owner.ts'
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
-import { HubWorkers } from './app/workers.ts'
+import { HubWorkers, CLOSES } from './app/workers.ts'
 import { owedHeader } from './domain/owed.ts'
 import { openItemLines } from './domain/carry-over.ts'
 import { parseBacklog } from './domain/backlog.ts'
@@ -582,6 +584,50 @@ const workers = fl.kind === 'scripts'
 if (workers instanceof HubWorkers) {
   const hw = workers
   conversations.setOwed(async () => owedHeader(await hw.owed(), Date.now()))
+  // The router Assistant (the default; ROUTER_ASSISTANT=0 turns it off): his messages go straight to the job, no Assistant turn.
+  if (cfg.routerAssistant) {
+    const router = new AssistantRouter({
+      workerChats: () => conversations.workerChats(),
+      sendTo: async (chatId, text) => {
+        const w = conversations.workerChats().find((c) => c.id === chatId)?.worker
+        if (!w) return conversations.send(chatId, text)
+        // A finished job he talks to again opens again, in the same conversation; the hub's send keeps it open
+        // (a worker the hub was about to close for a passing done stays open for his new message).
+        if (w.stopped) await conversations.setWorker(chatId, { ...w, stopped: false })
+        return hw.send(w.slug, text)
+      },
+      lastReport: async (chatId) => {
+        const w = conversations.workerChats().find((c) => c.id === chatId)?.worker
+        return w ? (await fleet.statusLines(w.slug)).at(-1) ?? null : null
+      },
+      startWorker: async (o) => {
+        const w = await hw.start(o)
+        return { slug: w.id, chatId: w.chatId }
+      },
+      say: (role, text) => conversations.routerSay(role, text),
+      reply: (job, text, report) => conversations.routerReply(job, text, report),
+      toAssistant: (text) => conversations.routerToAssistant(text),
+      assistantRole: () => shared.instructions('assistant'),
+      // ROUTER_MODEL: a Claude model (sonnet by default) or local:<ollama tag>, e.g. local:qwen3.8:27b.
+      classify: (system, prompt) => cfg.routerModel.startsWith('local:')
+        ? localModels.complete({ model: cfg.routerModel.slice(6), effort: 'low', system: `/no_think ${system}`, prompt, json: true })
+        : claudeCli.complete({ model: cfg.routerModel, effort: 'low', system, prompt }),
+      roles: async () => (await shared.agents()).filter((a) => a.id !== 'assistant').map((a) => a.id),
+      folder: () => workDir,
+      logFile: join(stateDir, 'router-log.jsonl'),
+    })
+    // Worker news the user already saw as its labelled reply (a done whose proof passed, a question, a failure or
+    // block it explained) wakes no Assistant turn; stuck, no-proof and approval news still does.
+    const workerSlugs = () => new Set(conversations.workerChats().map((c) => c.worker!.slug))
+    await router.restore()
+    conversations.setRouter((text) => router.handle(text), (e) =>
+      e.kind === 'reported' && workerSlugs().has(e.slug) && (/^(?:needs-decision|failed|blocked):/.test(e.text) || (/^done:/.test(e.text) && e.text.includes(CLOSES))))
+    conversations.on('message', ({ chatId, message }: { chatId: string; message: Message }) => {
+      if (chatId === 'assistant') return
+      const chat = conversations.workerChats().find((c) => c.id === chatId)
+      if (chat) void router.mirror(chat, message)
+    })
+  }
 }
 
 // Monitors: recurring agent jobs, each run one turn on the Assistant's agent and model (like its workers).

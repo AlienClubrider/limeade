@@ -1,0 +1,188 @@
+// The router Assistant (the default; ROUTER_ASSISTANT=0 turns it off): each message to the Assistant's chat goes, without an
+// Assistant turn, to (a) the worker already on that job, (b) a new worker, or (c) the router itself for
+// "what's running". Rules first, then a fast classifier. Pure rules here; the hub wiring is
+// app/assistant-router.ts. Builds on the eval router's rules (domain/eval-router.ts).
+
+import { jobNamed, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
+
+export type { Route, RouterJob }
+
+/** The app router's routes: the eval router's, and the Assistant's own business (a real Assistant turn). */
+export type AppRoute = Route | { kind: 'assistant' }
+
+/** Why a message went where it did, kept in the routing log. */
+export interface RouteDecision {
+  route: AppRoute
+  /** 'rule:status', 'rule:move', 'rule:named', 'rule:first', 'classifier', 'classifier:unreadable', 'classifier:failed'. */
+  reason: string
+  role?: string
+}
+
+/** "for the CSV job: …", "CSV job: …", "re CSV: …": the user names the job himself. */
+const NAMED = /^\s*(?:(?:for|re|to|(?:a\s+)?change of plan (?:on|for)|about)\s+(?:the\s+)?)(.{2,60}?)(?:\s+(?:job|one))?\s*[:,\-–]\s+\S/i
+const NAMED_JOB = /^\s*(?:the\s+)?(.{2,60}?)\s+job\s*[:\-–]\s+\S/i
+
+/** Words that name nothing: "the CSV one" names the CSV job, not every job with "one" in it. */
+const STOP = /\b(?:one|job|thing|that|this|the|for|work|task)\b/gi
+
+/** What only the Assistant can do (its tools): monitors and reminders, the backlog, stopping or restarting workers. */
+const ASSISTANT = /\b(?:remind me|every (?:morning|day|evening|night|week|weekday|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|day|evening|week)|let me know when|watch for|(?:the|my|to the|on the) backlog|monitors?\b(?= (?:that|to|for|which))|(?:stop|restart|cancel|kill) (?:the |that |this |all (?:the )?)?(?:[\w-]+ )?(?:workers?|jobs?)\b)/i
+
+/** The deterministic routes (no model): status, a move, an explicitly named job, the first message. Null: ask the classifier. */
+export function routeByRules(text: string, jobs: readonly RouterJob[]): RouteDecision | null {
+  if (ASSISTANT.test(text)) return { route: { kind: 'assistant' }, reason: 'rule:assistant' }
+  const m = NAMED.exec(text) ?? NAMED_JOB.exec(text)
+  if (m && jobs.length) {
+    const j = jobNamed(m[1]!.replace(STOP, ' '), jobs)
+    if (j) return { route: { kind: 'job', chatId: j.chatId }, reason: `rule:named "${m[1]!.trim()}"` }
+  }
+  const r = ruleRoute(text, jobs)
+  if (!r) return null
+  const reason = r.kind === 'status' ? 'rule:status' : r.kind === 'move' ? 'rule:move' : 'rule:first'
+  return { route: r, reason }
+}
+
+export function classifierSystem(roles: readonly string[]): string {
+  return (
+    'You route a user\'s chat message to one of their running jobs, or to a new job. Reply with JSON only, no prose: ' +
+    '{"job": <the job number it continues, answers or changes>}, ' +
+    `{"new": "<a 2-5 word title for the new job>", "role": "<the role whose work this is, from: ${roles.join('; ') || 'none'}; \"general\" when none clearly fits>"}, ` +
+    'or {"status": true} when it only asks how the jobs stand (a quick question that mentions the jobs in passing, like "while that\'s going: what\'s 2+2?", is new), ' +
+    'or {"assistant": true} when it is about running the jobs themselves rather than doing work: a recurring or scheduled job, a reminder, the backlog, stopping or restarting a job, a question across several jobs (how they compare or relate), or a note with nothing to do yet (background, a preference). ' +
+    'A short reply (a word or a phrase) while jobs are waiting on his answer answers one of them: pick the job whose question it answers. ' +
+    'A message that refers to a job (by topic, file, "it", "that one"), answers a job\'s question or changes its work belongs to that job; ' +
+    'a pronoun follow-up with no other topic belongs to the job most recently talked to (the last one listed). ' +
+    'A new request that only mentions an old job as background is new. Anything else, including an unrelated quick question, is new.'
+  )
+}
+
+/** The jobs, most recently talked to last, so "it" and "that" resolve to the last one. */
+export function classifierPrompt(text: string, jobs: readonly RouterJob[]): string {
+  const list = jobs.map((j, i) => {
+    const q = j.report?.state === 'needs-decision' ? j.report.text.slice(0, 200) : questionIn(j.lastReply)
+    return `${i + 1}. ${j.title}${j.busy ? ' (working)' : j.finished ? ' (finished)' : ''}: ${j.said.map((s) => s.slice(0, 300)).join(' / ')}${q ? ` — it asked the user: ${q}` : ''}`
+  })
+  return ['Jobs (last = most recently talked to):', ...list, '', `Message: ${text}`].join('\n')
+}
+
+/** Words a real status question asks about, in its last clause ("quick one while that's going: what's 17% of 2,340?" has none). */
+const STATUSY = /\b(?:running|status|progress|where|how(?:'s| is| are)|going on|updates?|news|done|finished|stand|jobs?|working on|doing|left)\b/i
+
+const FILE = /[\w.-]+\.[a-z]{1,5}\b/gi
+/** "Also/and/then/plus …" naming files the job never mentioned. */
+function addsNewFiles(text: string, job: RouterJob): boolean {
+  if (!/^\s*(?:also|and|then|plus)\b/i.test(text)) return false
+  const files = (text.match(FILE) ?? []).map((f) => f.toLowerCase())
+  const known = `${job.title} ${job.said.join(' ')}`.toLowerCase()
+  return files.length > 0 && files.every((f) => !known.includes(f))
+}
+
+/** The classifier's answer as a decision; anything unreadable is a new job (never a wrong existing one). */
+export function readDecision(answer: string, text: string, jobs: readonly RouterJob[], roles: readonly string[]): RouteDecision {
+  let route = readRoute(answer, text, jobs)
+  // A status answer to a question about something else loses that question: only take it when it asks about the jobs.
+  if (route.kind === 'status' && !STATUSY.test(text.split(/:\s+/).at(-1) ?? text)) route = { kind: 'new', title: titleOf(text) }
+  // "Also, turn contacts.json into contacts.csv" is another ask, not more of a job that never named those files.
+  if (route.kind === 'job' && addsNewFiles(text, jobs.find((j) => j.chatId === (route as { chatId: string }).chatId)!)) route = { kind: 'new', title: titleOf(text) }
+  let role: string | undefined
+  let readable = false
+  try {
+    const j = JSON.parse(/\{[\s\S]*\}/.exec(answer)?.[0] ?? '') as { role?: unknown; job?: unknown; new?: unknown; status?: unknown }
+    if ((j as { assistant?: unknown }).assistant === true) return { route: { kind: 'assistant' }, reason: 'classifier' }
+    readable = j.job !== undefined || j.new !== undefined || j.status === true
+    if (typeof j.role === 'string' && roles.includes(j.role)) role = j.role
+  } catch {}
+  return { route, reason: readable ? 'classifier' : 'classifier:unreadable', ...(role && route.kind === 'new' ? { role } : {}) }
+}
+
+/** What the chat shows at once when a message is routed: "On it → <job>". */
+export function ackLine(d: RouteDecision, jobs: readonly RouterJob[]): string {
+  const name = (id: string) => jobs.find((j) => j.chatId === id)?.title ?? 'that job'
+  switch (d.route.kind) {
+    case 'new': return `On it → new job **${d.route.title}**${d.role ? ` (${d.role})` : ''}. Wrong place? Say "that was for <job>".`
+    case 'job': return `On it → **${name(d.route.chatId)}**. Wrong place? Say "that was for <job>".`
+    case 'move': return `Moved → **${name(d.route.chatId)}**.`
+    case 'status': return ''
+    case 'assistant': return 'On it → the Assistant.'
+  }
+}
+
+/** Marks the router's own wrapping in a worker's chat, so the job list shows only his words. */
+export const BRIEF_SPLIT = /\n\n(?:Earlier in his chat he said|\(From the user,|\(A follow-up from the user)/
+
+/** His message to a job the hub had closed (its done passed): it opens again in the same conversation. */
+export function followUp(text: string): string {
+  return `${text}\n\n(A follow-up from the user on this job, which you had finished: do it in the same place, then report done again with proof.)`
+}
+
+export { titleOf }
+
+/** Headings of the parts of an Assistant role about how it talks to the user. */
+const TALK_HEADING = /^(?:#+\s*)?(?:reporting|how to (?:communicate|talk|reply)|communicat\w*|replies|reply style|talking to (?:him|her|them|the user))\b/i
+/** Rule lines elsewhere in the role that are about replies or buzzing. */
+const TALK_LINE = /\b(?:(?:every|each|any|a|short|final) repl(?:y|ies)|replies to|tl;dr|summary (?:line|sentence)|notif\w*|buzz\w*|\[quiet\]|\[needs you\]|walls? of text|characters or less|chat bubble)\b/i
+const HEADING = /^(?:#+\s+\S|[A-Z][A-Za-z ,'&/()-]{2,50}$)/
+
+/**
+ * The Assistant role's rules on how it talks to the user (its reporting / communication sections, and rule
+ * lines elsewhere about replies and notifications), for whoever writes into the Assistant's chat in its place:
+ * a routed worker's reply, the router's status answer. Code routes; the role says how the chat talks.
+ */
+export function talkRules(role: string, max = 3500): string {
+  const body = role.replace(/^---[\s\S]*?\n---\s*\n/, '')
+  const out: string[] = []
+  let inTalk = false
+  for (const line of body.split('\n')) {
+    const t = line.trim()
+    if (HEADING.test(t) && !t.startsWith('-')) {
+      inTalk = TALK_HEADING.test(t)
+      continue
+    }
+    if (!t) continue
+    if (inTalk || (t.startsWith('-') && TALK_LINE.test(t))) out.push(t.startsWith('-') ? t : `- ${t}`)
+  }
+  const kept: string[] = []
+  let n = 0
+  for (const l of [...new Set(out)]) {
+    if (n + l.length > max) break
+    kept.push(l)
+    n += l.length + 1
+  }
+  return kept.join('\n')
+}
+
+/** A short answer-like message ("Howdy.", "Winter.", "five"): no question, a few words. */
+export function shortAnswer(text: string): boolean {
+  return !text.includes('?') && text.trim().split(/\s+/).length <= 6
+}
+
+/** The jobs waiting on his answer (a fresh ask, or a reply ending in a question while idle). */
+export function waitingJobs(jobs: readonly RouterJob[]): RouterJob[] {
+  return jobs.filter((j) => !j.busy && (j.report?.state === 'needs-decision' || (!j.report && !!questionIn(j.lastReply))))
+}
+
+/** The second ask for a short answer: which waiting job's question it answers. */
+export function answerPrompt(text: string, waiting: readonly RouterJob[]): { system: string; prompt: string } {
+  return {
+    system: 'The user is answering one of these open questions from his jobs. His answer may be a choice that wasn\'t offered (a different greeting, name, number or date); it still answers the question it fits. Reply with JSON only: {"job": <the number of the question it answers>}, or {"job": 0} only if it fits none of them.',
+    prompt: [...waiting.map((j, i) => `${i + 1}. ${j.title}: ${j.report?.state === 'needs-decision' ? j.report.text : questionIn(j.lastReply) ?? ''}`), '', `Answer: ${text}`].join('\n'),
+  }
+}
+
+/** Does what he told this job already answer its question? Only from his words, never a choice of the router's. */
+export function alreadyAnsweredPrompt(question: string, said: readonly string[]): { system: string; prompt: string } {
+  return {
+    system: 'A worker asked the user a question. Decide only from what the user already told this job whether he has answered it (for example "approve it for me if it has those three columns", "use whatever you think"). Reply with JSON only: {"answered": true, "answer": "<his answer, restated from his own words>"} or {"answered": false}. Never make a choice he didn\'t make; if in doubt, false.',
+    prompt: [`Question: ${question}`, '', 'What he told this job:', ...said.map((t) => `- ${t.slice(0, 1500)}`)].join('\n'),
+  }
+}
+
+/** The answer it gives, or null (not answered, unreadable). */
+export function readAlreadyAnswered(answer: string): string | null {
+  try {
+    const j = JSON.parse(/\{[\s\S]*\}/.exec(answer)?.[0] ?? '') as { answered?: unknown; answer?: unknown }
+    return j.answered === true && typeof j.answer === 'string' && j.answer.trim() ? j.answer.trim() : null
+  } catch {
+    return null
+  }
+}

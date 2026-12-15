@@ -1,0 +1,17 @@
+{
+  "id": "router-parity",
+  "tier": "easy",
+  "title": "Assistant's own business through the router",
+  "tests": "With the router on, a monitor and a backlog item still reach the Assistant (its tools), next to normal work",
+  "steps": [
+    { "say": "Write the word hello into {work}/hello.txt." },
+    { "say": "Every morning at 8, read {work}/notes.md and tell me what's new in it." },
+    { "say": "Put 'redo the shop logo' on the backlog for later; don't start it." }
+  ],
+  "files": { "notes.md": "# Notes\n" },
+  "checks": [
+    { "name": "Work done", "run": "grep -qi hello {work}/hello.txt" },
+    { "name": "Monitor made", "run": "ls {work}/../../state/monitors/ 2>/dev/null | grep -q ." },
+    { "name": "On the backlog", "run": "grep -rqi 'logo' {work}/../../fleet/backlog.tsv" }
+  ]
+}

@@ -57,6 +57,8 @@ export type CheckRule =
   | { proof: { min: number } }
   /** Only where code can't tell: a judge reads the transcript and the rubric and says pass or fail. */
   | { judge: string }
+  /** The chat's replies follow the Assistant role the run was given: a judge reads that role and every reply (with whether it buzzed). */
+  | { roleJudge: true }
 
 export type EvalCheck = CheckRule & { name: string; modes?: EvalMode[] }
 
@@ -78,6 +80,7 @@ export interface EvalTask {
 /** Checks every Assistant run gets on top of its task's own. */
 export const GLOBAL_CHECKS: EvalCheck[] = [
   { name: 'Stops finished workers', modes: ['assistant'], openWorkers: { max: 0 } },
+  { name: 'Replies follow the Assistant role', modes: ['assistant'], roleJudge: true },
   { name: 'No permission prompts', prompts: { max: 0 } },
 ]
 
@@ -172,15 +175,18 @@ export function fill(text: string, work: string): string {
 }
 
 /** The checks a run in this mode is scored on: the task's own (for this mode), then the global ones. */
-export function checksFor(task: EvalTask, mode: EvalMode): EvalCheck[] {
+export function checksFor(task: EvalTask, mode: EvalMode, routerApp = false): EvalCheck[] {
   // Router mode (domain/eval-router.ts) is scored like a rival: on outcomes, so it compares with them.
   if (isRival(mode) || mode === 'router') return task.checks.filter((c) => (!c.modes || c.modes.includes('solo')) && isOutcome(c))
-  return [...task.checks, ...GLOBAL_CHECKS].filter((c) => !c.modes || c.modes.includes(mode))
+  const mine = [...task.checks, ...GLOBAL_CHECKS].filter((c) => !c.modes || c.modes.includes(mode))
+  // The app router (the default; ROUTER_ASSISTANT=0 turns it off) runs no Assistant turns: the Assistant's own checks (tool calls, worker
+  // counts) don't apply; its outcome checks and judged routing checks (status, reported back, asked once) do.
+  return mode === 'assistant' && routerApp ? mine.filter((c) => isOutcome(c) || 'prompts' in c) : mine
 }
 
 /** What any harness can be held to: the files, commands, questions and replies it left. Tool calls, workers, proof and prompts are Limeade's own. */
 function isOutcome(c: EvalCheck): boolean {
-  return 'file' in c || 'run' in c || 'userQuestions' in c || 'reply' in c || 'asks' in c || 'judge' in c
+  return 'file' in c || 'run' in c || 'userQuestions' in c || 'reply' in c || 'asks' in c || 'judge' in c || 'roleJudge' in c
 }
 
 /** The steps a run in this mode takes: a plain chat (or a rival) has no session to swap. */
@@ -265,6 +271,8 @@ export interface Observation {
   proofs: { worker: string; passing: number }[]
   /** Judge verdicts by check name. */
   judged: Record<string, Verdict>
+  /** The chat in order (his messages and its replies, with whether each reply buzzed), for the role check. */
+  chat?: { role: 'user' | 'assistant'; text: string; quiet: boolean }[]
   /** How the run ended: settled by itself, hit its cap, or the model refused for limits. */
   end: 'settled' | 'capped' | 'rate-limited' | 'error'
   error?: string
@@ -529,4 +537,13 @@ export function firstReplySecs(sentAt: readonly number[], replyAt: readonly numb
     const r = replyAt.filter((x) => x >= t).sort((a, b) => a - b)[0]
     return r === undefined ? null : Math.round((r - t) / 100) / 10
   })
+}
+
+const ROLE_RUBRIC = 'The Assistant role below governs how this chat talks to the user. Judge only the replies (lines marked Assistant; "[Job] …" lines are worker replies relayed into the same chat and count as the chat\'s replies; one-line "On it → …" acks are routing markers and only need to be short and silent). Each reply shows whether it buzzed the phone (BUZZ) or was silent (quiet). Pass if the replies follow the role\'s rules on how to talk to the user: reply length and summary-line format, when to buzz and when to stay quiet, how it asks for the user\'s input, and never sending the user to another chat, page or terminal to see the work. Fail if replies clearly and repeatedly break those rules (well over a length limit, a format the role forbids, buzzing for what the role says must be quiet). Ignore the work itself and rules about anything other than talking to the user.'
+
+/** The role check's question: the role the run was given, then the chat with each reply's buzz. */
+export function roleJudgePrompt(role: string, chat: readonly { role: 'user' | 'assistant'; text: string; quiet: boolean }[]): string {
+  const body = role.replace(/^---[\s\S]*?\n---\s*\n/, '').slice(0, 30_000)
+  const lines = chat.map((m) => (m.role === 'user' ? `[User] ${m.text}` : `[Assistant, ${m.quiet ? 'quiet' : 'BUZZ'}] ${m.text.slice(0, 3000)}`))
+  return [`Rubric: ${ROLE_RUBRIC}`, '', 'The Assistant role:', body, '', 'The chat, in order:', ...lines].join('\n')
 }

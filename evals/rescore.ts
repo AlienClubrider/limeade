@@ -58,6 +58,11 @@ for (const f of argv) {
   const checks = checksFor(task, r.cell.mode)
   obs.judged = {}
   for (const c of checks) {
+    // The role check needs the run's role text: keep what it was scored with.
+    if ('roleJudge' in c) {
+      if (r.obs.judged?.[c.name]) obs.judged[c.name] = r.obs.judged[c.name]
+      continue
+    }
     if (!('judge' in c)) continue
     // Reply times of 0 (a record from before Infinitary's were read) can't be placed in the conversation.
     const times = obs.sentAt && obs.replyAt && !obs.replyAt.includes(0) ? { sentAt: obs.sentAt, replyAt: obs.replyAt, events: obs.events ?? [] } : undefined

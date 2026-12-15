@@ -14,6 +14,10 @@ export interface RouterJob {
   busy: boolean
   /** Its latest reply (empty: none yet). */
   lastReply: string
+  /** Its latest report (app router: the hub's record of report/ask/done), newer than his last message to it. */
+  report?: { state: string; text: string }
+  /** The hub closed it (its done passed): a message to it opens it again. */
+  finished?: boolean
 }
 
 export type Route =
@@ -106,12 +110,24 @@ export function statusText(jobs: readonly RouterJob[]): string {
   const state = (j: RouterJob) => {
     const last = j.lastReply.trim() ? lastLine(j.lastReply.replace(/\*\*TL;DR:\*\*\s*/g, '')) : ''
     if (j.busy) return `working${last ? ` (last said: ${last})` : ''}`
+    // What it reported beats a guess from its reply text.
+    const r = j.report
+    if (r) {
+      const said = r.text.replace(/\s+/g, ' ').trim().slice(0, 200)
+      if (r.state === 'needs-decision') return `waiting on your answer: ${said}`
+      if (r.state === 'done') return `finished: ${said}`
+      if (r.state === 'blocked' || r.state === 'failed' || r.state === 'paused') return `${r.state}: ${said}`
+    }
     if (!last) return 'not started'
     const q = questionIn(j.lastReply)
     return q ? `waiting on your answer: ${q}` : `finished: ${firstLine(j.lastReply)}`
   }
-  const busy = jobs.filter((j) => j.busy).length
-  return [`**TL;DR:** ${busy} running, ${jobs.length - busy} not running.`, ...jobs.map((j) => `- **${j.title}**: ${state(j)}`)].join('\n')
+  const lines = jobs.map((j) => ({ j, s: state(j) }))
+  const n = (p: string) => lines.filter((l) => l.s.startsWith(p)).length
+  const waiting = n('waiting'), done = n('finished'), busy = n('working')
+  const other = jobs.length - waiting - done - busy
+  const tldr = [`${busy} running`, waiting ? `${waiting} waiting on you` : '', done ? `${done} finished` : '', other ? `${other} stopped or not started` : ''].filter(Boolean).join(', ')
+  return [`**TL;DR:** ${tldr}.`, ...lines.map(({ j, s }) => `- **${j.title}**: ${s}`)].join('\n')
 }
 
 const firstLine = (s: string) => s.replace(/\*\*TL;DR:\*\*\s*/g, '').trim().split('\n').find((l) => l.trim())!.slice(0, 200)

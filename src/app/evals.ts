@@ -3,7 +3,7 @@
 // a rate limit (the Claude subscription is shared with the live Assistant), never retries.
 
 import {
-  checksFor, evalRow, fill, firstReplySecs, isRival, judgeKey, judgePrompt, majority, readVerdict, threadEvents, JUDGE_ASKS, JUDGE_MODEL, JUDGE_SYSTEM, probes, score, stepsFor,
+  checksFor, evalRow, fill, firstReplySecs, isRival, judgeKey, judgePrompt, roleJudgePrompt, majority, readVerdict, threadEvents, JUDGE_ASKS, JUDGE_MODEL, JUDGE_SYSTEM, probes, score, stepsFor,
   type Cell, type EvalCheck, type EvalRow, type EvalTask, type Instructions, type Observation, type Rival, type Scored, type Verdict,
 } from '../domain/evals.ts'
 import { CAP_MIN } from '../domain/evals.ts'
@@ -103,6 +103,10 @@ export interface RunnerDeps {
   quietSecs?: number
   /** Minutes any one run may take, when lower than its task's own cap (to keep a slow model's suite short). */
   capMin?: number
+  /** The Assistant role a run was given (its instructions' text), for the role check. */
+  assistantRole?: (instructions: Instructions | null) => string
+  /** The router Assistant on the throwaway hubs (the default): Assistant runs are held to outcome checks. */
+  routerApp?: boolean
 }
 
 export interface RunResult {
@@ -113,7 +117,8 @@ export interface RunResult {
 }
 
 const WAITING = ['needs-decision', 'blocked', 'paused']
-const RATE_LIMIT = /rate.?limit|usage limit|limit reached|out of quota|too many requests|\b429\b|overloaded/i
+const LIMIT_REPLY = /^\s*(?:\[[^\]]*\]\s*)?You(?:'|’)ve hit your [^\n]*limit/i
+const RATE_LIMIT = /rate.?limit|usage limit|limit reached|out of quota|too many requests|\b429\b|overloaded|hit your [^\n]*limit/i
 
 /** Seconds of nothing happening before a step counts as settled. */
 export const QUIET_SECS = 6
@@ -159,7 +164,7 @@ export class EvalRunner {
     const start = this.now()
     const cap = Math.min(task.capMin ?? CAP_MIN[task.tier], this.d.capMin ?? Infinity)
     const deadline = start + cap * 60_000
-    const checks = checksFor(task, cell.mode)
+    const checks = checksFor(task, cell.mode, this.d.routerApp)
     const said: string[] = []
     let prompts = 0
     let end: Observation['end'] = 'settled'
@@ -231,7 +236,8 @@ export class EvalRunner {
       tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt, events,
       proofs: records.proofs, end, ...(error ? { error } : {}),
     })
-    await this.judgeAll(checks, obs, said)
+    obs.chat = transcript.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text.trim()).map((m) => ({ role: m.role as 'user' | 'assistant', text: m.text, quiet: !!m.quiet }))
+    await this.judgeAll(checks, obs, said, cell.instructions)
     const totals = hub.totals()
     const scored = score(checks, obs, hub.work)
     const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals })
@@ -415,8 +421,15 @@ export class EvalRunner {
     return { ...rest, files, runs, judged: {} }
   }
 
-  private async judgeAll(checks: readonly EvalCheck[], obs: Observation, said: string[]): Promise<void> {
+  private async judgeAll(checks: readonly EvalCheck[], obs: Observation, said: string[], instructions: Instructions | null = null): Promise<void> {
     for (const c of checks) {
+      if ('roleJudge' in c) {
+        const role = this.d.assistantRole?.(instructions) ?? ''
+        obs.judged[c.name] = role && obs.chat?.length
+          ? await steadyVerdict((s, p) => this.d.judge(s, p), roleJudgePrompt(role, obs.chat), this.d.judgeCache, this.d.judgeModel)
+          : { pass: false, why: role ? 'no chat to judge' : 'no Assistant role given' }
+        continue
+      }
       if (!('judge' in c)) continue
       const prompt = judgePrompt(c.judge, said, obs.replies, obs.sentAt && obs.replyAt ? { sentAt: obs.sentAt, replyAt: obs.replyAt, ...(obs.events ? { events: obs.events } : {}) } : undefined)
       obs.judged[c.name] = await steadyVerdict((s, p) => this.d.judge(s, p), prompt, this.d.judgeCache, this.d.judgeModel)
@@ -443,7 +456,8 @@ export class EvalRunner {
       }
       const chats = await Promise.all(ids().map(async (id) => ({ id, chat: await hub.chat(id) })))
       for (const { id, chat } of chats) {
-        const errors = chat.messages.filter((m) => m.role === 'error')
+        // Claude Code says its limit as a plain reply ("You've hit your 5-hour limit"), labelled when the router passes it on.
+        const errors = chat.messages.filter((m) => m.role === 'error' || (m.role === 'assistant' && LIMIT_REPLY.test(m.text)))
         for (const e of errors.slice(seenErrors.get(id) ?? 0)) if (RATE_LIMIT.test(e.text)) return { end: 'rate-limited', prompts, error: e.text.slice(0, 300) }
         seenErrors.set(id, errors.length)
       }
