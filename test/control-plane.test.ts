@@ -237,7 +237,7 @@ test('worker tools: a done report is an event at once, with Left open; a stopped
     assert.match(text(await a('inbox')), /^No unhandled events\./)
     assert.equal(text(await a('worker_send', { worker: 'dark-theme', text: 'blue' })), 'Sent to dark-theme.')
     await idle(t.c, t.c.workerChats()[0]!.id)
-    assert.equal(text(await a('worker_stop', { worker: 'dark-theme', outcome: 'failed' })), 'Stopped dark-theme; its run is marked failed.')
+    assert.equal(text(await a('worker_stop', { worker: 'dark-theme', outcome: 'failed' })), "Stopped dark-theme; its run is marked failed. It hadn't reported done: its job is not finished, so don't tell the user it is.")
     assert.deepEqual(t.verdicts, ['dark-theme:failed'])
     const late = await w('report', { state: 'working', text: 'still here' })
     assert.equal(late.isError, true)
@@ -436,5 +436,25 @@ test('the Assistant turns runtimes on and off, tests them, and adds or replaces 
     assert.equal(rm.result.isError, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('worker_start: an unknown role starts it with none and says so; a refused start says plainly nothing started', async () => {
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }))
+  try {
+    const a = (name: string, args: Record<string, unknown> = {}) => t.cp.call(A, name, args)
+    const started = await a('worker_start', { role: 'nobody', title: 'Pages', folder: '/h/dev/site', brief: 'Make two pages' })
+    assert.ok(!started.isError)
+    assert.match(text(started), /^Started pages \(.*There's no role named nobody, so it runs with no role\./)
+    const refused = await a('worker_start', { role: '-', title: 'Pages', folder: 'site', brief: 'x' })
+    assert.equal(refused.isError, true)
+    assert.match(text(refused), /^NOT STARTED: folder must be a full path .*No worker is running and nothing was done\./)
+    const empty = await a('worker_start', { role: '-', title: 'Other', folder: '/h/dev/site', brief: '' })
+    assert.match(text(empty), /^NOT STARTED: The brief is empty\. No worker is running/)
+    // Stopped before it reported done: said plainly, so it can't be told as finished.
+    await idle(t.c, t.c.workerChats()[0]!.id)
+    assert.match(text(await a('worker_stop', { worker: 'pages' })), /^Stopped pages\. It hadn't reported done: its job is not finished/)
+  } finally {
+    t.done()
   }
 })

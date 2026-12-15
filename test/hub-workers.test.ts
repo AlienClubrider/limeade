@@ -383,3 +383,70 @@ test("answering a worker acks its handed events; what's left unhandled is put to
     t.done()
   }
 })
+
+const proofOf = (results: ('pass' | 'fail')[]) => ({
+  at: 'now', line: '', summary: 'done', files: [], notChecked: ['nothing'],
+  checks: results.map((result, i) => ({ what: `check ${i}`, result })),
+})
+
+test('a done whose proof passed closes its worker when the turn ends; the Assistant is still told, and one with a failed check stays open', async () => {
+  const t = setup(async (req) => {
+    const slug = req.env?.FLEET_SLUG
+    if (slug && req.prompt === 'go') {
+      await t.workers.report(slug, { state: 'done', outcome: `${slug} finished`, leftOpen: [], proof: proofOf(slug === 'good' ? ['pass', 'pass'] : ['pass', 'fail']) } as any)
+      return { text: 'Done.', sessionId: slug }
+    }
+    return { text: 'ok', sessionId: slug ?? 'a' }
+  })
+  try {
+    const good = await t.workers.start({ persona: '-', title: 'Good', folder: '/h/dev', brief: 'go' })
+    const bad = await t.workers.start({ persona: '-', title: 'Bad', folder: '/h/dev', brief: 'go' })
+    await idle(t.c, good.chatId)
+    await idle(t.c, bad.chatId)
+    await until(() => !!t.c.get(good.chatId).worker?.stopped)
+    assert.deepEqual((await t.workers.list()).map((w) => w.id), ['bad'])
+    const told = events(t.dir)
+    assert.match(told.find((l) => / good reported: done/.test(l))!, /no worker_stop needed/)
+    assert.doesNotMatch(told.find((l) => / bad reported: done/.test(l))!, /no worker_stop needed/)
+    // Stopping it again (an Assistant that still calls worker_stop) is harmless.
+    await t.workers.stop('good')
+  } finally {
+    t.done()
+  }
+})
+
+test('a worker told more after its done stays open', async () => {
+  let sent = false
+  const t = setup(async (req) => {
+    const slug = req.env?.FLEET_SLUG
+    if (slug && req.prompt === 'go') {
+      await t.workers.report(slug, { state: 'done', outcome: 'finished', leftOpen: [], proof: proofOf(['pass']) } as any)
+      await t.workers.send(slug, 'one more thing')
+      sent = true
+    }
+    return { text: 'ok', sessionId: slug ?? 'a' }
+  })
+  try {
+    const w = await t.workers.start({ persona: '-', title: 'More', folder: '/h/dev', brief: 'go' })
+    await until(() => sent)
+    await idle(t.c, w.chatId)
+    await settle()
+    assert.deepEqual((await t.workers.list()).map((x) => x.id), ['more'])
+  } finally {
+    t.done()
+  }
+})
+
+test('with orNoRole, a role that does not exist starts the worker with none and says so', async () => {
+  const t = setup(async () => ({ text: 'ok', sessionId: 's' }))
+  try {
+    const w = await t.workers.start({ persona: 'nobody', title: 'X', folder: '/h/dev', brief: 'b', orNoRole: true })
+    assert.equal(w.droppedRole, 'nobody')
+    assert.ok(!w.agent)
+    const real = await t.workers.start({ persona: 'developer', title: 'Y', folder: '/h/dev', brief: 'b', orNoRole: true })
+    assert.equal(real.droppedRole, undefined)
+    assert.equal(real.agent, 'developer')
+  } finally {
+    t.done()
+  }
+})

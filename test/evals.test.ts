@@ -233,3 +233,41 @@ test('evals runner: a rate limit stops the suite after that run', async () => {
   assert.equal(results[0]!.row.end, 'rate-limited')
   assert.equal(results[0]!.row.pass, false)
 })
+
+test('evals runner: a local model waits for the throwaway hub to list it before the run starts', async () => {
+  let t = 0
+  const hub = fakeHub({ reply: 'Done.', file: 'hi' })
+  const calls: string[] = []
+  let lists = 0
+  const api = hub.api.bind(hub)
+  hub.api = (async (method: string, path: string, body?: any) => {
+    calls.push(`${method} ${path}`)
+    if (path === '/models') return ++lists < 3 ? { models: [] } : { models: [{ id: 'local:qwen3-coder-30b', name: 'qwen3-coder-30b' }] }
+    return api(method, path, body)
+  }) as typeof hub.api
+  const runner = new EvalRunner({ hub: () => hub, judge: async () => '{"pass":true}', keep: async () => '/r.json', now: () => t, sleep: async (ms) => { t += ms }, quietSecs: 5 })
+  await runner.suite('s1', new Map([['t', task()]]), [{ task: 't', model: 'local:qwen3-coder-30b', mode: 'solo', instructions: null }])
+  assert.equal(lists, 3)
+  assert.ok(calls.indexOf('POST /chats') > calls.lastIndexOf('GET /models'))
+})
+
+test('eval hub: no permission prompts in a run, and a local-only run starts roles with no cloud combos', async () => {
+  const { EvalHub, EVAL_ALLOW } = await import('../src/adapters/eval-hub.ts')
+  const hub = new EvalHub({ appDir: '/x', assistant: '---\nname: assistant\n---\nHi', claudeToken: '', path: '', localOnly: true })
+  try {
+    const settings = JSON.parse(readFileSync(join(hub.home, '.claude', 'settings.json'), 'utf8'))
+    assert.deepEqual(settings.permissions.allow, EVAL_ALLOW)
+    for (const tool of ['Bash', 'Edit', 'Write']) assert.ok(EVAL_ALLOW.includes(tool))
+    const roles = JSON.parse(readFileSync(join(hub.root, 'state', 'roles.json'), 'utf8')).roles
+    assert.ok(Object.keys(roles).length > 0)
+    for (const r of Object.values(roles) as { combos: unknown[] }[]) assert.deepEqual(r.combos, [])
+  } finally {
+    rmSync(hub.root, { recursive: true, force: true })
+  }
+  const cloud = new EvalHub({ appDir: '/x', assistant: 'x', claudeToken: '', path: '' })
+  try {
+    assert.ok(!existsSync(join(cloud.root, 'state', 'roles.json')))
+  } finally {
+    rmSync(cloud.root, { recursive: true, force: true })
+  }
+})

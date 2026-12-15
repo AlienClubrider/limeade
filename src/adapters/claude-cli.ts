@@ -12,7 +12,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { claudeMcpConfig, roleWithServer, type RoleDefinition } from '../domain/agent-mcp.ts'
 import { attachmentNote, sendsInline, type StoredAttachment } from '../domain/attachments.ts'
-import { LOCAL_ALLOW, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
+import { LOCAL_ALLOW, LOCAL_TOOLS, cliPermissionMode, errorIsReply, localMode, stepFor, type Step } from '../domain/chat.ts'
 import type { ApprovalDecision, ContextRequest, OneShot, SteerMessage, TurnEngine, TurnRequest, TurnResult } from '../ports.ts'
 import { KEEPER_FILES, allowSteers, recordSteer, steerIds, turnLimit, writeLimit } from './turn-files.ts'
 
@@ -185,6 +185,8 @@ export function claudeArgs(
   mcpFile?: string,
   /** The role with Limeade's tools added, over its own file (reportingRole in claude-acp.ts). */
   agents?: Record<string, RoleDefinition> | null,
+  /** Only these built-in tools (a local model's LOCAL_TOOLS); all of them when absent. */
+  tools?: readonly string[],
 ): string[] {
   return [
     '-p',
@@ -209,6 +211,7 @@ export function claudeArgs(
     // Reporting never waits on an approval.
     ...(!req.sandbox && req.controlPlane ? ['--allowedTools', `mcp__${req.controlPlane.name}`] : []),
     ...(settingsFile ? ['--settings', settingsFile] : []),
+    ...(tools ? ['--tools', tools.join(',')] : []),
   ]
 }
 
@@ -291,7 +294,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
     } catch (err) {
       return Promise.resolve({ text: '', sessionId: req.sessionId, error: `couldn't start the turn (${(err as Error).message})` })
     }
-    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined, agents)], {
+    const keeper = spawn(process.execPath, [KEEPER, dir, String((req.timeoutMs || this.o.turnTimeoutMs) + 120_000), this.o.bin, ...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, this.o.endpoint || req.sandbox ? join(dir, KEEPER_FILES.settings) : undefined, mcp ? join(dir, MCP_FILE) : undefined, agents, this.o.endpoint ? LOCAL_TOOLS : undefined)], {
       cwd: req.cwd ?? this.o.cwd,
       // A sandboxed run gets only its own environment: no keys, tokens or sockets from the hub's.
       env: req.sandbox
@@ -615,7 +618,7 @@ export class ClaudeCli implements TurnEngine, OneShot {
       const settings = turnSettings(req, this.o.endpoint, writeKey(dir, req, this.o.endpoint))
       if (settings) writeFileSync(join(dir, KEEPER_FILES.settings), JSON.stringify(settings), { mode: 0o600 })
       if (req.sandbox?.mcpServers) writeFileSync(join(dir, MCP_FILE), JSON.stringify({ mcpServers: req.sandbox.mcpServers }), { mode: 0o600 })
-      args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined), '--no-session-persistence']
+      args = [...claudeArgs({ ...req, model: endpointModel(req.model, this.o.endpoint), mode: this.o.endpoint ? localMode(req.mode) : req.mode }, this.o.addDirs, settings ? join(dir, KEEPER_FILES.settings) : undefined, req.sandbox?.mcpServers ? join(dir, MCP_FILE) : undefined, null, this.o.endpoint ? LOCAL_TOOLS : undefined), '--no-session-persistence']
     } catch {
       rmSync(dir, { recursive: true, force: true })
       return Promise.resolve(null)

@@ -10,7 +10,7 @@ import { NUDGE, REPORT_NUDGE, nudgeDue, owedFor, owedItems, owedLine, reminderDu
 import type { Chat } from '../domain/chat.ts'
 import { NO_REPORT_EVENT, type AdoptWorker, type ControlRecords, type FleetRecords, type StartWorker, type WorkerReport, type WorkerReports, type WorkerSource } from '../ports.ts'
 import { askLine, doneLine } from '../domain/control-tools.ts'
-import { NO_PROOF, proofFor, proofLine, type ProofRecord } from '../domain/proof.ts'
+import { NO_PROOF, proofFor, proofLine, proofPassed, type ProofRecord } from '../domain/proof.ts'
 import type { ProofContext } from './proof.ts'
 import { HubError, type ChatState, type Conversations, type PendingApproval } from './conversations.ts'
 import { pickedByFrom } from '../domain/roles.ts'
@@ -47,7 +47,12 @@ export interface WorkerView extends Omit<WorkerDetail, 'lines'> {
   session: string | null
   /** Its last reply, for the Assistant (`fleet show`). */
   reply: string
+  /** A start with orNoRole: the role asked for that doesn't exist, so it runs with none. */
+  droppedRole?: string
 }
+
+/** Said with a done whose proof passed: the hub closes the worker itself (HubWorkers.closing). */
+export const CLOSES = '(the hub closes this worker when its turn ends; no worker_stop needed)'
 
 export class HubWorkers implements WorkerSource, WorkerReports {
   private d: Deps
@@ -59,6 +64,8 @@ export class HubWorkers implements WorkerSource, WorkerReports {
   private taking = new Map<string, Promise<unknown>>()
   /** Workers whose running turn is the hub's one REPORT_NUDGE for this job-turn. */
   private nudged = new Set<string>()
+  /** Workers whose done passed its proof: the hub closes each when its turn ends (unless it's sent more first). */
+  private closing = new Set<string>()
 
   constructor(d: Deps) {
     this.d = d
@@ -69,6 +76,10 @@ export class HubWorkers implements WorkerSource, WorkerReports {
       const slug = chat.worker.slug
       if (busy) {
         if (!this.atTurnStart.has(slug)) this.atTurnStart.set(slug, d.records.statusLines(slug).then((l) => l.length, () => 0))
+      } else if (this.closing.delete(slug)) {
+        // Finished with passing proof: closed by the hub, so a small model that never calls worker_stop can't leave it open.
+        this.atTurnStart.delete(slug)
+        void this.stop(slug).catch(() => undefined)
       } else {
         void this.turnEnded(chatId, slug).catch(() => undefined)
       }
@@ -228,7 +239,8 @@ export class HubWorkers implements WorkerSource, WorkerReports {
         if (!chat.worker!.stopped) this.d.traces?.workerReported({ chatId: chat.id, slug, index: Math.min(seen, lines.length) + i, busy: chat.busy, createdAt: Date.parse(chat.createdAt) || undefined }, l)
         // A done says what proof it carried (or that it carried none), so the Assistant can judge it.
         const proof = l.state === 'done' && this.d.records.proofs ? proofFor(l, proofs) : undefined
-        const said = proof ? ` | ${proofLine(proof)} (details: workers ${slug})` : proof === null ? ` ${NO_PROOF}` : ''
+        const closes = l.state === 'done' && this.closing.has(slug) ? ` ${CLOSES}` : ''
+        const said = (proof ? ` | ${proofLine(proof)} (details: workers ${slug})` : proof === null ? ` ${NO_PROOF}` : '') + closes
         if (reportsToAssistant(l.state, l.text) && !chat.worker!.stopped) await this.tell(chat, 'reported', `${l.state}: ${l.text}${said}`)
         this.d.roles?.reported(slug, l.state)
       }
@@ -251,6 +263,9 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     const kept = text.slice(0, 2000).replace(/\s+/g, ' ').trim()
     // The proof first, so the line's event finds it.
     if (r.state === 'done' && r.proof && this.d.records.addProof) await this.d.records.addProof(slug, { ...r.proof, line: kept })
+    // A worker the user drives himself stays open.
+    if (r.state === 'done' && r.proof && proofPassed(r.proof) && chat.busy && !(await this.d.records.quiet()).has(slug)) this.closing.add(slug)
+    else this.closing.delete(slug)
     const line = await this.d.records.appendStatus(slug, r.state, kept)
     await this.takeReports(chat)
     return line
@@ -261,7 +276,7 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     if (!title) throw new HubError(400, 'Give the worker a title')
     if (typeof o.brief !== 'string' || !o.brief.trim()) throw new HubError(400, 'The brief is empty')
     const asked = typeof o.role === 'string' && o.role.trim() ? o.role : o.persona
-    const persona = typeof asked === 'string' && asked.trim() !== '-' ? asked.trim() : ''
+    let persona = typeof asked === 'string' && asked.trim() !== '-' ? asked.trim() : ''
     const askEngine = o.engine ?? o.agent
     const text = (v: unknown, what: string) => {
       if (v === undefined || v === null || v === '') return undefined
@@ -279,7 +294,12 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     const engineAsk = choice ? (choice.engine ?? undefined) : askEngine
     const modelAsk = choice ? (choice.model ?? undefined) : o.model
     const agent = typeof engineAsk === 'string' && engineAsk ? engineAsk : (assistant.agent ?? 'claude')
-    if (persona && !(await this.d.hasPersona(persona, agent))) throw new HubError(400, `There's no agent named ${persona}; use one from the Agents page, or - for none`)
+    let droppedRole: string | undefined
+    if (persona && !(await this.d.hasPersona(persona, agent))) {
+      if (!o.orNoRole) throw new HubError(400, `There's no agent named ${persona}; use one from the Agents page, or - for none`)
+      droppedRole = persona
+      persona = ''
+    }
     const taken = new Set(this.workers().map((c) => c.worker!.slug))
     const slug = workerSlug(title, taken)
     const mark = this.d.traces?.spawnMark()
@@ -313,7 +333,8 @@ export class HubWorkers implements WorkerSource, WorkerReports {
         await this.d.conversations.setWorker(old.id, { ...old.worker!, stopped: true })
       }
     }
-    return this.view(chat)
+    const view = await this.view(chat)
+    return droppedRole ? { ...view, droppedRole } : view
   }
 
   /** The Assistant answers or steers a worker: a new message in its chat. */
@@ -321,6 +342,8 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     const chat = this.bySlug(slug)
     if (!chat || chat.worker!.stopped) throw new HubError(404, 'No such worker')
     if (typeof text !== 'string' || !text.trim()) throw new HubError(400, 'Say something')
+    // More for it to do: it stays open.
+    this.closing.delete(slug)
     this.d.traces?.workerTold(chat.id)
     // Before it's sent, so a question it asks in reply comes after and is owed again.
     await this.mark(chat.id, { toldAt: this.iso() })
@@ -350,6 +373,7 @@ export class HubWorkers implements WorkerSource, WorkerReports {
 
   private async carryOn(chat: ChatState, say: string): Promise<void> {
     const slug = chat.worker!.slug
+    this.closing.delete(slug)
     // The stopped turn is no news: the Assistant asked for it.
     this.atTurnStart.delete(slug)
     this.progress.delete(slug)

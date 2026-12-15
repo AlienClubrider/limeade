@@ -207,7 +207,7 @@ async function main() {
   const suite = `${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}-${randomBytes(2).toString('hex')}`
   const fallback = join(tmpdir(), `limeade-evals-${process.getuid?.() ?? 'user'}`, suite)
   const runner = new EvalRunner({
-    hub: (i) => new EvalHub({ appDir: APP, assistant: texts.get(i ?? 'default') ?? assistantText('default'), claudeToken: token, path: env.PATH ?? '', ollamaUrl: flags.ollama, log: say }),
+    hub: (i) => new EvalHub({ appDir: APP, assistant: texts.get(i ?? 'default') ?? assistantText('default'), claudeToken: token, path: env.PATH ?? '', ollamaUrl: flags.ollama, localOnly: models.every((m) => m.startsWith('local:')), log: say }),
     judge: judge(token),
     keep: async (row, name, record) => {
       try {

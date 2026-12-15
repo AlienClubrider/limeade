@@ -95,6 +95,15 @@ export class EvalRunner {
     try {
       hub.seed(task.files ?? {}, !!task.git)
       await hub.start()
+      // A local model is only known once the throwaway hub has read the Ollama list (a few seconds in).
+      if (cell.model.startsWith('local:')) {
+        const name = cell.model.slice('local:'.length)
+        for (let i = 0; i < 40; i++) {
+          const list = JSON.stringify(await hub.api('GET', '/models').catch(() => null))
+          if (list.includes(`"${name}"`) || list.includes(`"${cell.model}"`)) break
+          await this.sleep(1500)
+        }
+      }
       if (cell.mode === 'assistant') await hub.api('PATCH', '/chats/assistant', { model: cell.model })
       else chatId = (await hub.api<{ id: string }>('POST', '/chats', { model: cell.model, where: { folder: hub.work } })).id
       for (const step of stepsFor(task, cell.mode)) {
@@ -147,6 +156,14 @@ export class EvalRunner {
     const row = evalRow({ suite, task, cell, start, durationMs: this.now() - start, scored, obs, totals })
     const name = `${task.id}--${row.combo.replace(/[^a-z0-9]+/gi, '-')}`
     const record = { row, scored, cell, said, transcript, obs: { ...obs, work: hub.work }, hubLog: hub.hubLog().slice(-20_000) }
+    // Diagnosis copy of the whole throwaway hub (sessions, traces, fleet) when asked for.
+    if (process.env.EVAL_KEEP_DIR) {
+      try {
+        const { execFileSync } = await import('node:child_process')
+        const to = `${process.env.EVAL_KEEP_DIR}/${suite}/${name}`
+        execFileSync('/bin/sh', ['-c', 'mkdir -p "$2" && cp -a "$1/." "$2/" 2>/dev/null; true', 'sh', (hub as any).root, to])
+      } catch {}
+    }
     await hub.stop()
     const file = await this.d.keep(row, name, record)
     return { row, scored, file }

@@ -248,6 +248,14 @@ export function localMode(mode: Mode): Mode {
 /** Shell commands a local model's turn may run without asking: the bundled `fleet` and `limeade`. */
 export const LOCAL_ALLOW: readonly string[] = ['Bash(fleet:*)', 'Bash(limeade:*)']
 
+/**
+ * Claude Code's built-in tools a local model's session gets: what an Assistant or a worker uses here. The
+ * rest (Agent, Monitor, Workflow, Cron, worktrees, ToolSearch; Glob and Grep, which Bash covers) are about half of every new session's prompt,
+ * so a small model's cold start is several times slower with them, and it misuses them. Limeade's own tools
+ * (MCP) aren't built-ins and stay; without ToolSearch they come with their full schemas.
+ */
+export const LOCAL_TOOLS: readonly string[] = ['Bash', 'Read', 'Write', 'Edit', 'Skill']
+
 export function cliPermissionMode(mode: Mode): string {
   return mode === 'ask' ? 'manual' : mode
 }

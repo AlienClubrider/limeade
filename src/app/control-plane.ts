@@ -147,6 +147,9 @@ const ONE_LINE = 240
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 const ok = (text: string): ToolResult => ({ text })
 const no = (text: string): ToolResult => ({ text, isError: true })
+/** A refused worker_start, worded so no model can read it as a start. */
+export const notStarted = (why: string) =>
+  `NOT STARTED: ${why.replace(/\.?$/, '.')} No worker is running and nothing was done. Fix that and call worker_start again, or do the job yourself; never tell the user it was started.`
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 
@@ -307,19 +310,25 @@ export class ControlPlane {
       }
       case 'worker_start': {
         const folder = str(a.folder).replace(/^~(?=\/|$)/, homedir())
-        if (!isAbsolute(folder)) return no('folder must be a full path (or start with ~)')
-        const s = await w.start({
-          persona: str(a.role), role: str(a.role), title: str(a.title), folder: resolve(folder), brief: String(a.brief),
-          ...(str(a.runtime) ? { engine: str(a.runtime) } : {}), ...(str(a.model) ? { model: str(a.model) } : {}),
-          ...(str(a.escalates) ? { escalates: str(a.escalates) } : {}), ...(str(a.picked_by) ? { pickedBy: str(a.picked_by) } : {}),
-        })
+        if (!isAbsolute(folder)) return no(notStarted('folder must be a full path (or start with ~)'))
+        let s: Awaited<ReturnType<NonNullable<typeof w.start>>> & { droppedRole?: string }
+        try {
+          s = await w.start({
+            persona: str(a.role), role: str(a.role), title: str(a.title), folder: resolve(folder), brief: String(a.brief), orNoRole: true,
+            ...(str(a.runtime) ? { engine: str(a.runtime) } : {}), ...(str(a.model) ? { model: str(a.model) } : {}),
+            ...(str(a.escalates) ? { escalates: str(a.escalates) } : {}), ...(str(a.picked_by) ? { pickedBy: str(a.picked_by) } : {}),
+          })
+        } catch (err) {
+          return no(notStarted((err as Error).message))
+        }
         let task = ''
         if (str(a.task)) {
           const tasks = parseBacklog(await this.d.records.backlog())
           await this.d.records.setBacklog(backlogText(setTask(tasks, str(a.task).replace(/^#/, ''), { worker: s.id, state: 'running' }, this.iso())))
           task = `; task #${str(a.task).replace(/^#/, '')} is running on it`
         }
-        return ok(`Started ${s.id} (${s.role ? `${s.role} · ` : ''}${s.engineLabel ? `${s.engineLabel} · ` : ''}${s.model}) in ${s.dir}${task}. Its news comes to you as events.`)
+        const dropped = s.droppedRole ? ` There's no role named ${s.droppedRole}, so it runs with no role.` : ''
+        return ok(`Started ${s.id} (${s.role ? `${s.role} · ` : ''}${s.engineLabel ? `${s.engineLabel} · ` : ''}${s.model}) in ${s.dir}${task}.${dropped} Its news comes to you as events.`)
       }
       case 'worker_send':
         await w.send(str(a.worker), a.text)
@@ -329,10 +338,13 @@ export class ControlPlane {
         return ok(`Restarted ${str(a.worker)}.`)
       case 'worker_stop': {
         const id = str(a.worker)
-        if (!(await w.get(id))) return no(`No worker ${id}`)
+        const v = await w.get(id)
+        if (!v) return no(`No worker ${id}`)
         await w.stop(id)
         if (a.outcome === 'failed') this.d.verdict?.(id, 'failed')
-        return ok(`Stopped ${id}${a.outcome === 'failed' ? '; its run is marked failed' : ''}.`)
+        // A small model may stop a worker it just started and then report the job as done.
+        const unfinished = v.lines.at(-1)?.state !== 'done' ? " It hadn't reported done: its job is not finished, so don't tell the user it is." : ''
+        return ok(`Stopped ${id}${a.outcome === 'failed' ? '; its run is marked failed' : ''}.${unfinished}`)
       }
       case 'inbox': {
         const cursor = await this.d.records.cursor()

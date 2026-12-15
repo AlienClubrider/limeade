@@ -143,6 +143,11 @@ export function tail(s: string, n = MAX_OUTPUT): string {
 }
 
 /** The proof in a few words, for the done event: "Proof: 3 checks (3 pass, 1 re-run by the hub), 2 files; not checked: x". */
+/** Every check passed, and every one the hub re-ran passed again: the job needs nothing more from its worker. */
+export function proofPassed(r: Pick<ProofRecord, 'checks'>): boolean {
+  return r.checks.length > 0 && r.checks.every((c) => c.result === 'pass' && (!c.rerunResult || c.rerunResult.ok))
+}
+
 export function proofLine(r: ProofRecord): string {
   const pass = r.checks.filter((c) => c.result === 'pass').length
   const fail = r.checks.length - pass

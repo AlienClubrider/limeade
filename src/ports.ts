@@ -299,6 +299,8 @@ export interface StartWorker {
   pickedBy?: unknown
   /** A worker this one re-runs on a bigger combo: its run becomes escalated and it stops. */
   escalates?: unknown
+  /** A role that doesn't exist starts it with none (said in droppedRole) instead of refusing. */
+  orNoRole?: boolean
 }
 
 export interface WorkerSource {

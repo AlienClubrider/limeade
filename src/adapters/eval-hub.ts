@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ToolCall } from '../domain/evals.ts'
+import { SHIPPED_ROLE_COMBOS } from '../domain/shipped-roles.ts'
 
 export interface EvalHubOptions {
   /** Limeade's own folder (src/main.ts is in it). */
@@ -22,6 +23,8 @@ export interface EvalHubOptions {
   path: string
   /** A local-model server for local:… models (an Ollama URL); off when absent. */
   ollamaUrl?: string
+  /** Every model in the run is local: no role may default to a cloud model. */
+  localOnly?: boolean
   log?: (line: string) => void
 }
 
@@ -43,6 +46,9 @@ export interface Totals {
   tokensOut: number
   llmCalls: number
 }
+
+/** Every tool an eval run's agents may use without asking (Claude Code's allow rules; a bare name allows all of its uses). */
+export const EVAL_ALLOW = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill', 'WebFetch', 'WebSearch', 'NotebookEdit']
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -84,6 +90,12 @@ export class EvalHub {
     for (const d of [this.home, this.work, this.cfg, this.state, this.fleet, join(this.home, '.claude', 'agents')]) mkdirSync(d, { recursive: true, mode: 0o700 })
     // The chosen Assistant: there before the hub starts, so it never installs its default over it.
     writeFileSync(join(this.home, '.claude', 'agents', 'assistant.md'), o.assistant, { mode: 0o600 })
+    // Local-model runs: shipped roles start with no combos (else a "designer" worker would run on Claude),
+    // so every worker gets the Assistant's model.
+    if (o.localOnly) writeFileSync(join(this.state, 'roles.json'), JSON.stringify({ roles: Object.fromEntries(Object.keys(SHIPPED_ROLE_COMBOS).map((id) => [id, { combos: [] }])) }), { mode: 0o600 })
+    // No permission prompts in a run, for any model: nobody is there to answer, so a prompt would measure the
+    // setup (can it run node or git here?), not the model. Its own HOME, so this reaches nothing else.
+    writeFileSync(join(this.home, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: EVAL_ALLOW } }), { mode: 0o600 })
     writeFileSync(join(this.home, '.gitconfig'), '[user]\n\tname = Eval User\n\temail = eval@example.invalid\n[init]\n\tdefaultBranch = main\n', { mode: 0o600 })
   }
 

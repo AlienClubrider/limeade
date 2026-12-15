@@ -448,7 +448,7 @@ function bundledSkills() {
 }
 bundledSkills()
 
-const localTurns = new LocalTurns({ withTools: localWithTools, chatOnly: localModels, usesTools: (m) => localModels.usesTools(m), gate: litellmGate })
+const localTurns = new LocalTurns({ withTools: localWithTools, chatOnly: localModels, usesTools: (m) => localModels.usesTools(m), gate: litellmGate, toolName: (server, tool) => `mcp__${server}__${tool}` })
 // Insights traces (DESIGN-insights.md): one SQLite file here; collectors write through insights.sink.
 const insights = (() => {
   let store: TraceStore | null = null
