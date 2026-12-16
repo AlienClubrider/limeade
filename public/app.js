@@ -745,6 +745,7 @@ function paintLive(V) {
  * Over the Assistant's composer while its chat is busy: one line, what the router and the Assistant are doing
  * now. Tapped (or swiped down to close), one row per step on his latest message, newest last. Gone when idle.
  */
+const ROUTED_HOLD = 1200
 function paintActivity() {
   const box = $('#assistant-activity')
   const A = S.assistant
@@ -753,16 +754,26 @@ function paintActivity() {
   const id = ids[ids.length - 1]
   const steps = (id && A.liveSteps[id]) || []
   const { writing } = liveTurn.liveView(A.streaming[id], steps, A.chat.busy)
-  const rows = window.runningJobs.activity(A.chat.activity, steps, { busy: A.chat.busy, writing, line: stepLine.line })
+  let rows = window.runningJobs.activity(A.chat.activity, steps, { busy: A.chat.busy, writing, line: stepLine.line })
+  // Where the router sent his message ("Router: → Shop codes") stays on the line a moment, even when the hand-off
+  // or the Assistant's first step comes at once, so he sees where it went.
+  const routed = rows.findLast((r) => r.who === 'Router' && r.text.startsWith('→'))
+  if (routed && A.routed?.row.text !== routed.text) A.routed = { row: { ...routed, now: true }, at: performance.now() }
+  const left = A.routed ? ROUTED_HOLD - (performance.now() - A.routed.at) : 0
+  const held = left > 0 ? A.routed.row : null
+  if (!held && !routed) A.routed = null
+  clearTimeout(A.routedTimer)
+  if (held) A.routedTimer = setTimeout(paintActivity, left + 20)
+  if (!rows.length && held) rows = [held]
   box.hidden = !rows.length
   if (!rows.length) { box.classList.remove('open'); return box.replaceChildren() }
   const open = box.classList.contains('open')
   const toggle = () => { box.classList.toggle('open'); paintActivity() }
-  const last = rows[rows.length - 1]
+  const last = held || rows[rows.length - 1]
   const icon = (r) => svg(r.who === 'Router' ? ICON.route : ICON[STEP_ICON[r.kind] || 'chip'])
   put(box,
-    h('button', { class: 'status-line live activity-now', 'aria-expanded': String(open), 'aria-label': `${window.runningJobs.now(rows)} Show steps`, onclick: toggle },
-      icon(last), h('span', { class: 'shimmer' }, h('b', {}, `${last.who}: `), window.runningJobs.now(rows).slice(last.who.length + 2)), svg(ICON[open ? 'chevD' : 'chevR'])),
+    h('button', { class: 'status-line live activity-now', 'aria-expanded': String(open), 'aria-label': `${window.runningJobs.now([last])} Show steps`, onclick: toggle },
+      icon(last), h('span', { class: 'shimmer' }, h('b', {}, `${last.who}: `), window.runningJobs.now([last]).slice(last.who.length + 2)), svg(ICON[open ? 'chevD' : 'chevR'])),
     open ? h('ol', { class: 'activity-rows', 'aria-label': 'Steps on your latest message' }, rows.map((r) => h('li', { class: r.now ? 'now' : '' },
       icon(r), h('span', { class: 'line' }, h('b', {}, r.who), ' ', r.cmd ? [`${r.verb} `, h('span', { class: 'mono' }, r.cmd)] : r.text, r.why ? h('span', { class: 'why' }, ` · ${r.why}`) : null)))) : null)
 }
@@ -1150,8 +1161,17 @@ const assistantComposer = composer({
     // "/new" starts a fresh agent conversation (the next turn reads the handoff, where there is one).
     if (text === '/new') { await api('POST', '/chats/assistant/new-session'); await loadAssistant(); return toast('Started fresh') }
     S.assistant.toBottom = true // his own message: always follow the thread to the end
-    const m = await api('POST', '/chats/assistant/messages', { text, ...(files.length ? { attachments: files.map((a) => a.id) } : {}) })
+    // The activity line shows from the tap, not from when the hub's first event arrives.
     const chat = S.assistant.chat
+    const shown = chat && !chat.busy
+    if (shown) { chat.busy = true; if (S.hub?.router && !files.length) chat.activity = [{ who: 'Router', text: 'Reading your message' }]; paintActivity() }
+    let m
+    try {
+      m = await api('POST', '/chats/assistant/messages', { text, ...(files.length ? { attachments: files.map((a) => a.id) } : {}) })
+    } catch (e) {
+      if (shown && S.assistant.chat === chat) { chat.busy = false; delete chat.activity; paintActivity() }
+      throw e
+    }
     if (chat && !chat.messages.some((x) => x.id === m.id)) { chat.messages.push(m); chat.busy = true }
     paintThread()
   },

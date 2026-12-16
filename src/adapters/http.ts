@@ -175,6 +175,8 @@ export function createHub(o: HttpOptions): Server {
       machine: o.machineName ?? 'This computer',
       // No Cloudflare Access: Limeade is only on this computer, and phone access is the user's own setup.
       localOnly: !o.access,
+      // His messages to the Assistant go through the router first (the app shows it reading one at once).
+      router: !!o.router,
       build: o.build ?? { version: o.version },
       ...(o.ollama ? { ollamaUrl: o.ollama.url() } : {}),
       ...(o.insights ? traceFields(o.insights) : {}),

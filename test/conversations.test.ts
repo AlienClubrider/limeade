@@ -1535,6 +1535,27 @@ test('router mode: the Assistant chat shows busy while a message is routed, idle
   assert.equal(c.get('assistant').busy, false)
 })
 
+test('router mode: routed to the Assistant, the chat never reads idle between the router finishing and its turn running', async () => {
+  let release!: () => void
+  const claude = new FakeEngine(() => new Promise<TurnResult>((r) => (release = () => r({ text: 'Done.', sessionId: 's' } as TurnResult))))
+  const { c } = setup({ claude })
+  // The turn's set-up (owed work, handoff) takes a moment before it runs: the router finishes meanwhile.
+  let owed!: () => void
+  c.setOwed(() => new Promise<string>((r) => (owed = () => r(''))))
+  const busy: boolean[] = []
+  c.on('busy', (e: { chatId: string; busy: boolean }) => { if (e.chatId === 'assistant') busy.push(e.busy) })
+  c.setRouter((text) => c.routerToAssistant(text))
+  await c.send('assistant', 'What is on today?')
+  while (!owed) await new Promise((r) => setTimeout(r, 1))
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal(c.get('assistant').busy, true)
+  owed()
+  while (!release) await new Promise((r) => setTimeout(r, 1))
+  release()
+  await idle(c, 'assistant')
+  assert.equal(busy.indexOf(false), busy.length - 1, `busy went false mid-turn: ${busy}`)
+})
+
 test('router mode: a worker reply marked [quiet] shows without the marker and never buzzes; router lines are quiet', async () => {
   const { c, notices } = setup()
   await c.routerReply('Shop codes', '[quiet] Still running the slow suite.', null)

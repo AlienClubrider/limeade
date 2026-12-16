@@ -358,7 +358,7 @@ export class Conversations extends EventEmitter {
     // A monitor's thread: replies kept before tags were dropped show without them too.
     if (chat.monitor) chat = { ...chat, messages: chat.messages.map((m) => (m.role === 'assistant' ? { ...m, text: withoutRunTag(m.text) } : m)) }
     const activity = id === ASSISTANT_ID && this.routerSteps.length ? { activity: [...this.routerSteps] } : {}
-    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id) || (id === ASSISTANT_ID && this.routing > 0), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}), ...activity }
+    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id) || this.starting.has(id) || (id === ASSISTANT_ID && this.routing > 0), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}), ...activity }
   }
 
   pendingApprovals(): PendingApproval[] {
@@ -857,7 +857,7 @@ export class Conversations extends EventEmitter {
   async routerToAssistant(text: string, note = ''): Promise<void> {
     const message = this.assistant().messages.findLast((m) => m.role === 'user' && m.text === text.trim())
     // Never silence: mid-turn, it answers only when that turn ends, so he's told it's next.
-    if (this.running.has(ASSISTANT_ID) || this.queuedFor(ASSISTANT_ID)) await this.routerSay('assistant', "Got it, I'll answer this as soon as I finish what I'm on.")
+    if (this.running.has(ASSISTANT_ID) || this.queuedFor(ASSISTANT_ID) || this.starting.has(ASSISTANT_ID)) await this.routerSay('assistant', "Got it, I'll answer this as soon as I finish what I'm on.")
     // Not awaited: the turn runs on its own, like any message of his.
     // (The note, what the router knows about his jobs right now, is for the Assistant only; his message shows as he wrote it.)
     void this.enqueue(ASSISTANT_ID, 'chat', note ? `${text}\n\n${note}` : text, [], message?.id)
@@ -927,6 +927,9 @@ export class Conversations extends EventEmitter {
 
   private pending = new Map<string, number>()
 
+  /** Turns past the queue but not running yet (owed work, handoff note…): still busy, so the chat never reads idle. */
+  private starting = new Set<string>()
+
   private queuedFor(id: string): boolean {
     return (this.pending.get(id) ?? 0) > 0
   }
@@ -978,13 +981,15 @@ export class Conversations extends EventEmitter {
         // Stopping: leave it queued for the next hub.
         if (this.closing) return
         const files = attachments ?? (await this.filesFor(id, q.attachmentIds ?? []))
-        // From here to the turn running, nothing waits, so the chat never looks idle in between.
+        // From here to the turn running it counts as starting, so the chat never looks idle in between.
         this.pending.set(id, (this.pending.get(id) ?? 1) - 1)
         counted = false
+        this.starting.add(id)
         void this.save(id, (c) => ({ ...c, queuedTurns: c.queuedTurns?.filter((x) => x.id !== q.id) })).catch(() => undefined)
         if (q.userMessageId) this.emitBusy(id, true) // its message no longer waits
         await this.runTurn(id, q.source, q.prompt, q.events ?? [], q.userMessageId, files)
       } finally {
+        this.starting.delete(id)
         if (counted) this.pending.set(id, (this.pending.get(id) ?? 1) - 1)
         if (!this.queuedFor(id) && !this.kept.has(id)) this.emitBusy(id, false)
       }
