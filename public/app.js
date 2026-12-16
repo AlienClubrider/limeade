@@ -733,7 +733,8 @@ function paintLive(V) {
   const { earlier, latest } = liveTurn.liveUpdates(notes)
   put(V.live, updatesFold(id, earlier),
     latest ? h('div', { class: 'reply' }, h('div', { class: 'md reply-card', html: window.md.render(latest.text) })) : null,
-    progressLine(steps, notes, running, writing),
+    // The Assistant's chat says this once, in the activity line over its composer.
+    V === S.assistant && !$('#assistant-activity')?.hidden ? null : progressLine(steps, notes, running, writing),
     now ? h('div', { class: 'reply' }, h('div', { class: 'md reply-card', html: window.md.render(now) })) : null)
   // A step that runs on: repaint now and then so its time keeps counting.
   clearTimeout(V.tick)

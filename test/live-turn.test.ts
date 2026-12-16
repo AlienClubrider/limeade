@@ -139,7 +139,9 @@ test('live turn: updates stay apart from the reply (#10), history folds (#12), t
   const paint = app.slice(app.indexOf('function paintLive('), app.indexOf('function liveSoon('))
   // #14 + #16: the newest is a message in the same card as a finished reply, rendered whole, with no
   // fold or chevron of its own; the "Running a command…" line stays apart, below it.
-  assert.match(paint, /updatesFold\(id, earlier\),\s*latest \? h\('div', \{ class: 'reply' \}, h\('div', \{ class: 'md reply-card', html: window\.md\.render\(latest\.text\) \}\)\) : null,\s*progressLine\(/)
+  assert.match(paint, /updatesFold\(id, earlier\),\s*latest \? h\('div', \{ class: 'reply' \}, h\('div', \{ class: 'md reply-card', html: window\.md\.render\(latest\.text\) \}\)\) : null,\s*(?:\/\/[^\n]*\n\s*)?(?:V === S\.assistant[^\n]*\? null : )?progressLine\(/)
+  // One running line in the Assistant chat: while its activity line over the composer shows, no second one in the thread.
+  assert.match(paint, /V === S\.assistant && !\$\('#assistant-activity'\)\?\.hidden \? null : progressLine\(/)
   assert.doesNotMatch(app, /gist-line|update-card|oneLine/)
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8')
   assert.doesNotMatch(css, /\.gist|\.update-card/) // the one-line card is gone
