@@ -29,7 +29,7 @@ const STOP = /\b(?:one|job|thing|that|this|the|for|work|task)\b/gi
 const ASSISTANT = /\b(?:remind me|every (?:morning|day|evening|night|week|weekday|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|day|evening|week)|let me know when|watch for|(?:the|my|to the|on the) backlog|monitors?\b(?= (?:that|to|for|which))|(?:stop|restart|cancel|kill) (?:the |that |this |all (?:the )?)?(?:[\w-]+ )?(?:workers?|jobs?)\b|nothing (?:for you )?to do (?:yet|for now|right now)|no action needed)/i
 
 /** About Limeade, the router or this chat itself ("you didn't respond", "fix the wrong chats"): the Assistant knows the context. */
-const META = /\b(?:router|limeade|wrong (?:chats?|jobs?|workers?)|did you (?:do|fix|get|see|finish) (?:it|that|this)|you (?:didn'?t|did not|never) (?:respond|reply|answer|get back)|no (?:reply|response|answer) (?:to|from)|(?:running|old|open|finished) workers|workers? (?:still )?running|answer me|steering|evaluation|evals?)\b/i
+const META = /\b(?:router|limeade|wrong (?:chats?|jobs?|workers?)|did you (?:do|fix|get|see|finish) (?:it|that|this)|you (?:didn'?t|did not|don'?t|do not|never) (?:respond|reply|answer|get back)|no (?:reply|response|answer) (?:to|from)|(?:running|old|open|finished) workers|workers? (?:still )?running|answer me|steering|evalu?a\w*|evals?)\b/i
 
 /** Small talk ("hello", "thanks"): answered in the Assistant chat, never a job. */
 const SMALL_TALK = /^\s*(?:hi|hello|hey|hiya|yo|howdy|thanks|thank you|thx|ty|ok|okay|k|cool|nice|great|good (?:morning|afternoon|evening|night)|morning|night|you there|are you there)(?:\s+(?:there|again|so much|a lot|limeade|assistant))?\s*[.!?]*\s*$/i
@@ -41,10 +41,17 @@ const WANTS_PASTE = /\b(?:code|token|key|paste|sign[- ]?in|log ?in|auth\w*|passw
 
 /** A pasted code goes to the job that last asked for one (its newest reply or open question mentions it), else the Assistant. */
 function pastedTo(jobs: readonly RouterJob[]): RouteDecision {
-  const asking = jobs
+  // Only a job waiting on him (an open question) that asked for it: a mere mention of a token elsewhere doesn't count.
+  const asking = waitingJobs(jobs)
     .filter((j) => WANTS_PASTE.test(`${j.report?.state === 'needs-decision' ? j.report.text : ''} ${j.lastReply}`))
     .sort((a, b) => (b.repliedAt ?? 0) - (a.repliedAt ?? 0))[0]
   return asking ? { route: { kind: 'job', chatId: asking.chatId }, reason: 'rule:pasted' } : { route: { kind: 'assistant' }, reason: 'rule:pasted' }
+}
+
+/** A question (not an instruction): "so everything is good and you're running local", "is it done?". */
+export function isQuestion(text: string): boolean {
+  const t = text.trim()
+  return /\?\s*$/.test(t) || /^(?:so\s+|ok\s+|and\s+)?(?:is|are|did|does|(?:has|have) (?:you|it|they|we|he|she|the|that|this|my)|was|were|what|how|where|when|why|which|who|any|everything|all good|do you|can you tell)\b/i.test(t)
 }
 
 /** The deterministic routes (no model): status, a move, an explicitly named job, the first message. Null: ask the classifier. */
@@ -102,6 +109,13 @@ export function classifierPrompt(text: string, jobs: readonly RouterJob[]): stri
 const STATUSY = /\b(?:running|status|progress|where|how(?:'s| is| are)|going on|updates?|news|done|finished|stand|jobs?|working on|doing|left)\b/i
 
 const FILE = /[\w.-]+\.[a-z]{1,5}\b/gi
+/** Names a file no job has mentioned. */
+function namesNewFile(text: string, jobs: readonly RouterJob[]): boolean {
+  const files = (text.match(FILE) ?? []).map((f) => f.toLowerCase())
+  const known = jobs.map((j) => `${j.title} ${j.said.join(' ')}`).join(' ').toLowerCase()
+  return files.length > 0 && files.every((f) => !known.includes(f))
+}
+
 /** "Also/and/then/plus …" naming files the job never mentioned. */
 function addsNewFiles(text: string, job: RouterJob): boolean {
   if (!/^\s*(?:also|and|then|plus)\b/i.test(text)) return false
@@ -194,6 +208,75 @@ export function shortAnswer(text: string): boolean {
 /** The jobs waiting on his answer (a fresh ask, or a reply ending in a question while idle). */
 export function waitingJobs(jobs: readonly RouterJob[]): RouterJob[] {
   return jobs.filter((j) => !j.busy && (j.report?.state === 'needs-decision' || (!j.report && !!questionIn(j.lastReply))))
+}
+
+/** A request for new work, by its first word ("make it bigger" is a change to a job going: not new). */
+const WORK = /^\s*(?:(?:please|now|ok|okay)[,]?\s+)*(?:have (?:a|the) worker|get (?:a|the) worker|run|make|write|build|create|convert|turn|draft|set up|setup|fix|research|generate|install|deploy|find|look up|summari[sz]e|translate|design|refactor|migrate|rename|export|scrape|download|compare|analy[sz]e)\b(?!\s+(?:it|them|that|this|those|these|the same|sure)\b)/i
+
+/** Said to the Assistant itself: "you run the auth login", "also you need to check…", "your…". */
+const TO_YOU = /^\s*(?:(?:ok|okay|so|also|and|but|again|well)[,]?\s+)*(?:you|you're|youre|your|yours)\b/i
+
+/** "tell the CSV job to …", "ask contacts whether …": he names the job and hands it the message. */
+const TELL = /^\s*(?:tell|ask)\s+(?:the\s+)?(.{2,60}?)(?:\s+(?:job|worker|one))?\s+(?:to|that|whether|if|:)\s+\S/i
+
+/**
+ * Assistant-first routing: the Assistant answers by default. A worker gets his message only when he names its job
+ * ("for the CSV job: …", "tell contacts to …", "that was for X"), pastes a code it asked for, or (asked separately)
+ * clearly answers its open question; a request for new work starts a new worker (so the Assistant
+ * never runs long work in its own turn and stays free to answer). Small talk is answered at once. Null: the classifier.
+ */
+export function routeAssistantFirst(text: string, jobs: readonly RouterJob[]): RouteDecision | null {
+  const waiting = waitingJobs(jobs)
+  if (SMALL_TALK.test(text) && !waiting.length) return { route: { kind: 'answer' }, reason: 'rule:small-talk' }
+  if (PASTED.test(text) && !/^\d{1,6}$/.test(text.trim()) && /[a-z]/i.test(text) && /\d/.test(text)) return pastedTo(jobs)
+  const r = ruleRoute(text, jobs)
+  // "What's running?" is answered at once in the Assistant's chat from the jobs' reports (worded by its role);
+  // any other question about the jobs is the Assistant's.
+  if (r?.kind === 'status' || r?.kind === 'move') return { route: r, reason: r.kind === 'status' ? 'rule:status' : 'rule:move' }
+  const m = TELL.exec(text) ?? NAMED.exec(text) ?? NAMED_JOB.exec(text)
+  if (m && jobs.length) {
+    const j = jobNamed(m[1]!.replace(STOP, ' '), jobs)
+    if (j) return { route: { kind: 'job', chatId: j.chatId }, reason: `rule:named "${m[1]!.trim()}"` }
+  }
+  // About Limeade, the router, this chat or the workers, or said to the Assistant itself ("you run the auth login",
+  // "you need to fix…"): its own business, whatever the words ask for, since only it knows what he's talking about.
+  if (!waiting.length && META.test(text.replace(/`[^`]*`/g, ' ').replace(/\S*[\/\\]\S*/g, ' '))) return { route: { kind: 'assistant' }, reason: 'rule:meta' }
+  if (!waiting.length && TO_YOU.test(text)) return { route: { kind: 'assistant' }, reason: 'rule:to-you' }
+  // A plain request for work ("Run …", "Write …", "Have a worker …"): a new worker at once, so the Assistant never
+  // runs it in its own turn and stays free to answer him. (Changes to a job already going are the Assistant's.)
+  // (While a job waits on his answer, only work on files no job has mentioned is surely new, not that answer.)
+  if (WORK.test(text) && !isQuestion(text) && (!waiting.length || namesNewFile(text, jobs))) return { route: { kind: 'new', title: titleOf(text) }, reason: 'rule:work' }
+  // "Also write a haiku into haiku.md": more work, on files no job has mentioned, is a new job too.
+  const more = /^\s*(?:also|and|then|plus)[,]?\s+(.*)$/is.exec(text)?.[1]
+  if (more && WORK.test(more) && !isQuestion(more) && namesNewFile(more, jobs)) return { route: { kind: 'new', title: titleOf(text) }, reason: 'rule:more-work' }
+  return null
+}
+
+/** Assistant-first: does his message answer a waiting job's question, ask for new work, or (anything else) go to the Assistant? */
+export function opensAnswerPrompt(text: string, waiting: readonly RouterJob[], roles: readonly string[] = []): { system: string; prompt: string } {
+  return {
+    system:
+      'You decide where the user\'s chat message goes. His Assistant answers by default. Reply with JSON only, one of: ' +
+      (waiting.length
+        ? '{"job": <n>} only if it clearly answers open question n below: a choice (even one that wasn\'t offered, like a different greeting word or number), a value, a yes or no, an approval, or the information it asked for; '
+        : '') +
+      `{"new": "<a 2-5 word title>", "role": "<from: ${roles.join('; ') || 'none'}; \"general\" when none fits>"} only if it asks for a new piece of work to be done (make, write, build, fix, run, set up, convert, draft, research something), not a change to work already going; ` +
+      'otherwise {"assistant": true}: any question (about his jobs, Limeade, this chat, the router, or anything), a remark, a complaint, small talk, a note, a reminder or schedule, or a change or follow-up to a job that is already going.',
+    prompt: [...(waiting.length ? ['Open questions from his jobs:', ...waiting.map((j, i) => `${i + 1}. ${j.title}: ${j.report?.state === 'needs-decision' ? j.report.text : questionIn(j.lastReply) ?? ''}`), ''] : []), `His message: ${text}`].join('\n'),
+  }
+}
+
+/** The classifier's assistant-first answer: a waiting job, a new job, or the Assistant (anything unreadable). */
+export function readAssistantFirst(answer: string, text: string, waiting: readonly RouterJob[], roles: readonly string[]): RouteDecision {
+  try {
+    const j = JSON.parse(/\{[\s\S]*\}/.exec(answer)?.[0] ?? '') as { job?: unknown; new?: unknown; role?: unknown }
+    const n = Number(j.job)
+    if (n >= 1 && n <= waiting.length) return { route: { kind: 'job', chatId: waiting[n - 1]!.chatId }, reason: 'classifier:answer' }
+    if (typeof j.new === 'string' && j.new.trim() && !isQuestion(text)) {
+      return { route: { kind: 'new', title: j.new.trim().slice(0, 60) }, reason: 'classifier:new', ...(typeof j.role === 'string' && roles.includes(j.role) ? { role: j.role } : {}) }
+    }
+  } catch {}
+  return { route: { kind: 'assistant' }, reason: 'assistant-first' }
 }
 
 /** The second ask for a short answer: which waiting job's question it answers. */

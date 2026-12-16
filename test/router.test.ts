@@ -264,8 +264,9 @@ test('router: what only the Assistant can do (monitors, reminders, backlog, stop
     await h.router.handle('Add discount codes to the shop')
     await h.router.handle('Every Monday, run the shop tests and tell me if they fail')
   })
-  assert.deepEqual(toAssistant, ['Every Monday, run the shop tests and tell me if they fail'])
-  assert.equal(h.chats.length, 1)
+  // Assistant-first: work and its business both go to the Assistant, which starts workers itself.
+  assert.deepEqual(toAssistant, ['Add discount codes to the shop', 'Every Monday, run the shop tests and tell me if they fail'])
+  assert.equal(h.chats.length, 0)
   assert.equal(h.sent.length, 0)
   assert.deepEqual(h.said, [])
 })
@@ -276,7 +277,7 @@ test('router: a classifier "status" for a quick question about something else is
   assert.equal(readDecision('{"status": true}', 'is the CSV one done yet?', two, []).route.kind, 'status')
 })
 
-test('router: with the Assistant reachable, a classifier failure goes to it, not to a new job', async () => {
+test('router: assistant-first — with the Assistant reachable, every message is its unless it names a job or answers an open question', async () => {
   const h = fakeHub(new Error('not signed in'))
   const toAssistant: string[] = []
   ;(h.router as unknown as { d: { toAssistant: (t: string) => Promise<void> } }).d.toAssistant = async (t) => void toAssistant.push(t)
@@ -284,9 +285,9 @@ test('router: with the Assistant reachable, a classifier failure goes to it, not
     await h.router.handle('Add discount codes to the shop')
     await h.router.handle('make them case-insensitive')
   })
-  assert.deepEqual(toAssistant, ['make them case-insensitive'])
-  assert.equal(h.chats.length, 1)
-  assert.match(h.logs[1]!, /classifier:failed not signed in/)
+  assert.deepEqual(toAssistant, ['Add discount codes to the shop', 'make them case-insensitive'])
+  assert.equal(h.chats.length, 0)
+  assert.match(h.logs[1]!, /assistant-first/)
 })
 
 test('router: "also …" naming files a job never mentioned is a new job, even if the classifier says that job (Haiku, busy-day A)', () => {
@@ -364,13 +365,13 @@ test('router: a short answer while jobs wait on him goes to the job whose questi
     workerChats: () => chats, sendTo: async (chatId, text) => void sent.push({ chatId, text }), say: async () => {}, roles: async () => [], folder: () => '/tmp', logFile: null,
     startWorker: async () => ({ slug: 'x' }), lastReport: async (id) => reports[id] ?? null,
     toAssistant: async () => assert.fail('not the Assistant'),
-    classify: async (_s, p) => (prompts.push(p), prompts.length === 1 ? '{"assistant": true}' : '{"job": 1}'),
+    classify: async (_s, p) => (prompts.push(p), '{"job": 1}'),
   })
   const orig = console.log
   console.log = () => {}
   try { await router.handle('Howdy.') } finally { console.log = orig }
   assert.deepEqual(sent, [{ chatId: 'g', text: 'Howdy.' }])
-  assert.match(prompts[1]!, /1\. Greeting: Which greeting word[\s\S]*2\. Haiku: Which season\?[\s\S]*Answer: Howdy\./)
+  assert.match(prompts[0]!, /1\. Greeting: Which greeting word[\s\S]*2\. Haiku: Which season\?[\s\S]*His message: Howdy\./)
 })
 
 test('role: a rewrite that adds a question or a tag is thrown away for the worker\'s own reply', async () => {
@@ -509,7 +510,7 @@ test('rules: from the user\'s live chat — small talk is answered, meta asks go
     "Did you evaualtiion check that because running workers context will get full and it doesn't need to do"]) {
     assert.equal(routeByRules(meta, two)?.route.kind, 'assistant', meta)
   }
-  const asked = [job({ chatId: 'a', lastReply: 'Paste the login code from the sign-in page here.', repliedAt: 2 }), job({ chatId: 'b', title: 'Orders', lastReply: 'Orders exported.', repliedAt: 3 })]
+  const asked = [job({ chatId: 'a', lastReply: 'Can you paste the login code from the sign-in page here?', repliedAt: 2 }), job({ chatId: 'b', title: 'Orders', lastReply: 'Orders exported.', repliedAt: 3 })]
   assert.deepEqual(routeByRules('ScgQRsacRcLUx7gvUMjIVneVBc4yaJEgJTNV2PIl7ck#9DQ-5FjN0ng', asked)?.route, { kind: 'job', chatId: 'a' })
   assert.equal(routeByRules('ScgQRsacRcLUx7gvUMjIVneVBc4yaJEgJTNV2PIl7ck#9DQ-5FjN0ng', two)?.route.kind, 'assistant')
   // Ordinary asks still go to the classifier.
@@ -540,4 +541,83 @@ test('rules: the rest of his unanswered live messages go to the Assistant or are
 
 test('rules: a work ask whose path says limeade or eval is still work, not a question about Limeade', () => {
   assert.equal(routeByRules('Run `node slow.js` in /tmp/limeade-eval-3fDjHM/work/report and write what it prints', two), null)
+})
+
+test('router: a question for a job that is mid-task is answered now from the reports, not parked on the job (live, 1.14.1)', async () => {
+  const h = fakeHub((_s, prompt) => (/jobs stand/.test(prompt) ? '' : '{"job": 1}'))
+  await h.quiet(async () => {
+    await h.router.handle('Run the local model checks on the Mac')
+  })
+  ;(h.chats[0] as unknown as { busy: boolean }).busy = true
+  await h.quiet(async () => {
+    await h.router.handle('So everything is good and your running local')
+    await h.router.handle('also log the timings')
+  })
+  assert.deepEqual(h.sent, [{ chatId: 'w1', text: 'also log the timings' }])
+  assert.match(h.said.find((s) => /running/.test(s.text))!.text, /1 running/)
+  assert.ok(h.logs.some((l) => /busy-question/.test(l)))
+})
+
+test('questions vs instructions', async () => {
+  const { isQuestion } = await import('../src/domain/router.ts')
+  for (const q of ['So everything is good and your running local', 'is it done', 'how far along is it?', 'Any news on the CSV']) assert.ok(isQuestion(q), q)
+  for (const i of ['also log the timings', 'use semicolons', 'Do it with tabs instead']) assert.ok(!isQuestion(i), i)
+})
+
+test('a local model\'s quick answer wrapped in JSON is unwrapped, and one with no text is dropped', async () => {
+  const { spokenText } = await import('../src/app/assistant-router.ts')
+  assert.equal(spokenText('{ "quiet": true, "response": "Hey! What can I help you with?" }'), 'Hey! What can I help you with?')
+  assert.equal(spokenText('{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"Hi there."}}]}'), 'Hi there.')
+  assert.equal(spokenText('{"id": 3}'), '')
+  assert.equal(spokenText('17% of 2,340 is 397.8.'), '17% of 2,340 is 397.8.')
+})
+
+test('assistant-first: his live messages from 2026-12-16 all go to the Assistant (or are answered) unless they name a job or answer its open question', async () => {
+  const { routeAssistantFirst, readAssistantFirst } = await import('../src/domain/router.ts')
+  const busy = [job({ chatId: 'r', title: 'Limeade: router Assistant round 2', busy: true, said: ['fix the router; run evals on the local model'] }), job({ chatId: 's', title: 'Slack MCP live test', lastReply: 'Slack MCP works; token stays out of the config.' })]
+  for (const m of ['You run the auth login', 'How does it keep going to a busy route', 'What is the fix you would put in place', 'So everything is good and your running local',
+    'Un acceptable you should always answer as my assistant', 'And the slack do.i have a password or did you use my Gmail', 'Are you going to try it with local model as well']) {
+    // No rule sends them to a job; the classifier may only pick the Assistant or (for a request for work) a new job.
+    assert.ok([undefined, 'assistant'].includes(routeAssistantFirst(m, busy)?.route.kind), m)
+    assert.equal(readAssistantFirst('{"assistant": true}', m, [], []).route.kind, 'assistant')
+  }
+  // Said to the Assistant, or about the router, Limeade or the workers: its business even when it asks for work.
+  for (const m of ['You run the auth login', 'Also you need to check if we kill old workers', 'You need to fix the router and make it smarter', "We really need to fix this fast you don't answer. I'm not sure how evaualtiion passed"]) {
+    assert.equal(routeAssistantFirst(m, busy)?.route.kind, 'assistant', m)
+  }
+  // A question is never new work, whatever the model says; a real request is.
+  assert.equal(readAssistantFirst('{"new": "Fix busy routing"}', 'How does it keep going to a busy route', [], []).route.kind, 'assistant')
+  assert.deepEqual(readAssistantFirst('{"new": "Draft landlord reply", "role": "writer"}', 'Draft a reply to my landlord', [], ['writer']), { route: { kind: 'new', title: 'Draft landlord reply' }, reason: 'classifier:new', role: 'writer' })
+  assert.equal(readAssistantFirst('garbage', 'x', [], []).route.kind, 'assistant')
+  assert.equal(routeAssistantFirst('ScgQRsacRcLUx7gvUMjIVneVBc4yaJEgJTNV2PIl7ck#9DQ-5FjN0ng', busy)?.route.kind, 'assistant')
+  assert.equal(routeAssistantFirst('Hello', busy)?.route.kind, 'answer')
+  // Naming the job still reaches it, busy or not.
+  assert.deepEqual(routeAssistantFirst('tell the slack job to rerun the auth test', busy)?.route, { kind: 'job', chatId: 's' })
+  assert.deepEqual(routeAssistantFirst('For the Slack MCP live test: rerun it', busy)?.route, { kind: 'job', chatId: 's' })
+  // A job waiting on his answer: the classifier decides (null here).
+  assert.equal(routeAssistantFirst('Howdy.', [job({ chatId: 'g', lastReply: 'Which greeting word should I use?' })]), null)
+})
+
+test('assistant-first: a plain request for work starts a worker at once (so the Assistant never runs it); a change to a job does not', async () => {
+  const { routeAssistantFirst } = await import('../src/domain/router.ts')
+  assert.equal(routeAssistantFirst('Run `node check.js` in /tmp/x/work/local and tell me what it prints.', [])?.reason, 'rule:work')
+  assert.equal(routeAssistantFirst('Have a worker get the uploader set up', two)?.route.kind, 'new')
+  assert.equal(routeAssistantFirst('make them case-insensitive', two), null)
+  assert.equal(routeAssistantFirst('Run it again?', two), null)
+})
+
+test('assistant-first: "also <work>" on new files starts a job; "what\'s running?" is answered at once from the reports', async () => {
+  const { routeAssistantFirst } = await import('../src/domain/router.ts')
+  const greet = [job({ chatId: 'g', title: 'Write greet.js', said: ['Write work/greet.js exporting greet(name)'], busy: true })]
+  assert.equal(routeAssistantFirst('Also write a haiku about a season into work/haiku.md. Ask me which season first.', greet)?.reason, 'rule:more-work')
+  assert.equal(routeAssistantFirst('Also make greet.js trim the name', greet), null)
+  assert.equal(routeAssistantFirst("What's running right now?", greet)?.route.kind, 'status')
+})
+
+test('assistant-first: "also write X into a new file" while another job waits on his answer is new work, not that answer', async () => {
+  const { routeAssistantFirst } = await import('../src/domain/router.ts')
+  const waiting = [job({ chatId: 'g', title: 'Write greet.js', said: ['Write work/greet.js; ask me the word'], lastReply: 'Which greeting word should I use?' })]
+  assert.equal(routeAssistantFirst('Also write a haiku about a season into work/haiku.md. Ask me which season first.', waiting)?.route.kind, 'new')
+  assert.equal(routeAssistantFirst('And make work/colors.json, a JSON array of colour names.', waiting)?.route.kind, 'new')
+  assert.equal(routeAssistantFirst('Howdy.', waiting), null)
 })

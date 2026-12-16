@@ -607,7 +607,7 @@ if (workers instanceof HubWorkers) {
       },
       say: (role, text) => conversations.routerSay(role, text),
       reply: (job, text, report) => conversations.routerReply(job, text, report),
-      toAssistant: (text) => conversations.routerToAssistant(text),
+      toAssistant: (text, note) => conversations.routerToAssistant(text, note),
       // The Assistant runs on Claude Code: its copy is the one he edits, so its talk rules win over a stale Codex copy.
       assistantRole: () => shared.instructions('assistant', 'claude'),
       // ROUTER_MODEL: a Claude model (sonnet by default) or local:<ollama tag>, e.g. local:qwen3.8:27b.
@@ -623,7 +623,8 @@ if (workers instanceof HubWorkers) {
     const workerSlugs = () => new Set(conversations.workerChats().map((c) => c.worker!.slug))
     await router.restore()
     conversations.setRouter((text) => router.handle(text), (e) =>
-      e.kind === 'reported' && workerSlugs().has(e.slug) && (/^(?:needs-decision|failed|blocked):/.test(e.text) || (/^done:/.test(e.text) && e.text.includes(CLOSES))))
+      e.kind === 'reported' && workerSlugs().has(e.slug) && (/^(?:needs-decision|failed|blocked):/.test(e.text) || (/^done:/.test(e.text) && e.text.includes(CLOSES))),
+      (text) => router.inRoleVoice(text))
     conversations.on('message', ({ chatId, message }: { chatId: string; message: Message }) => {
       if (chatId === 'assistant') return
       const chat = conversations.workerChats().find((c) => c.id === chatId)

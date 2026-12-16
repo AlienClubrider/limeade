@@ -26,7 +26,7 @@ const task = (over: Partial<EvalTask> = {}): EvalTask => parseTask({
 test('evals: every shipped task file is valid, with a unique id that matches its file name', () => {
   const dir = new URL('../evals/tasks/', import.meta.url).pathname
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'))
-  assert.ok(files.length >= 9 && files.length <= 24, `${files.length} tasks`)
+  assert.ok(files.length >= 9 && files.length <= 28, `${files.length} tasks`)
   const tiers = new Set<string>()
   for (const f of files) {
     const t = parseTask(JSON.parse(readFileSync(join(dir, f), 'utf8')), f)

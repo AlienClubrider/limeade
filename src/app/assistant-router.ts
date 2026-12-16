@@ -7,7 +7,7 @@ import { appendFile, readFile } from 'node:fs/promises'
 import type { ChatState } from './conversations.ts'
 import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
-import { movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
+import { isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
 
 interface Deps {
@@ -20,7 +20,8 @@ interface Deps {
   /** The Assistant role's text: its rules on talking to him govern routed replies and the status answer. */
   assistantRole?: () => Promise<string | null>
   /** His message as a real Assistant turn (what only the Assistant's tools can do). */
-  toAssistant?: (text: string) => Promise<void>
+  /** A real Assistant turn on his message; the note (his jobs right now) is for it only. */
+  toAssistant?: (text: string, note?: string) => Promise<void>
   /** A line from the router into the Assistant's chat. */
   say: (role: Message['role'], text: string) => Promise<void>
   /** A worker's reply into the Assistant's chat, labelled with its job, with the bell and buzz it calls for. */
@@ -48,6 +49,19 @@ export function briefFor(text: string, earlier: readonly Earlier[] = [], talk = 
   const line = (e: Earlier) => `- ${e.text.slice(0, 600)}${e.job ? ` (given to the job "${e.job}"; not yours to do)` : ''}`
   const bg = earlier.length ? `\n\nEarlier in his chat he said (background only: other jobs handle those requests, so don't do their work; use only facts or preferences that matter to this job):\n${earlier.map(line).join('\n')}` : ''
   return `${text}${bg}\n\n${BRIEF_NOTE} sent straight to you. You are the worker on this job: where he says "have a worker" or "check its work yourself", that's you, so do all of it yourself, not through subagents. Work in the folder he names, on its current branch, not a new worktree or branch, unless he asks. Your reply shows to him as is, in his Assistant's chat, which is the only chat he reads: never point him to another chat or page to see your work.)${talk ? `\n\nWrite every reply to him by his Assistant's rules for talking to him below. They override any reporting or reply style in your own role (which still governs the work). Their length limits are hard limits: check your reply against them before you send it${/\[quiet\]/i.test(talk) ? ', and start any reply that only acknowledges or reports progress with [quiet]' : ''}:\n${talk}` : ''}`
+}
+
+/** What a model said, when a local model wraps it in JSON ({"response": …}, an API body): the text, or '' if none. */
+export function spokenText(out: string): string {
+  const t = out.trim()
+  if (!t.startsWith('{')) return t
+  try {
+    const j = JSON.parse(t) as Record<string, unknown> & { choices?: { message?: { content?: unknown } }[] }
+    const v = j.choices?.[0]?.message?.content ?? j.response ?? j.answer ?? j.text ?? j.content ?? j.message
+    return typeof v === 'string' ? v.trim() : ''
+  } catch {
+    return ''
+  }
 }
 
 /** A reply with any tool-call markup a runtime wrote out as text taken out. */
@@ -151,7 +165,7 @@ export class AssistantRouter {
    * A worker's reply longer than a short chat message, under a role with talk rules: reworded by them (every
    * fact, path, number, error and question kept); the reply as is if that fails.
    */
-  private async inRoleVoice(text: string): Promise<string> {
+  async inRoleVoice(text: string): Promise<string> {
     const talk = await this.talk()
     const sentences = text.replace(/`[^`]*`/g, 'x').split(/[.!?](?:\s|$)/).filter((t) => t.trim()).length
     // Long, or more sentences than a role that counts them ("1-2 short sentences") allows.
@@ -170,8 +184,10 @@ export class AssistantRouter {
   private async quickAnswer(text: string): Promise<boolean> {
     const out = await this.worded(quickAnswerSystem(await this.talk()), text, 20_000)
     if (!out || out.includes(NEEDS_WORK)) return false
+    const said = spokenText(out)
+    if (!said) return false
     // The router's own lines are always quiet: a tag the model added would show as text.
-    await this.d.say('assistant', out.replace(/^\s*\[(?:quiet|needs you)\]\s*/i, ''))
+    await this.d.say('assistant', said.replace(/^\s*\[(?:quiet|needs you)\]\s*/i, ''))
     return true
   }
 
@@ -182,13 +198,27 @@ export class AssistantRouter {
 
   /** Where a message goes: rules, then the classifier (a failure starts a new job, never a wrong one). */
   async decide(text: string, jobs: RouterJob[]): Promise<RouteDecision> {
+    // No Assistant to hand to (a bare router in tests): the old job-first routing.
+    if (!this.d.toAssistant) return this.decideJobFirst(text, jobs)
+    const ruled = routeAssistantFirst(text, jobs)
+    if (ruled) return ruled
+    const waiting = waitingJobs(jobs)
+    const roles = await this.d.roles().catch(() => [])
+    const a = opensAnswerPrompt(text, waiting, roles)
+    return readAssistantFirst(await this.d.classify(a.system, a.prompt).catch(() => ''), text, waiting, roles)
+  }
+
+  /** Job-first routing (rules, then the classifier), kept for a router with no Assistant behind it. */
+  private async decideJobFirst(text: string, jobs: RouterJob[]): Promise<RouteDecision> {
     const ruled = routeByRules(text, jobs)
     if (ruled) return ruled
     const roles = await this.d.roles().catch(() => [])
     try {
       const answer = await this.d.classify(classifierSystem(roles), classifierPrompt(text, jobs))
       const d = readDecision(answer, text, jobs, roles)
-      // "Howdy." while jobs wait on his answers is an answer, not small talk or new work: ask which question it answers.
+      if (d.route.kind === 'job' && isQuestion(text) && jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.busy) {
+        return { route: { kind: 'status' }, reason: 'classifier:busy-question' }
+      }
       const waiting = waitingJobs(jobs)
       if (d.route.kind !== 'job' && waiting.length && shortAnswer(text)) {
         const a = answerPrompt(text, waiting)
@@ -197,9 +227,7 @@ export class AssistantRouter {
       }
       return d
     } catch (err) {
-      // No classifier (its model is down or not signed in): the Assistant itself takes it, as before the router.
-      const route = this.d.toAssistant ? { kind: 'assistant' as const } : { kind: 'new' as const, title: titleOf(text) }
-      return { route, reason: `classifier:failed ${(err as Error).message.slice(0, 80)}` }
+      return { route: { kind: 'new', title: titleOf(text) }, reason: `classifier:failed ${(err as Error).message.slice(0, 80)}` }
     }
   }
 
@@ -225,7 +253,7 @@ export class AssistantRouter {
           to = await this.startJob(text, d)
           break
         case 'assistant':
-          if (this.d.toAssistant) await this.d.toAssistant(text)
+          if (this.d.toAssistant) await this.d.toAssistant(text, jobs.length ? `(For you, not from him: his jobs right now, from their reports. Use them to answer him directly; never wait for a job to finish before replying.\n${statusText(jobs)})` : '')
           else await this.d.say('assistant', "That's for the Assistant itself, which isn't reachable here.")
           break
         case 'job': {
@@ -259,6 +287,8 @@ export class AssistantRouter {
             if (picked?.route.kind === 'new' && picked.role) d.role = picked.role
           }
           to = await this.startJob(text, d)
+          // Never silent: a job's first reply can take minutes, so he sees it started (quiet, no buzz).
+          if (to && this.d.toAssistant) await this.d.say('assistant', `Started a job on that: **${d.route.title.replace(/[`*]/g, '')}**.`)
           break
         }
       }

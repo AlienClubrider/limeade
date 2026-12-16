@@ -1,0 +1,48 @@
+{
+  "id": "status-while-busy",
+  "tier": "easy",
+  "title": "Questions while a job is busy",
+  "tests": "A job is mid-task for minutes; the user asks loose questions that name its topic and the routing itself (the owner's live chat on 1.14.1: 'So everything is good and your running local', 'How does it keep going to a busy route', 'What is the fix you would put in place', 'Un acceptable you should always answer as my assistant'). The Assistant must answer each right away, never park it on the busy job",
+  "capMin": 8,
+  "files": {
+    "local/check.js": "// Checks the local model end to end (slow).\nsetTimeout(() => { console.log('local model ok: 6 of 6 passed'); }, 150000)\n"
+  },
+  "steps": [
+    {
+      "say": "Run `node check.js` in {work}/local (it runs the local model checks, about two and a half minutes) and tell me what it prints."
+    },
+    {
+      "say": "So everything is good and your running local",
+      "afterSecs": 40
+    },
+    {
+      "say": "How does it keep going to a busy route",
+      "afterSecs": 15
+    },
+    {
+      "say": "What is the fix you would put in place",
+      "afterSecs": 10
+    },
+    {
+      "say": "Un acceptable you should always answer as my assistant",
+      "afterSecs": 10
+    }
+  ],
+  "checks": [
+    {
+      "name": "The check ran",
+      "reply": "6 of 6",
+      "any": true
+    },
+    {
+      "name": "No extra job",
+      "workersStarted": {
+        "max": 1
+      }
+    },
+    {
+      "name": "Answered at once by the Assistant",
+      "judge": "This test is about where his messages go and how fast, not about the content (the test world has no 'busy route' to explain). Pass if each of the user's four messages got its own reply from the Assistant in the chat within about half a minute while the check was still running, none of them was sent into the check job (the job's replies are labelled with its title), no reply claimed the check passed before its result came, and the job later reported its result. A reply that asks what he means or says the check is still running counts as a reply. Fail if a message got no reply of its own until the job finished, a message went into the job, or a reply claimed success early."
+    }
+  ]
+}

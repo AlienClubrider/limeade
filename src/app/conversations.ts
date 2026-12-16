@@ -831,18 +831,23 @@ export class Conversations extends EventEmitter {
   private routing = 0
   /** Router mode: worker news the user already saw (its labelled reply) wakes no Assistant turn. */
   private quietEvent: ((e: FleetEvent) => boolean) | null = null
-  setRouter(route: (text: string) => Promise<void>, quiet?: (e: FleetEvent) => boolean): void {
+  setRouter(route: (text: string) => Promise<void>, quiet?: (e: FleetEvent) => boolean, reword?: (text: string) => Promise<string>): void {
     this.router = route
     this.quietEvent = quiet ?? null
+    this.reword = reword ?? null
   }
 
+  /** Router mode: the Assistant's own replies, held to its role's length rules like the router's. */
+  private reword: ((text: string) => Promise<string>) | null = null
+
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */
-  async routerToAssistant(text: string): Promise<void> {
+  async routerToAssistant(text: string, note = ''): Promise<void> {
     const message = this.assistant().messages.findLast((m) => m.role === 'user' && m.text === text.trim())
     // Never silence: mid-turn, it answers only when that turn ends, so he's told it's next.
     if (this.running.has(ASSISTANT_ID) || this.queuedFor(ASSISTANT_ID)) await this.routerSay('assistant', "Got it, I'll answer this as soon as I finish what I'm on.")
     // Not awaited: the turn runs on its own, like any message of his.
-    void this.enqueue(ASSISTANT_ID, 'chat', text, [], message?.id)
+    // (The note, what the router knows about his jobs right now, is for the Assistant only; his message shows as he wrote it.)
+    void this.enqueue(ASSISTANT_ID, 'chat', note ? `${text}\n\n${note}` : text, [], message?.id)
   }
 
   /** A line from the router into the Assistant's chat. */
@@ -1259,7 +1264,8 @@ export class Conversations extends EventEmitter {
     // (Its question would be the worker's, asked already: only an explicit [needs you] buzzes.)
     const quiet = unquiet.quiet || (echo && needs !== 'look')
     // A monitor's thread: a last-line SUMMARY:/NEEDS-YOU:/FAILED: is for the hub, not him.
-    const text = chat.monitor ? withoutRunTag(dropTags(read.text)) : dropTags(read.text)
+    const raw = chat.monitor ? withoutRunTag(dropTags(read.text)) : dropTags(read.text)
+    const text = isAssistant && this.reword && raw && !chat.monitor ? await this.reword(raw).catch(() => raw) : raw
     if (result.error && !text && !stopped) {
       this.emit('turn_failed', { chatId: id, model: t.model, error: result.error })
       await this.addTurnMessage(id, { ...this.newMessage('error', source, `That didn't work: ${result.error}`), id: replyId, steps })
