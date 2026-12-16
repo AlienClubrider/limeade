@@ -1709,7 +1709,7 @@ async function newChat() {
 
 /**
  * Rename and delete; `extra` rows (the chat page's "When to ask you") go first, `after` rows (a worker's
- * "Stop worker") last. A row is [icon, name, hint2, then, danger]. `sub` replaces the folder line under the title.
+ * "Stop worker") after Rename, and Delete (red) last. A row is [icon, name, hint2, then, danger]. `sub` replaces the folder line under the title.
  */
 function chatActions(c, extra = [], { after = [], sub = null } = {}) {
   const row = ([icon, name, hint2, then, danger]) => h('button', { class: 'pick attach-pick' + (danger ? ' danger' : ''), onclick: () => { el.close(); setTimeout(then, 50) } },
@@ -1717,8 +1717,8 @@ function chatActions(c, extra = [], { after = [], sub = null } = {}) {
   const el = sheet(c.title, sub ?? whereLabel(c.where),
     extra.map(row),
     row([ICON.pencil, 'Rename', null, () => renameChat(c)]),
-    row([ICON.trash, 'Delete', null, () => deleteChat(c)]),
-    after.map(row))
+    after.map(row),
+    row([ICON.trash, 'Delete', null, () => deleteChat(c), true]))
   return el
 }
 
@@ -2062,14 +2062,14 @@ function stopWorker(w, then) {
   })
 }
 
-/** A worker's chat menu: its info line, then reports, trace and the chat's own rows, with Stop worker last. */
+/** A worker's chat menu: its info line, then reports, trace and the chat's own rows, with Stop worker just above Delete. */
 async function workerChatActions(V, extra) {
   const slug = V.chat.worker.slug
   const el = chatActions(V.chat, [...extra,
     [ICON.list, 'Reports and proof', 'What it reported, and the proof on its done', () => openWorkerReports({ id: slug, title: V.chat.title, state: 'idle' })],
     ...(debugOn() ? [[ICON.trace, 'Trace', 'Its steps, timings and checks', () => insightsTraces.openTrace(`job:${slug}`, { kind: 'job', title: V.chat.title })]] : []),
   ], {
-    after: V.chat.worker.stopped ? [] : [[ICON.halt, 'Stop worker', null, () => stopWorker({ id: slug, title: V.chat.title }, closePage), true]],
+    after: V.chat.worker.stopped ? [] : [[ICON.halt, 'Stop worker', null, () => stopWorker({ id: slug, title: V.chat.title }, closePage)]],
     sub: ' ',
   })
   const w = await api('GET', `/workers/${encodeURIComponent(slug)}`).catch(() => null)
