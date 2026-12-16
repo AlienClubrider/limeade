@@ -8,7 +8,7 @@ import type { ChatState } from './conversations.ts'
 import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
 import { readable, withNotes } from '../domain/router-role.ts'
-import { linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
+import { showsToHim, linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
 import { routedStep, type ActivityStep } from '../domain/router-activity.ts'
 
@@ -88,7 +88,7 @@ const LONG_REPLY = 280
 /** The status answer when the router model can't word it: one line per job, no detail. */
 export function compactStatus(jobs: readonly RouterJob[]): string {
   const facts = statusText(jobs).split('\n')
-  const lines = [facts[0]!, ...facts.slice(1).map((l) => l.replace(/^- \*\*(.+?)\*\*: (\w+(?: on your answer)?):?.*$/, '- $1: $2'))]
+  const lines = [facts[0]!, ...facts.slice(1).map((l) => l.replace(/^- \*\*(.+?)\*\*: (\w+(?: on (?:your answer|the Assistant))?):?.*$/, '- $1: $2'))]
   // Never past a phone-sized reply (roles cap it at 500 characters): the head line already counts every job.
   while (lines.length > 1 && lines.join('\n').length > 500) lines.pop()
   return lines.join('\n')
@@ -114,10 +114,15 @@ export class AssistantRouter {
     for (const l of lines) {
       let r: { text?: string; route?: string; to?: string | null }
       try { r = JSON.parse(l) } catch { continue }
-      if (typeof r.text !== 'string' || r.route === 'status' || r.route === 'answered') continue
+      if (typeof r.text !== 'string' || r.route === 'status' || r.route === 'answered' || r.route === 'held') continue
       if (r.to) this.recent = [...this.recent.filter((x) => x !== r.to), r.to]
       if (r.route !== 'move') this.earlier = [...this.earlier, { text: r.text, chatId: r.to ?? null }].slice(-6)
     }
+  }
+
+  /** His own job: the router started it on his words (not one the Assistant started and drives). */
+  ownJob(chat: ChatState | undefined): boolean {
+    return !chat?.worker?.byAssistant
   }
 
   async jobs(): Promise<RouterJob[]> {
@@ -142,6 +147,7 @@ export class AssistantRouter {
           repliedAt: Date.parse(c.messages.filter((m) => m.role === 'assistant' && m.text.trim()).at(-1)?.at ?? '') || 0,
           ...(fresh ? { report: { state: r.state, text: r.text } } : {}),
           ...(c.worker?.stopped ? { finished: true } : {}),
+          ...(this.ownJob(c) ? {} : { assistantJob: true }),
         }
       }))
   }
@@ -353,6 +359,12 @@ export class AssistantRouter {
     // Its report (ask, done) is written before its turn's reply ends; one made during this turn says what the reply is.
     const r = (await this.d.lastReport?.(chat.id).catch(() => null)) ?? null
     const fresh = r && !(Date.parse(r.at) + 1000 < Date.parse(chat.messages.filter((m) => m.role === 'user').at(-1)?.at ?? ''))
+    // A job the Assistant started talks to the Assistant: only its result, a failure or block, or an ask marked
+    // for him reaches his chat. Its questions to the Assistant and progress lines wake the Assistant instead.
+    if (!showsToHim(this.ownJob(chat), fresh ? r : null)) {
+      await this.log({ at: new Date().toISOString(), text: message.text.slice(0, 200), route: 'held', to: chat.id, role: null, reason: `router:for-assistant${fresh ? ` (${r.state})` : ''}`, ms: 0 })
+      return
+    }
     // A question his own words to this job already answer ("I'm away, approve it for me if…"): answered for him, as
     // the Assistant would, and shown quiet; he isn't asked.
     if (fresh && r.state === 'needs-decision') {

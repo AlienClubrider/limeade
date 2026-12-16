@@ -216,7 +216,8 @@ export class ControlPlane {
         return ok(state === 'working' ? 'Recorded. Carry on.' : `Recorded and told the Assistant. ${state === 'failed' ? 'End your turn.' : 'End your turn unless you can go on.'}`)
       }
       case 'ask':
-        await w.report(slug, { state: 'needs-decision', question: str(a.question), ...(Array.isArray(a.options) ? { options: a.options as string[] } : {}) })
+        // Default: the Assistant's to answer (it never reaches the user's chat); `for: user` only for his own decisions.
+        await w.report(slug, { state: 'needs-decision', question: str(a.question), ...(Array.isArray(a.options) ? { options: a.options as string[] } : {}), ...(a.for === 'user' ? { forUser: true } : {}) })
         return ok('Asked. End your turn now; the answer comes as your next message.')
       case 'done': {
         const ctx = await w.proofContext(slug)

@@ -37,9 +37,9 @@ test('a worker sees four tools and none that touch other workers; the Assistant 
   assert.ok('picked_by' in ASSISTANT_TOOLS.find((t) => t.name === 'worker_start')!.inputSchema.properties)
   // Short on purpose: every description is one line.
   for (const t of [...WORKER_TOOLS, ...ASSISTANT_TOOLS]) assert.ok(t.description.length <= 140, t.name)
-  // done carries its proof's shape (checks, proof files, not checked), so the budget is a little bigger than four plain tools.
+  // done carries its proof's shape (checks, proof files, not checked) and ask its audience, so the budget is a little bigger than four plain tools.
   const worker = JSON.stringify(WORKER_TOOLS)
-  assert.ok(worker.length < 2600, `worker toolset is ${worker.length} chars`)
+  assert.ok(worker.length < 2750, `worker toolset is ${worker.length} chars`)
 })
 
 test('arguments are checked against the tool schema', () => {

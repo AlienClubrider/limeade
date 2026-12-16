@@ -128,7 +128,7 @@ const WORKER_WAITS = [
 export const WORKER_NOTE = [
   WORKER_JOB,
   'Report with your tools on the `limeade` MCP server: `report` working when you start (paused, blocked or failed, with one line why, when you stop for those);',
-  '`ask` with the question when you need an answer (then end your turn; the answer comes as your next message); `done` when the job is finished, with proof:',
+  '`ask` with the question when you need an answer (then end your turn; the answer comes as your next message); its `for` is "assistant" (the default: tech, git, setup and permission questions, which never reach the user) or "user" only for a decision truly the user\'s (money, posting publicly, deleting, his own hands needed); `done` when the job is finished, with proof:',
   '`summary` (what changed), `checks` (each check you ran: what, command, pass or fail, an output excerpt, `for` the brief\'s "Done when" item numbers it covers, `rerun` true to have the hub run it again),',
   '`proof` (paths of files made during the job: screenshots, logs, test output, kept in your folder, your worktree or /tmp/<your name>), `not_checked` (what you did not check, or "nothing"; a skipped "Done when" item starts with its number),',
   '`left_open` (each unfinished or waiting item and who it waits on; [] for none) and, when the job made something to look at, `links` saying where it is: its link or full path. The hub checks the proof before recording; if it refuses, fix what it says and call done again.',
@@ -844,9 +844,13 @@ export class Conversations extends EventEmitter {
     this.emit('activity', { chatId: ASSISTANT_ID, steps: this.routerSteps })
   }
 
-  setRouter(route: (text: string) => Promise<void>, quiet?: (e: FleetEvent) => boolean): void {
+  /** Router mode: worker news only for the Assistant (a question to it, a waiting line): no line in his chat, and its turn's reply stays out too. */
+  private assistantOnly: ((e: FleetEvent) => boolean) | null = null
+
+  setRouter(route: (text: string) => Promise<void>, quiet?: (e: FleetEvent) => boolean, assistantOnly?: (e: FleetEvent) => boolean): void {
     this.router = route
     this.quietEvent = quiet ?? null
+    this.assistantOnly = assistantOnly ?? null
   }
 
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */
@@ -913,7 +917,7 @@ export class Conversations extends EventEmitter {
     const events = eventsToWake(await this.d.fleet.lines(), await this.d.fleet.cursor(), await this.d.fleet.lastWake())
     if (events.length === 0) return false
     await this.d.fleet.setLastWake(events.at(-1)!.seq)
-    for (const e of events) await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'fleet', eventMarker(e)))
+    for (const e of events) if (!this.assistantOnly?.(e)) await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'fleet', eventMarker(e)))
     const wake = this.quietEvent ? events.filter((e) => !this.quietEvent!(e)) : events
     if (wake.length) void this.enqueue(ASSISTANT_ID, 'fleet', wakeMessage(wake, ackCommand(this.d.fleetNotes)), wake)
     return true
@@ -1283,6 +1287,9 @@ export class Conversations extends EventEmitter {
     }
     // Nothing more after his last message sent into the turn: what it said is already in the thread.
     if (t.cut && !text && !steps.length && !stopped) return
+    // Router mode: a turn woken only by news for the Assistant (a worker's question to it, a waiting line) is handled
+    // without a word to him, unless it needs him after all ([needs you], a question) or failed.
+    if (isAssistant && source === 'fleet' && this.assistantOnly && events.length && events.every(this.assistantOnly) && !needs && !result.error && !stopped) return
     const reply: Message = {
       ...this.newMessage('assistant', source, text || (stopped ? 'Stopped.' : '')),
       id: replyId,

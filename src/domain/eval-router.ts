@@ -4,6 +4,8 @@
 // hub's records, no model). Pure rules: the deterministic routes, the classifier's prompt and answer, the
 // status answer and how a job's reply is labelled. Not part of Limeade's product.
 
+import { FOR_USER } from './control-tools.ts'
+
 /** A job the router has started: one plain chat, its conversation kept. */
 export interface RouterJob {
   /** The chat's id on the throwaway hub. */
@@ -20,6 +22,14 @@ export interface RouterJob {
   report?: { state: string; text: string }
   /** The hub closed it (its done passed): a message to it opens it again. */
   finished?: boolean
+  /** The Assistant started and drives it (not his own job): its questions are the Assistant's unless an ask is marked for him. */
+  assistantJob?: boolean
+}
+
+/** Is this job's open question his to answer? His own jobs' always are; an Assistant job's only when its ask is marked for him. */
+export function asksHim(j: RouterJob): boolean {
+  if (!j.assistantJob) return true
+  return j.report?.state === 'needs-decision' && j.report.text.startsWith(FOR_USER)
 }
 
 export type Route =
@@ -116,19 +126,19 @@ export function statusText(jobs: readonly RouterJob[]): string {
     const r = j.report
     if (r) {
       const said = r.text.replace(/\s+/g, ' ').trim().slice(0, 200)
-      if (r.state === 'needs-decision') return `waiting on your answer: ${said}`
+      if (r.state === 'needs-decision') return asksHim(j) ? `waiting on your answer: ${said}` : `waiting on the Assistant: ${said}`
       if (r.state === 'done') return `finished: ${said}`
       if (r.state === 'blocked' || r.state === 'failed' || r.state === 'paused') return `${r.state}: ${said}`
     }
     if (!last) return 'not started'
     const q = questionIn(j.lastReply)
-    return q ? `waiting on your answer: ${q}` : `finished: ${firstLine(j.lastReply)}`
+    return q ? (asksHim(j) ? `waiting on your answer: ${q}` : `waiting on the Assistant: ${q}`) : `finished: ${firstLine(j.lastReply)}`
   }
   const lines = jobs.map((j) => ({ j, s: state(j) }))
   const n = (p: string) => lines.filter((l) => l.s.startsWith(p)).length
-  const waiting = n('waiting'), done = n('finished'), busy = n('working')
-  const other = jobs.length - waiting - done - busy
-  const tldr = [`${busy} running`, waiting ? `${waiting} waiting on you` : '', done ? `${done} finished` : '', other ? `${other} stopped or not started` : ''].filter(Boolean).join(', ')
+  const waiting = n('waiting on your'), assistant = n('waiting on the Assistant'), done = n('finished'), busy = n('working')
+  const other = jobs.length - waiting - assistant - done - busy
+  const tldr = [`${busy} running`, waiting ? `${waiting} waiting on you` : '', assistant ? `${assistant} waiting on the Assistant` : '', done ? `${done} finished` : '', other ? `${other} stopped or not started` : ''].filter(Boolean).join(', ')
   return [`${tldr}.`, ...lines.map(({ j, s }) => `- **${j.title}**: ${s}`)].join('\n')
 }
 

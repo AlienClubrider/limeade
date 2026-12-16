@@ -63,6 +63,7 @@ import { fleetDirProblem, parseOwnerMark, sharedOwner } from './domain/shared-ow
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers, CLOSES } from './app/workers.ts'
+import { forAssistantOnly, sawAsReply } from './domain/router.ts'
 import { owedHeader } from './domain/owed.ts'
 import { openItemLines } from './domain/carry-over.ts'
 import { parseBacklog } from './domain/backlog.ts'
@@ -661,10 +662,16 @@ if (workers instanceof HubWorkers) {
     })
     // Worker news the user already saw as its labelled reply (a done whose proof passed, a question, a failure or
     // block it explained) wakes no Assistant turn; stuck, no-proof and approval news still does.
-    const workerSlugs = () => new Set(conversations.workerChats().map((c) => c.worker!.slug))
+    // (An ask the Assistant started a worker for and must answer itself never showed to him: it still wakes the Assistant.)
+    const workerChat = (slug: string) => conversations.workerChats().find((c) => c.worker!.slug === slug)
     await router.restore()
-    conversations.setRouter((text) => router.handle(text), (e) =>
-      e.kind === 'reported' && workerSlugs().has(e.slug) && (/^(?:needs-decision|failed|blocked):/.test(e.text) || (/^done:/.test(e.text) && e.text.includes(CLOSES))))
+    conversations.setRouter((text) => router.handle(text), (e) => {
+      const chat = workerChat(e.slug)
+      return !!chat && sawAsReply(e, router.ownJob(chat), CLOSES)
+    }, (e) => {
+      const chat = workerChat(e.slug)
+      return !!chat && forAssistantOnly(e, router.ownJob(chat))
+    })
     conversations.on('message', ({ chatId, message }: { chatId: string; message: Message }) => {
       if (chatId === 'assistant') return
       const chat = conversations.workerChats().find((c) => c.id === chatId)

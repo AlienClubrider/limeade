@@ -267,7 +267,7 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     const chat = this.bySlug(slug)
     if (!chat || chat.worker!.stopped) throw new HubError(404, 'This worker has been stopped')
     if (!this.d.records.appendStatus) throw new HubError(501, "This hub can't record reports")
-    const text = r.state === 'done' ? doneLine(r.outcome, r.leftOpen, r.links) : r.state === 'needs-decision' ? askLine(r.question, r.options) : r.text.replace(/\s+/g, ' ').trim()
+    const text = r.state === 'done' ? doneLine(r.outcome, r.leftOpen, r.links) : r.state === 'needs-decision' ? askLine(r.question, r.options, r.forUser) : r.text.replace(/\s+/g, ' ').trim()
     if (!text) throw new HubError(400, 'Say something')
     const kept = text.slice(0, 2000).replace(/\s+/g, ' ').trim()
     // The proof first, so the line's event finds it.
@@ -319,7 +319,7 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     const mark = this.d.traces?.spawnMark()
     const chat = await this.d.conversations.createWorker({
       title,
-      worker: { slug, ...(persona ? { persona } : {}) },
+      worker: { slug, ...(persona ? { persona } : {}), ...(o.pickedBy !== 'router' ? { byAssistant: true } : {}) },
       folder: o.folder,
       brief: o.brief,
       ...(engineAsk !== undefined ? { agent: engineAsk } : {}),

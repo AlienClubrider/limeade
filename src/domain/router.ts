@@ -3,7 +3,8 @@
 // "what's running". Rules first, then a fast classifier. Pure rules here; the hub wiring is
 // app/assistant-router.ts. Builds on the eval router's rules (domain/eval-router.ts).
 
-import { jobNamed, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
+import { FOR_USER, isForUser } from './control-tools.ts'
+import { asksHim, jobNamed, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
 
 export type { Route, RouterJob }
 
@@ -207,7 +208,20 @@ export function shortAnswer(text: string): boolean {
 
 /** The jobs waiting on his answer (a fresh ask, or a reply ending in a question while idle). */
 export function waitingJobs(jobs: readonly RouterJob[]): RouterJob[] {
-  return jobs.filter((j) => !j.busy && (j.report?.state === 'needs-decision' || (!j.report && !!questionIn(j.lastReply))))
+  return jobs.filter((j) => !j.busy && asksHim(j) && (j.report?.state === 'needs-decision' || (!j.report && !!questionIn(j.lastReply))))
+}
+
+/**
+ * Does a worker's reply go into his chat? His own jobs (the router started them on his words): always, he is
+ * talking to them. A job the Assistant started: only its result (done), a failure or block
+ * he must know, or an ask marked for him; its questions to the Assistant, progress and waiting lines never
+ * (the Assistant gets those as fleet events). `report`: its report made this turn, or null.
+ */
+export function showsToHim(ownJob: boolean, report: { state: string; text: string } | null): boolean {
+  if (ownJob) return true
+  if (!report) return false
+  if (report.state === 'needs-decision') return report.text.startsWith(FOR_USER)
+  return report.state === 'done' || report.state === 'failed' || report.state === 'blocked'
 }
 
 /** A request for new work, by its first word ("make it bigger" is a change to a job going: not new). */
@@ -336,4 +350,26 @@ export function linkPaths(text: string, home: string, folders: ReadonlyMap<strin
     const name = full.split('/').pop()!
     return /\.[\w]{1,6}$/.test(name) ? `[${name}](${full})${trail}` : whole
   })
+}
+
+/**
+ * A worker's fleet event he already saw as its reply in his chat, so it wakes no Assistant turn: a failure or
+ * block, a done the hub closes it on (`closes`: that line's marker), or an ask that was his. An Assistant job's
+ * ask to the Assistant never showed to him, so it still wakes the Assistant.
+ */
+export function sawAsReply(e: { kind: string; text: string }, ownJob: boolean, closes: string): boolean {
+  if (e.kind !== 'reported') return false
+  if (/^(?:failed|blocked):/.test(e.text)) return true
+  if (/^needs-decision:/.test(e.text)) return ownJob || isForUser(e.text.replace(/^needs-decision:\s*/, ''))
+  return /^done:/.test(e.text) && e.text.includes(closes)
+}
+
+/**
+ * Worker news only for the Assistant, never shown in his chat: a job the Assistant started asking it a question
+ * (an ask not marked for him) or saying it is paused or waiting. Its results, failures and blocks are his.
+ */
+export function forAssistantOnly(e: { kind: string; text: string }, ownJob: boolean): boolean {
+  if (ownJob || e.kind !== 'reported') return false
+  if (/^needs-decision:/.test(e.text)) return !isForUser(e.text.replace(/^needs-decision:\s*/, ''))
+  return /^(?:paused|working):/.test(e.text)
 }

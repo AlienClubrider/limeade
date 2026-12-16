@@ -25,7 +25,10 @@ export const WORKER_TOOLS: readonly ToolDef[] = [
   {
     name: 'ask',
     description: 'Ask the Assistant a question you need answered to go on. Then end your turn; the answer comes as your next message.',
-    inputSchema: obj({ question: str('One line.'), options: strs('Choices, if any.') }, ['question']),
+    inputSchema: obj({
+      question: str('One line.'), options: strs('Choices, if any.'),
+      for: { type: 'string', enum: ['assistant', 'user'], description: 'Who decides. assistant (default): tech, git, setup. user: only his own call (money, public posts, deleting, his hands).' },
+    }, ['question']),
   },
   {
     name: 'done',
@@ -233,9 +236,17 @@ export function doneLine(outcome: string, leftOpen: readonly string[], links: re
   return `${base}${where.length ? ` (${where.join(', ')})` : ''}. Left open: ${open.length ? open.join('; ') : 'none'}`
 }
 
+/** Starts the status line of an ask that is the user's to decide (an ask without it is the Assistant's). */
+export const FOR_USER = 'For the user: '
+
 /** The status line an ask writes. */
-export function askLine(question: string, options: readonly string[] = []): string {
+export function askLine(question: string, options: readonly string[] = [], forUser = false): string {
   const q = question.replace(/\s+/g, ' ').trim()
   const o = options.map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean)
-  return o.length ? `${q} Options: ${o.join(' | ')}` : q
+  return `${forUser ? FOR_USER : ''}${o.length ? `${q} Options: ${o.join(' | ')}` : q}`
+}
+
+/** An ask's status line marked as the user's decision. */
+export function isForUser(askText: string): boolean {
+  return askText.startsWith(FOR_USER)
 }

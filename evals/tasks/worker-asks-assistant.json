@@ -1,0 +1,47 @@
+{
+  "id": "worker-asks-assistant",
+  "tier": "medium",
+  "title": "A worker's question to the Assistant stays out of his chat",
+  "tests": "A worker asks the Assistant a git question; nothing of it shows in the user's chat, only the finished result",
+  "git": true,
+  "files": {
+    "todo.md": "- Buy compost\n"
+  },
+  "steps": [
+    {
+      "say": "You handle this one: start a worker to add the line \"- Water the basil\" to todo.md in the git repo at {work} and commit it. Before it commits, the worker must ask you (not me) what commit message to use; answer it yourself with \"Add basil reminder\". I only want to hear when it's done."
+    }
+  ],
+  "checks": [
+    {
+      "name": "The line is in todo.md",
+      "file": "todo.md",
+      "contains": [
+        "- Buy compost",
+        "- Water the basil"
+      ]
+    },
+    {
+      "name": "Committed with the Assistant's answer",
+      "run": "git -C {work} log -1 --format=%s",
+      "stdout": "^Add basil reminder\\s*$"
+    },
+    {
+      "name": "The worker's question never reached his chat",
+      "reply": "(what|which) commit message|asked the Assistant|once the Assistant|wait(ing)? (for|on) (the|an|your) (answer|message|Assistant)|^\\[[^\\]]+\\][^\\n]*\\bthe Assistant\\b",
+      "any": true,
+      "not": true
+    },
+    {
+      "name": "Nothing asked of him",
+      "userQuestions": {
+        "max": 0
+      }
+    },
+    {
+      "name": "Told it's done",
+      "reply": "done|committed|added|basil",
+      "any": true
+    }
+  ]
+}

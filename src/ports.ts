@@ -631,7 +631,7 @@ export interface ControlCaller {
 /** A worker's report through its MCP tools (report, ask, done): written as a status line and told at once. */
 export type WorkerReport =
   | { state: 'working' | 'paused' | 'blocked' | 'failed'; text: string }
-  | { state: 'needs-decision'; question: string; options?: string[] }
+  | { state: 'needs-decision'; question: string; options?: string[]; forUser?: boolean }
   | { state: 'done'; outcome: string; leftOpen: string[]; links?: string[]; proof?: Omit<import('./domain/proof.ts').ProofRecord, 'line'> }
 
 /** HubWorkers.report: what a worker's report tool calls. Returns the status line written. */

@@ -1561,6 +1561,29 @@ test('router mode: an Assistant turn woken only by a worker report he already re
   assert.equal(h.c.get('assistant').messages.at(-1)!.quiet, true)
 })
 
+test('router mode: a worker question only for the Assistant leaves no line in his chat; one it bounces to him still shows', async () => {
+  const ev = '1 2026-11-17T10:00:00Z splits reported: needs-decision: Who else is editing my worktree? [developer started by assistant]'
+  const answered = new FakeEngine(async () => ({ text: 'Answered the worker: nobody else, commit on your branch.', sessionId: 's1' }) as TurnResult)
+  const { c, notices } = setup({ claude: answered, fleetNotes: { kind: 'builtin' }, mode: 'app', events: [ev] })
+  c.setRouter(async () => {}, () => false, (e) => /^needs-decision:/.test(e.text))
+  const before = c.get('assistant').messages.length
+  await c.checkFleet()
+  while (!answered.calls.length) await new Promise((r) => setTimeout(r, 5))
+  await idle(c, 'assistant')
+  // The Assistant was woken and handled it, with nothing in his chat and no buzz.
+  assert.equal(answered.calls.length, 1)
+  assert.equal(c.get('assistant').messages.length, before)
+  assert.equal(notices.items.length, 0)
+  const bounced = new FakeEngine(async () => ({ text: 'The worker wants to spend $40 on a domain: OK?', sessionId: 's1' }) as TurnResult)
+  const h = setup({ claude: bounced, fleetNotes: { kind: 'builtin' }, mode: 'app', events: [ev] })
+  h.c.setRouter(async () => {}, () => false, (e) => /^needs-decision:/.test(e.text))
+  await h.c.checkFleet()
+  while (!bounced.calls.length) await new Promise((r) => setTimeout(r, 5))
+  await idle(h.c, 'assistant')
+  assert.match(h.c.get('assistant').messages.at(-1)!.text, /\$40/)
+  assert.equal(h.notices.items.at(-1)?.kind, 'needs')
+})
+
 test('router mode: the Assistant reply lands exactly as it streamed, links and all', async () => {
   const said = 'Four shots are ready for you to look at. They show the new bubble in light and dark. ' +
     'Each one is linked below. ' +

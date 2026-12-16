@@ -93,6 +93,8 @@ test('a worker reports done with fleet status; the Assistant is woken with the e
     const w = await t.workers.start({ persona: 'developer', title: 'Dark theme', folder: '/h/dev/app', brief: 'Add a dark theme' })
     assert.equal(w.id, 'dark-theme')
     assert.equal(w.agent, 'developer')
+    // Started by the Assistant (not the router on his words): only its result or an ask for him reaches his chat.
+    assert.equal(t.c.get(w.chatId!)?.worker?.byAssistant, true)
     await idle(t.c, w.chatId)
     await t.workers.watch()
     const events = readFileSync(join(t.dir, 'events.log'), 'utf8').trim().split('\n')
