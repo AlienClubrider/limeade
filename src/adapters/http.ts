@@ -26,6 +26,7 @@ import { parseModelId } from '../domain/models.ts'
 import { modelList } from '../app/model-list.ts'
 import type { Roles } from '../app/roles.ts'
 import type { RouterModel } from '../app/router-model.ts'
+import type { RouterRole } from '../app/router-role.ts'
 import { ExperimentError } from '../domain/experiments.ts'
 import type { Experiments } from '../app/experiments.ts'
 import { MAX_FILE_BYTES, isPreviewableImage, type StoredAttachment } from '../domain/attachments.ts'
@@ -70,6 +71,8 @@ export interface HttpOptions {
   settings?: KeyValue | null
   /** The router's classifier model (Settings › Assistant); null when the router is off. */
   router?: Pick<RouterModel, 'view' | 'set'> | null
+  /** The router as a built-in role on the Roles page (its notes); null when the router is off. */
+  routerRole?: Pick<RouterRole, 'view' | 'setNotes'> | null
   toolbox: { url: string; key: string } | null
   /** Skills, agents and MCP servers for Claude Code and Codex together; served here instead of by Toolbox. */
   shared?: SharedConfig | null
@@ -348,6 +351,17 @@ export function createHub(o: HttpOptions): Server {
         return json(res, 200, { mode })
       }
       if (route === '/insights/text' && m === 'GET') return json(res, 200, await insightsText(url))
+      if (route === '/router-role' && o.routerRole) {
+        if (m === 'GET') return json(res, 200, await o.routerRole.view())
+        if (m === 'PUT') {
+          const body = await readJson(req, SMALL)
+          try {
+            return json(res, 200, await o.routerRole.setNotes(body.notes ?? null))
+          } catch (err) {
+            throw new HubError(400, (err as Error).message)
+          }
+        }
+      }
       if (route === '/router-model' && o.router) {
         if (m === 'GET') return json(res, 200, await o.router.view())
         if (m === 'PUT') {

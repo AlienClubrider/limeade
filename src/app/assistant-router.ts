@@ -7,6 +7,7 @@ import { appendFile, readFile } from 'node:fs/promises'
 import type { ChatState } from './conversations.ts'
 import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
+import { readable, withNotes } from '../domain/router-role.ts'
 import { linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
 import { routedStep, type ActivityStep } from '../domain/router-activity.ts'
@@ -32,6 +33,8 @@ interface Deps {
   reply?: (job: string, text: string, report: { state: string; text: string } | null) => Promise<void>
   /** The fast classifier: one reply, JSON. */
   classify: (system: string, prompt: string) => Promise<string>
+  /** His own routing notes (the router role on the Roles page), added to the routing instructions; '' for none. */
+  routingNotes?: () => string
   roles: () => Promise<string[]>
   folder: () => string
   /** The routing log (JSONL), one line per decision with its reason. */
@@ -214,6 +217,15 @@ export class AssistantRouter {
     return this.d.sendTo(chatId, jobs.find((j) => j.chatId === chatId)?.finished ? followUp(text) : text)
   }
 
+  /** The routing call, with his notes when he has some; an answer they spoil is asked again without them. */
+  private async route(system: string, prompt: string): Promise<string> {
+    const notes = this.d.routingNotes?.() ?? ''
+    if (!notes) return this.d.classify(system, prompt)
+    // (A failed call isn't the notes' doing: it throws as it would without them, rather than wait twice.)
+    const answer = await this.d.classify(withNotes(system, notes), prompt)
+    return readable(answer) ? answer : this.d.classify(system, prompt)
+  }
+
   /** Where a message goes: rules, then the classifier (a failure starts a new job, never a wrong one). */
   async decide(text: string, jobs: RouterJob[]): Promise<RouteDecision> {
     // No Assistant to hand to (a bare router in tests): the old job-first routing.
@@ -223,7 +235,7 @@ export class AssistantRouter {
     const waiting = waitingJobs(jobs)
     const roles = await this.d.roles().catch(() => [])
     const a = opensAnswerPrompt(text, waiting, roles)
-    return readAssistantFirst(await this.d.classify(a.system, a.prompt).catch(() => ''), text, waiting, roles)
+    return readAssistantFirst(await this.route(a.system, a.prompt).catch(() => ''), text, waiting, roles)
   }
 
   /** Job-first routing (rules, then the classifier), kept for a router with no Assistant behind it. */
@@ -232,7 +244,7 @@ export class AssistantRouter {
     if (ruled) return ruled
     const roles = await this.d.roles().catch(() => [])
     try {
-      const answer = await this.d.classify(classifierSystem(roles), classifierPrompt(text, jobs))
+      const answer = await this.route(classifierSystem(roles), classifierPrompt(text, jobs))
       const d = readDecision(answer, text, jobs, roles)
       if (d.route.kind === 'job' && isQuestion(text) && jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.busy) {
         return { route: { kind: 'status' }, reason: 'classifier:busy-question' }
@@ -297,7 +309,7 @@ export class AssistantRouter {
           // The rules started it without the classifier: ask it for the role.
           if (d.reason === 'rule:first') {
             const roles = await this.d.roles().catch(() => [])
-            const picked = await this.d.classify(classifierSystem(roles), classifierPrompt(text, [])).then((a) => readDecision(a, text, [], roles)).catch(() => null)
+            const picked = await this.route(classifierSystem(roles), classifierPrompt(text, [])).then((a) => readDecision(a, text, [], roles)).catch(() => null)
             // A quick question as his first message: answered at once when it can be.
             if (picked?.route.kind === 'answer' && await this.quickAnswer(text)) {
               d.route = { kind: 'answer' }

@@ -735,3 +735,27 @@ test('read aloud: post the text, then stream its MP3; 503 without a voice', asyn
     none.close()
   }
 })
+
+test('the router role: read and set its notes over /router-role; a bad value is a 400; none when the router is off', async () => {
+  let notes = ''
+  const routerRole = {
+    view: async () => ({ id: 'router', notes }) as never,
+    setNotes: async (v: unknown) => { if (typeof v === 'number') throw new Error('notes must be text or null'); notes = (v as string) ?? ''; return routerRole.view() },
+  }
+  const h = await start({ routerRole })
+  try {
+    assert.equal((await (await h.call('/router-role')).json()).id, 'router')
+    const put = (body: unknown) => h.call('/router-role', { method: 'PUT', body: JSON.stringify(body) })
+    assert.equal((await (await put({ notes: 'Recipes go to the writer.' })).json()).notes, 'Recipes go to the writer.')
+    assert.equal((await put({ notes: 5 })).status, 400)
+    assert.equal((await (await put({ notes: null })).json()).notes, '')
+  } finally {
+    h.close()
+  }
+  const off = await start({})
+  try {
+    assert.equal((await off.call('/router-role')).status, 404)
+  } finally {
+    off.close()
+  }
+})

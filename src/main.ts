@@ -71,6 +71,7 @@ import { ProofChecker } from './app/proof.ts'
 import { runCheck } from './adapters/check-runner.ts'
 import type { LimeadeServerFor, TurnRequest } from './ports.ts'
 import { Roles } from './app/roles.ts'
+import { RouterRole } from './app/router-role.ts'
 import { modelList } from './app/model-list.ts'
 import { Monitors } from './app/monitors.ts'
 import { AgentMonitorTurns } from './app/monitor-turns.ts'
@@ -610,6 +611,12 @@ const routerModel = new RouterModel({
   engine: (key) => engineOf({ claude: claudeTurns, local: localTurns, codex: codexTurns, codexLocal }, registry, key),
   folder: join(stateDir, 'router-turns'),
 })
+// The router as a built-in role on the Roles page: its model is routerModel's; his notes go on top of its rules.
+const routerRole = new RouterRole({
+  settings,
+  model: routerModel,
+  roles: async () => (await shared.agents()).filter((a) => a.id !== 'assistant').map((a) => a.id),
+})
 // Every Assistant turn carries what it owes its workers.
 if (workers instanceof HubWorkers) {
   const hw = workers
@@ -646,6 +653,7 @@ if (workers instanceof HubWorkers) {
       assistantRole: () => shared.instructions('assistant', 'claude'),
       // Any runtime + model (app/router-model.ts): ROUTER_MODEL, else Settings, else the Assistant's runtime's smallest.
       classify: (system, prompt) => routerModel.classify(system, prompt),
+      routingNotes: () => routerRole.notes(),
       roles: async () => (await shared.agents()).filter((a) => a.id !== 'assistant').map((a) => a.id),
       folder: () => workDir,
       logFile: join(stateDir, 'router-log.jsonl'),
@@ -925,6 +933,7 @@ createHub({
   registry,
   settings,
   router: cfg.routerAssistant ? routerModel : null,
+  routerRole: cfg.routerAssistant ? routerRole : null,
   folders: homeFolders,
   files: homeFolders,
   defaultFolder: workDir,

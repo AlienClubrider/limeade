@@ -4,22 +4,23 @@
 
 ## The Assistant and chats
 
-The **Assistant** page is one conversation. Each message goes to its job (a new worker, the one on it, or
-a status answer), picked by a small model: any runtime, in Settings › Assistant; by default the Assistant's
-runtime's fastest; `ROUTER_MODEL` wins. If it fails, the Assistant answers. Monitors, reminders and the
-backlog go to the Assistant (`ROUTER_ASSISTANT=0`: all of it). **Chats** are your own.
+The **Assistant** page is one conversation. The **router** (a built-in role on the Roles page) sends each
+message to its job (a new worker, the one on it, or a status answer) on a small model, set there or in
+Settings › Assistant (default: the Assistant runtime's fastest; `ROUTER_MODEL` wins). It needs no changes;
+notes are optional (**Reset to default**). If it fails, the Assistant answers. Monitors,
+reminders and the backlog go to the Assistant (`ROUTER_ASSISTANT=0`: all of it). **Chats** are your own.
 
 The shield chip sets when an agent asks you first; approvals show as cards and notifications.
 
 ## Workers
 
 A worker is an agent started for one job. The **Workers** page shows each one's last report;
-tap one for its chat. Its **…** menu has reports, proof, Trace and **Stop worker**.
+tap one for its chat. Its **…** menu has reports, proof, Trace, **Stop worker**.
 
 A worker ends with `done` and proof: what changed, the checks it ran, proof files and what it didn't check.
-Limeade's code checks it first (files exist, are the worker's, are new; checks marked `rerun` run again) and
+Limeade checks it first (files exist, are the worker's, are new; `rerun` checks run again) and
 refuses a bad one. **Proof** under a done report shows it.
-Shared proof folders: `PROOF_DIRS`.
+Proof folders: `PROOF_DIRS`.
 
 ## Monitors
 
@@ -31,20 +32,20 @@ A run tells the Assistant with `done`, `ask` or `report` (its outcome); a quiet 
 
 A worker is a **role** + a **runtime** + a **model**, fixed for the whole job.
 
-- **Role**: a `.md` file (the **Roles** page): who the worker is and how it works. Limeade ships a
-  **designer** (Opus by default); delete its first comment line to keep your own edits.
+- **Role**: a `.md` file (**Roles** page): who the worker is and how it works. Limeade ships a
+  **designer** (Opus); delete its first comment line to keep your edits.
 - **Runtime**: what runs it: Claude Code, Codex, or any agent that speaks ACP (Gemini CLI, OpenCode).
   Others connect through an adapter plugin.
 - **Model**: `claude:opus`, a Codex model, `local:<name>` (Ollama) or `agent:<runtime>:<model>`.
 
-A role can list the combos it may use, in order; the first is the default. Limeade never quietly switches
-combos. Ask the Assistant ("writers on the local model, Opus for hard work"), or `limeade roles`.
+A role can list the combos it may use, in order; the first is the default, never quietly switched.
+Ask the Assistant ("writers on the local model"), or `limeade roles`.
 
 - **Add a runtime**: ask the Assistant, or Settings › Runtimes › Add a runtime. A definition names its keys
   (`"${GEMINI_API_KEY}"`), never holds them. `limeade agents help`.
-- **MCP servers** (GitHub, a database): set up once on the **MCP** page, keys too, and shared by the runtimes.
+- **MCP servers** (GitHub, a database): set up once on the **MCP** page, keys too, shared by the runtimes.
 - **Local models**: add Ollama models on the **Local models** page. Ones that use tools run inside Claude
-  Code or Codex; give Ollama a 32k context. Limeade never downloads a model by itself.
+  Code or Codex; give Ollama a 32k context. It never downloads a model itself.
 - **Claude sign-in**: checked every 6 hours; one notification on a break. `limeade claude-sign-in help`.
 
 ## Phone, settings and files
@@ -59,8 +60,8 @@ Settings: `~/.config/limeade/limeade.env` (then `limeade restart`); chats, worke
 
 - **Control-plane MCP** (`limeade`): workers get `report`, `ask`, `done` and `brief`; the Assistant gets tools
   for workers, inbox, tasks, monitors, roles and runtimes. A worker turn that ends without a report gets
-  one nudge, then the Assistant is told. Runtimes without MCP use the `fleet` command.
-- **Insights** (Settings › Debug): traces of each turn and job (time, tokens, context, checks, scores).
+  one nudge, then the Assistant is told. Runtimes without MCP use `fleet`.
+- **Insights** (Settings › Debug): traces of each turn and job (time, tokens, context, checks).
   `limeade insights help`.
 - **Playground**: try a role, runtime and model in a sandboxed folder and see its context and cost.
 

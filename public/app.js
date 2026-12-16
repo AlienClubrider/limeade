@@ -2443,6 +2443,8 @@ function runThread(r) {
 
 async function loadTools() {
   try { S.tools = await api('GET', '/toolbox/items'); S.toolsError = null } catch (e) { S.toolsError = e.message }
+  // The router, a built-in role with no file (a hub with the router off has none).
+  S.routerRole = await api('GET', '/router-role').catch(() => null)
   paintToolbox()
   // What mirroring would do (hubs without shared config don't have it: no banner).
   try { S.mirror = S.tools?.installed ? (await api('GET', '/toolbox/mirror')).steps : null } catch { S.mirror = null }
@@ -2492,12 +2494,27 @@ function paintToolbox() {
         h('div', { class: 's' }, `${words}. Review and copy across`))))
   }
   const q = S.toolQuery[S.toolKind].toLowerCase()
-  const items = (all[S.toolKind] || []).filter((i) => !q || i.name.toLowerCase().includes(q) || (i.description || '').toLowerCase().includes(q))
+  const router = S.toolKind === 'agent' && S.routerRole && !(all.agent || []).some((i) => i.id === 'router')
+    ? [{ ...S.routerRole, builtin: true, now: [S.routerRole.model?.engineLabel, S.routerRole.model?.modelLabel].filter(Boolean).join(' · ') }] : []
+  const listed = [...router, ...(all[S.toolKind] || [])]
+  // Limeade's own roles (the Assistant, the router) first, marked built in.
+  const builtin = (i) => S.toolKind === 'agent' && (i.builtin || i.id === 'assistant')
+  const ordered = [...listed.filter((i) => builtin(i) && i.id === 'assistant'), ...listed.filter((i) => builtin(i) && i.id !== 'assistant'), ...listed.filter((i) => !builtin(i))]
+  const items = ordered.filter((i) => !q || i.name.toLowerCase().includes(q) || (i.description || '').toLowerCase().includes(q))
   if (!items.length) box.append(h('div', { class: 'note' }, 'Nothing here.'))
   for (const i of items) {
+    if (i.id === 'router' && i.builtin) {
+      box.append(h('button', { class: 'row-item' + (S.panelFor === 'router-role' ? ' on' : ''), onclick: () => openRouterRole(true) },
+        h('div', { class: 'body' },
+          h('div', { class: 'line1' }, h('span', { class: 't', style: 'flex:initial' }, i.name), h('span', { class: 'plugin-tag', title: BUILTIN_TAG }, BUILTIN_ROW_TAG)),
+          h('div', { class: 's', style: '-webkit-line-clamp:1' }, i.description),
+          i.now ? h('div', { class: 'now quiet' }, i.now) : null)))
+      continue
+    }
     box.append(h('button', { class: 'row-item' + (S.panelFor === `${S.toolKind}:${i.id}` ? ' on' : ''), onclick: () => openTool({ ...i, kind: S.toolKind }, S.toolKind, true) },
       h('div', { class: 'body' },
         h('div', { class: 'line1' }, h('span', { class: 't', style: 'flex:initial' }, i.name),
+          builtin(i) ? h('span', { class: 'plugin-tag', title: BUILTIN_TAG }, BUILTIN_ROW_TAG) : null,
           hasLabel(i) ? h('span', { class: 'plugin-tag' + (i.differs ? ' warn' : '') }, hasLabel(i)) : null),
         i.description ? h('div', { class: 's', style: '-webkit-line-clamp:1' }, i.description) : null,
         // A role's default engine and model, and how many more it may use.
@@ -2594,7 +2611,7 @@ function openTool(item, kind = item?.kind, fromList = false) {
 
     function paint() {
       titleEl.textContent = draft?.id ?? item?.name ?? `New ${KIND[kind][0].toLowerCase()}`
-      subEl.textContent = draft ? `${KIND[kind][0]} · not saved yet` : [KIND[kind][0], engineCount ?? (item && hasLabel(item))].filter(Boolean).join(' · ')
+      subEl.textContent = draft ? `${KIND[kind][0]} · not saved yet` : [KIND[kind][0], kind === 'agent' && item?.id === 'assistant' ? BUILTIN_TAG : null, engineCount ?? (item && hasLabel(item))].filter(Boolean).join(' · ')
       pencil.hidden = isNew || readOnly || content == null
       body.replaceChildren()
       const shown = draft?.content ?? content
@@ -2801,6 +2818,78 @@ async function routerSheet(router, done) {
   paint()
   engines = (await api('GET', '/runtimes').catch(() => null))?.engines || []
   paint()
+}
+
+/** The tag on Limeade's own roles (the Assistant, the router): they come with it and just work. */
+const BUILTIN_TAG = 'Limeade · built in'
+/** The same mark on a row, kept short so the role's name still fits beside its other tag on a phone. */
+const BUILTIN_ROW_TAG = 'Limeade'
+
+/**
+ * Roles › router: Limeade's own role that reads each message to the Assistant and passes it on. Shown for
+ * what it does; its runtime and model are Settings' routing model (one setting, two places). His notes add to
+ * the shipped instructions and never replace them; "Reset to default" clears them.
+ */
+function openRouterRole(fromList = false) {
+  if (fromList) { S.panelFor = 'router-role'; paintToolbox() }
+  openPage((page) => {
+    page.classList.add('full-page')
+    let v = S.routerRole
+    let open = false
+    const body = h('div', { class: 'pagebody' })
+    const pencil = h('button', { class: 'hbtn', 'aria-label': 'Edit routing notes', onclick: () => editNotes() }, svg(ICON.pencil))
+    page.append(pageBar('router', `Role · ${BUILTIN_TAG}`, pencil), body)
+    const changed = (r) => { v = r; S.routerRole = r; paint(); paintToolbox() }
+    const setNotes = async (notes) => {
+      try { changed(await api('PUT', '/router-role', { notes })); return true } catch (e) { toast(e.message) }
+    }
+    const reset = () => dialog({
+      title: 'Reset the router to its default?', text: 'Your routing notes are removed. It routes as Limeade ships it.', ok: 'Reset',
+      onOk: async () => { if (await setNotes(null)) toast('Back to the default') },
+    })
+    function editNotes() {
+      openPage((p2) => {
+        p2.classList.add('full-page')
+        const ta = h('textarea', { class: 'handedit', spellcheck: 'true', maxlength: 2000, placeholder: 'Your own routing notes, one per line. For example: Questions about the garden are new work for the designer.' })
+        ta.value = v?.notes || ''
+        const doSave = async () => { if (await setNotes(ta.value)) { toast('Saved'); closePage() } }
+        p2.append(pageBar('Routing notes', 'Added to the router\'s own instructions', h('button', { class: 'linkbtn', style: 'padding:0 10px', onclick: doSave }, 'Save')), ta)
+      })
+    }
+    function paint() {
+      if (!v) return put(body, h('div', { class: 'working' }, h('span', { class: 'spin' })))
+      const m = v.model || {}
+      const from = { env: 'Set by ROUTER_MODEL', set: 'Picked in Settings or here', default: 'Default: fastest on the Assistant\'s runtime' }
+      const details = h('details', { class: 'monitor-details', ontoggle: () => { open = details.open } },
+        h('summary', {}, 'What the routing model is told', svg(ICON.chevR)),
+        h('div', { class: 'codebox instructions' }, v.instructions + (v.notes ? `\n\nThe user's own routing notes:\n${v.notes}` : '')))
+      details.open = open
+      put(body,
+        h('div', { class: 'desc' }, v.description),
+        h('div', { class: 'section flush' }, 'Runtime and model'),
+        h('div', { class: 'card' },
+          h('button', { class: 'cardrow', onclick: () => routerSheet(m, (r) => changed({ ...v, model: r })) },
+            h('span', { class: `dot${m.problem ? ' bad' : m.lastMs != null ? ' on' : ''}` }),
+            h('span', { class: 'grow' },
+              h('div', {}, [m.engineLabel, m.modelLabel].filter(Boolean).join(' · ') || 'No model'),
+              h('div', { class: 'small one' }, [from[m.source], m.lastMs != null ? `last answer ${(m.lastMs / 1000).toFixed(1)} s` : null].filter(Boolean).join(' · ')),
+              m.problem ? h('div', { class: 'small problem' }, m.problem) : null),
+            svg(ICON.chevR))),
+        h('div', { class: 'hint flush' }, 'The same setting as Settings › Assistant › Routing. A small, fast model keeps replies quick.'),
+        h('div', { class: 'section flush' }, 'How it routes'),
+        h('ol', { class: 'md router-rules' }, v.rules.map((r) => h('li', {}, r))),
+        h('div', { class: 'section flush' }, 'Your routing notes'),
+        v.notes
+          ? h('div', { class: 'codebox instructions' }, v.notes)
+          : h('div', { class: 'hint flush' }, 'None: it routes as Limeade ships it, and needs no changes. Notes you add go on top of its own instructions; if they ever confuse it, it routes without them.'),
+        h('div', { class: 'router-acts' },
+          h('button', { class: 'btn ghost', onclick: editNotes }, v.notes ? 'Edit notes' : 'Add notes'),
+          v.notes ? h('button', { class: 'btn ghost', onclick: reset }, 'Reset to default') : null),
+        details)
+    }
+    paint()
+    api('GET', '/router-role').then(changed, (e) => { if (!v) put(body, h('div', { class: 'error-line' }, e.message)) })
+  }, { fromList, route: ['router-role'] })
 }
 
 /** An MCP server's keys: which are set (never their values), and a way to set or replace one. */
@@ -4178,6 +4267,10 @@ const REOPEN = {
     if (!S.tools) await loadTools()
     const item = S.tools?.[kind]?.find((i) => i.id === id)
     return item && reopen(() => openTool({ ...item, kind }, kind, first && S.tab === kind))
+  },
+  'router-role': async (_, first) => {
+    if (!S.tools) await loadTools()
+    return !!S.routerRole && reopen(() => openRouterRole(first && S.tab === 'agent'))
   },
   settings: () => reopen(openSettings),
   models: () => reopen(openLocalModels),
