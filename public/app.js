@@ -489,8 +489,10 @@ setInterval(() => {
   if (S.assistant.chat?.busy) loadAssistant()
   if (openChatView()?.chat?.busy) S.openChat.load()
 }, 15000)
-setInterval(() => { if (document.visibilityState === 'visible' && S.tab === 'workers') loadWorkers() }, 4000)
-setInterval(() => { if (document.visibilityState === 'visible' && S.tab !== 'workers') loadWorkers() }, 30000)
+// The Workers page, and the Assistant while a job runs (its running line), stay live.
+const workersLive = () => S.tab === 'workers' || (S.tab === 'assistant' && !!S.workers?.some((w) => w.state === 'working'))
+setInterval(() => { if (document.visibilityState === 'visible' && workersLive()) loadWorkers() }, 4000)
+setInterval(() => { if (document.visibilityState === 'visible' && !workersLive()) loadWorkers() }, 30000)
 // "Next in 12 min" and "5 min ago" move on by themselves.
 setInterval(() => { if (document.visibilityState === 'visible' && S.tab === 'monitors') paintMonitors() }, 30000)
 
@@ -1902,7 +1904,24 @@ async function loadWorkers() {
     S.workersError = null
   } catch (e) { S.workersError = e.message }
   paintWorkers()
+  paintRunning()
   paintBadges()
+}
+
+/** Above the Assistant's composer: one line while jobs run; tapped, one line per worker with its role and step. */
+function paintRunning() {
+  const box = $('#running-jobs')
+  const rs = window.runningJobs.rows(S.workers, roleName)
+  box.hidden = !rs.length
+  if (!rs.length) return box.replaceChildren()
+  const open = box.classList.contains('open')
+  const toggle = () => { box.classList.toggle('open'); paintRunning() }
+  put(box,
+    h('button', { class: 'status-line live', 'aria-expanded': String(open), onclick: toggle },
+      svg(ICON.person), h('span', { class: 'shimmer' }, `${window.runningJobs.line(rs)}…`), svg(ICON[open ? 'chevD' : 'chevR'])),
+    open ? h('div', { class: 'running-rows' }, rs.map((r) => h('button', {
+      class: 'running-row', onclick: () => openWorker(S.workers.find((w) => w.id === r.id)),
+    }, h('span', { class: 'state-dot st-working pulse' }), h('span', { class: 't' }, r.title), h('span', { class: 'd' }, window.runningJobs.detail(r))))) : null)
 }
 
 const STATE = { working: 'Working', needs: 'Needs you', idle: 'Idle', done: 'Done' }

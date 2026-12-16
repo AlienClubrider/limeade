@@ -607,7 +607,8 @@ if (workers instanceof HubWorkers) {
       say: (role, text) => conversations.routerSay(role, text),
       reply: (job, text, report) => conversations.routerReply(job, text, report),
       toAssistant: (text) => conversations.routerToAssistant(text),
-      assistantRole: () => shared.instructions('assistant'),
+      // The Assistant runs on Claude Code: its copy is the one he edits, so its talk rules win over a stale Codex copy.
+      assistantRole: () => shared.instructions('assistant', 'claude'),
       // ROUTER_MODEL: a Claude model (sonnet by default) or local:<ollama tag>, e.g. local:qwen3.8:27b.
       classify: (system, prompt) => cfg.routerModel.startsWith('local:')
         ? localModels.complete({ model: cfg.routerModel.slice(6), effort: 'low', system: `/no_think ${system}`, prompt, json: true })

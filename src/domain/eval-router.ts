@@ -106,7 +106,7 @@ export function readRoute(answer: string, text: string, jobs: readonly RouterJob
 
 /** The router's own answer to "what's running?", from each job's state and latest reply. */
 export function statusText(jobs: readonly RouterJob[]): string {
-  if (!jobs.length) return '**TL;DR:** Nothing is running.'
+  if (!jobs.length) return 'Nothing is running.'
   const state = (j: RouterJob) => {
     const last = j.lastReply.trim() ? lastLine(j.lastReply.replace(/\*\*TL;DR:\*\*\s*/g, '')) : ''
     if (j.busy) return `working${last ? ` (last said: ${last})` : ''}`
@@ -127,7 +127,7 @@ export function statusText(jobs: readonly RouterJob[]): string {
   const waiting = n('waiting'), done = n('finished'), busy = n('working')
   const other = jobs.length - waiting - done - busy
   const tldr = [`${busy} running`, waiting ? `${waiting} waiting on you` : '', done ? `${done} finished` : '', other ? `${other} stopped or not started` : ''].filter(Boolean).join(', ')
-  return [`**TL;DR:** ${tldr}.`, ...lines.map(({ j, s }) => `- **${j.title}**: ${s}`)].join('\n')
+  return [`${tldr}.`, ...lines.map(({ j, s }) => `- **${j.title}**: ${s}`)].join('\n')
 }
 
 const firstLine = (s: string) => s.replace(/\*\*TL;DR:\*\*\s*/g, '').trim().split('\n').find((l) => l.trim())!.slice(0, 200)

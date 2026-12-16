@@ -1,13 +1,13 @@
 // The router Assistant's hub side (the default, rules in domain/router.ts). The user's message to the
 // Assistant's chat runs no Assistant turn: it goes to the worker on that job, a new worker, or the router's
-// own status answer, with an "On it → <job>" line at once. Workers' replies show in the chat labelled by job.
+// own status answer, with no "on it" line (he only wants the work). Workers' replies show in the chat labelled by job.
 // Everything else the Assistant does (fleet events, monitors, Owed, backlog) still runs as Assistant turns.
 
 import { appendFile, readFile } from 'node:fs/promises'
 import type { ChatState } from './conversations.ts'
 import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
-import { ackLine, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
+import { movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
 
 interface Deps {
@@ -16,8 +16,6 @@ interface Deps {
   sendTo: (chatId: string, text: string) => Promise<unknown>
   /** A worker's latest report (report, ask, done), from the hub's records. */
   lastReport?: (chatId: string) => Promise<{ at: string; state: string; text: string } | null>
-  /** How long the classifier may take before the chat says it's on it anyway (default 1.5 s). */
-  ackAfterMs?: number
   startWorker: (o: StartWorker) => Promise<{ chatId?: string; slug: string }>
   /** The Assistant role's text: its rules on talking to him govern routed replies and the status answer. */
   assistantRole?: () => Promise<string | null>
@@ -58,8 +56,7 @@ const LONG_REPLY = 280
 /** The status answer when the router model can't word it: one line per job, no detail. */
 export function compactStatus(jobs: readonly RouterJob[]): string {
   const facts = statusText(jobs).split('\n')
-  const head = facts[0]!.replace(/^\*\*TL;DR:\*\*\s*/, '')
-  return [head, ...facts.slice(1).map((l) => l.replace(/^- \*\*(.+?)\*\*: (\w+(?: on your answer)?):?.*$/, '- $1: $2'))].join('\n')
+  return [facts[0]!, ...facts.slice(1).map((l) => l.replace(/^- \*\*(.+?)\*\*: (\w+(?: on your answer)?):?.*$/, '- $1: $2'))].join('\n')
 }
 
 export class AssistantRouter {
@@ -124,7 +121,7 @@ export class AssistantRouter {
     const talk = await this.talk()
     if (!talk || !jobs.length) return facts
     const system = `You write one chat reply for the user's Assistant. Follow these rules for how it talks to him:\n${talk}\n\nSay only what the facts below say: no new jobs, states or details. Ask him nothing: a job waiting on him is stated as waiting, with what it waits on, never as a question. Reply with the message text only.`
-    const worded = await this.withHolding('On it, checking your jobs…', this.worded(system, `He asked how his jobs stand. The facts:\n${facts}`, 10_000))
+    const worded = await this.worded(system, `He asked how his jobs stand. The facts:\n${facts}`, 10_000)
     // A status answer never asks: the job that asked already did (a question here would ask him twice).
     return worded && !worded.includes('?') ? worded : compactStatus(jobs)
   }
@@ -135,18 +132,6 @@ export class AssistantRouter {
       this.d.classify(system, prompt).then((t) => t.trim()).catch(() => ''),
       new Promise<string>((r) => setTimeout(() => r(''), ms)),
     ])
-  }
-
-  /** A quiet holding line if `work` takes longer than the ack limit, so he never waits without a reply. */
-  private async withHolding<T>(line: string, work: Promise<T>): Promise<T> {
-    let held: Promise<void> | null = null
-    const timer = setTimeout(() => { held = this.d.say('assistant', line).catch(() => {}) }, this.d.ackAfterMs ?? 1500)
-    try {
-      return await work
-    } finally {
-      clearTimeout(timer)
-      if (held) await held
-    }
   }
 
   /**
@@ -163,6 +148,14 @@ export class AssistantRouter {
     const out = (await this.worded(system, body, 10_000)).replace(/\[(?:quiet|needs you)\]\s*/gi, '').trim()
     const questions = (t: string) => (t.match(/\?/g) ?? []).length
     return out && questions(out) <= questions(body) ? `${tag}${out}` : text
+  }
+
+  /** A quick question answered at once by the router model; false when it needs real work (a job takes it). */
+  private async quickAnswer(text: string): Promise<boolean> {
+    const out = await this.worded(quickAnswerSystem(await this.talk()), text, 20_000)
+    if (!out || out.includes(NEEDS_WORK)) return false
+    await this.d.say('assistant', out)
+    return true
   }
 
   /** His message to a job; one the hub closed is told it's a follow-up (the hub's sendTo opens it again). */
@@ -196,48 +189,50 @@ export class AssistantRouter {
   async handle(text: string): Promise<void> {
     const t0 = (this.d.now ?? Date.now)()
     const jobs = await this.jobs()
-    // A slow classifier (Haiku can take 5 s) never leaves him without a reply: a holding line first.
-    let holding = null as Promise<void> | null
-    const timer = setTimeout(() => { holding = this.d.say('assistant', 'On it, working out which job this is for…').catch(() => {}) }, this.d.ackAfterMs ?? 1500)
-    const d = await this.decide(text, jobs).finally(() => clearTimeout(timer))
-    if (holding) await holding
+    const d = await this.decide(text, jobs)
     let to: string | null = null
     try {
       switch (d.route.kind) {
         case 'status':
           await this.d.say('assistant', await this.status(jobs))
           break
+        case 'answer':
+          if (await this.quickAnswer(text)) break
+          d.route = { kind: 'new', title: titleOf(text) }
+          d.reason += ':needs-work'
+          to = await this.startJob(text, d)
+          break
         case 'assistant':
-          await this.d.say('assistant', ackLine(d, jobs))
           if (this.d.toAssistant) await this.d.toAssistant(text)
           else await this.d.say('assistant', "That's for the Assistant itself, which isn't reachable here.")
           break
         case 'job':
           to = d.route.chatId
-          await this.d.say('assistant', ackLine(d, jobs))
           await this.deliver(to, text, jobs)
           break
         case 'move': {
           to = d.route.chatId
-          await this.d.say('assistant', ackLine(d, jobs))
+          await this.d.say('assistant', movedLine(to, jobs))
           const moved = this.last?.text
           if (this.last?.chatId && this.last.chatId !== to) await this.d.sendTo(this.last.chatId, 'Ignore my last message: it was meant for another job.')
           if (moved) await this.deliver(to, moved, jobs)
           break
         }
         case 'new': {
-          // The rules started it without the classifier: ack at once, then ask it for the role.
+          // The rules started it without the classifier: ask it for the role.
           if (d.reason === 'rule:first') {
-            await this.d.say('assistant', ackLine(d, jobs))
             const roles = await this.d.roles().catch(() => [])
             const picked = await this.d.classify(classifierSystem(roles), classifierPrompt(text, [])).then((a) => readDecision(a, text, [], roles)).catch(() => null)
-            // Only the role: the job keeps the title the ack already showed.
+            // A quick question as his first message: answered at once when it can be.
+            if (picked?.route.kind === 'answer' && await this.quickAnswer(text)) {
+              d.route = { kind: 'answer' }
+              d.reason = 'rule:first+classifier'
+              break
+            }
+            // Only the role: the job keeps the rules' title.
             if (picked?.route.kind === 'new' && picked.role) d.role = picked.role
-          } else await this.d.say('assistant', ackLine(d, jobs))
-          const title = (id: string | null) => this.d.workerChats().find((c) => c.id === id)?.title ?? null
-          const earlier = this.earlier.map((e) => ({ text: e.text, job: title(e.chatId) }))
-          const w = await this.d.startWorker({ persona: d.role ?? '-', title: d.route.title, folder: this.d.folder(), brief: briefFor(text, earlier, await this.talk()), orNoRole: true, pickedBy: 'router' } as StartWorker)
-          to = w.chatId ?? this.d.workerChats().find((c) => c.worker?.slug === w.slug)?.id ?? null
+          }
+          to = await this.startJob(text, d)
           break
         }
       }
@@ -248,6 +243,15 @@ export class AssistantRouter {
     if (d.route.kind !== 'status') this.earlier = [...this.earlier, { text, chatId: to }].slice(-6)
     if (d.route.kind === 'job' || d.route.kind === 'new') this.last = { text, chatId: to }
     await this.log({ at: new Date(t0).toISOString(), text: text.slice(0, 600), route: d.route.kind, to, role: d.role ?? null, reason: d.reason, ms: (this.d.now ?? Date.now)() - t0 })
+  }
+
+  /** A new worker on his message, with his last few asks as background; its chat id. */
+  private async startJob(text: string, d: RouteDecision): Promise<string | null> {
+    if (d.route.kind !== 'new') return null
+    const title = (id: string | null) => this.d.workerChats().find((c) => c.id === id)?.title ?? null
+    const earlier = this.earlier.map((e) => ({ text: e.text, job: title(e.chatId) }))
+    const w = await this.d.startWorker({ persona: d.role ?? '-', title: d.route.title, folder: this.d.folder(), brief: briefFor(text, earlier, await this.talk()), orNoRole: true, pickedBy: 'router' } as StartWorker)
+    return w.chatId ?? this.d.workerChats().find((c) => c.worker?.slug === w.slug)?.id ?? null
   }
 
   /** A worker's reply, into the Assistant's chat labelled with its job (with its bell item and buzz when the hub gives `reply`). */

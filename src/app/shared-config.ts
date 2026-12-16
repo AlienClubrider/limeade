@@ -242,10 +242,11 @@ export class SharedConfig {
 
   /**
    * A persona's instructions for a Codex turn that runs as it: Codex's own copy, else Claude Code's (not
-   * mirrored yet), so the Assistant is the same on both. Null when neither agent has it.
+   * mirrored yet), so the Assistant is the same on both. `first` picks whose copy wins when both have one.
+   * Null when neither agent has it.
    */
-  async instructions(id: string): Promise<string | null> {
-    for (const side of ['codex', 'claude'] as const) {
+  async instructions(id: string, first: Side = 'codex'): Promise<string | null> {
+    for (const side of first === 'codex' ? (['codex', 'claude'] as const) : (['claude', 'codex'] as const)) {
       const it = (await this.shelves[side].agents()).find((a) => a.id === id && !a.plugin)
       if (it?.persona.instructions.trim()) return it.persona.instructions
     }

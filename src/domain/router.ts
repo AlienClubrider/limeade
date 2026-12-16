@@ -8,7 +8,7 @@ import { jobNamed, questionIn, readRoute, ruleRoute, titleOf, type Route, type R
 export type { Route, RouterJob }
 
 /** The app router's routes: the eval router's, and the Assistant's own business (a real Assistant turn). */
-export type AppRoute = Route | { kind: 'assistant' }
+export type AppRoute = Route | { kind: 'assistant' } | { kind: 'answer' }
 
 /** Why a message went where it did, kept in the routing log. */
 export interface RouteDecision {
@@ -49,10 +49,11 @@ export function classifierSystem(roles: readonly string[]): string {
     `{"new": "<a 2-5 word title for the new job>", "role": "<the role whose work this is, from: ${roles.join('; ') || 'none'}; \"general\" when none clearly fits>"}, ` +
     'or {"status": true} when it only asks how the jobs stand (a quick question that mentions the jobs in passing, like "while that\'s going: what\'s 2+2?", is new), ' +
     'or {"assistant": true} when it is about running the jobs themselves rather than doing work: a recurring or scheduled job, a reminder, the backlog, stopping or restarting a job, a question across several jobs (how they compare or relate), or a note with nothing to do yet (background, a preference). ' +
+    'or {"answer": true} when it is a quick question that can be answered right now from general knowledge alone: arithmetic, a conversion, a definition, a spelling, a settled fact. Not when it needs his files, apps, accounts, this computer, the web, or anything current (news, prices, weather, today\'s date), and not when it asks for work to be done. ' +
     'A short reply (a word or a phrase) while jobs are waiting on his answer answers one of them: pick the job whose question it answers. ' +
     'A message that refers to a job (by topic, file, "it", "that one"), answers a job\'s question or changes its work belongs to that job; ' +
     'a pronoun follow-up with no other topic belongs to the job most recently talked to (the last one listed). ' +
-    'A new request that only mentions an old job as background is new. Anything else, including an unrelated quick question, is new.'
+    'A new request that only mentions an old job as background is new. Anything else is new.'
   )
 }
 
@@ -89,22 +90,24 @@ export function readDecision(answer: string, text: string, jobs: readonly Router
   try {
     const j = JSON.parse(/\{[\s\S]*\}/.exec(answer)?.[0] ?? '') as { role?: unknown; job?: unknown; new?: unknown; status?: unknown }
     if ((j as { assistant?: unknown }).assistant === true) return { route: { kind: 'assistant' }, reason: 'classifier' }
+    if ((j as { answer?: unknown }).answer === true) return { route: { kind: 'answer' }, reason: 'classifier' }
     readable = j.job !== undefined || j.new !== undefined || j.status === true
     if (typeof j.role === 'string' && roles.includes(j.role)) role = j.role
   } catch {}
   return { route, reason: readable ? 'classifier' : 'classifier:unreadable', ...(role && route.kind === 'new' ? { role } : {}) }
 }
 
-/** What the chat shows at once when a message is routed: "On it → <job>". */
-export function ackLine(d: RouteDecision, jobs: readonly RouterJob[]): string {
-  const name = (id: string) => jobs.find((j) => j.chatId === id)?.title ?? 'that job'
-  switch (d.route.kind) {
-    case 'new': return `On it → new job **${d.route.title}**${d.role ? ` (${d.role})` : ''}. Wrong place? Say "that was for <job>".`
-    case 'job': return `On it → **${name(d.route.chatId)}**. Wrong place? Say "that was for <job>".`
-    case 'move': return `Moved → **${name(d.route.chatId)}**.`
-    case 'status': return ''
-    case 'assistant': return 'On it → the Assistant.'
-  }
+/** The one routing line the chat shows: his "that was for <job>" done. Other routes show nothing; he only wants the work. */
+export function movedLine(chatId: string, jobs: readonly RouterJob[]): string {
+  return `Moved → **${jobs.find((j) => j.chatId === chatId)?.title ?? 'that job'}**.`
+}
+
+/** What the router model says when a quick question needs real work after all: a job takes it. */
+export const NEEDS_WORK = 'NEEDS_WORK'
+
+/** The instant answer to a quick question, in the Assistant's voice; `NEEDS_WORK` when it can't be answered for sure. */
+export function quickAnswerSystem(talk: string): string {
+  return `You answer the user's quick question at once, as his Assistant, from general knowledge alone.${talk ? ` Follow these rules for how it talks to him:\n${talk}\n` : ' '}Give the answer itself, short and correct, with no offer or question after it. If you can't answer it for sure without his files, tools, the web or current information, reply with exactly ${NEEDS_WORK} and nothing else.`
 }
 
 /** Marks the router's own wrapping in a worker's chat, so the job list shows only his words. */

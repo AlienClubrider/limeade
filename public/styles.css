@@ -60,6 +60,15 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 #thread { padding: 12px 18px; display: flex; flex-direction: column }
 #thread > *, #thread > .live-turn > * { flex-shrink: 0 } /* never squash a line when the thread overflows */
 .live-turn { display: contents } /* the running turn's lines sit in the thread like any other */
+/* the Assistant's running jobs: one quiet line over the composer; tapped, one line per worker */
+#running-jobs { padding: 0 18px; flex: none }
+#running-jobs .status-line { margin: 0; padding: 6px 0; max-width: 100%; background: none; border: 0; font: inherit; font-size: 14.5px; cursor: pointer }
+#running-jobs .status-line svg { flex: none; width: 15px; height: 15px }
+.running-rows { display: flex; flex-direction: column; padding-bottom: 6px }
+.running-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 0; background: none; border: 0; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer }
+.running-row .state-dot { margin-top: 0 }
+.running-row .t { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500 }
+.running-row .d { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted) }
 
 .badge { position: absolute; top: -5px; right: -10px; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; background: var(--live); color: #fff; font-size: 11px; font-weight: 600; line-height: 17px; text-align: center; font-style: normal }
 
@@ -392,6 +401,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   /* the conversation: a readable column in the middle, composer under it */
   #thread { padding: 20px max(24px, calc((100% - var(--read)) / 2)) }
   #assistant-composer { width: 100%; max-width: calc(var(--read) + 24px); margin: 0 auto; padding-bottom: 8px }
+  #running-jobs { width: 100%; max-width: calc(var(--read) + 24px); margin: 0 auto; padding: 0 12px }
   .composer textarea { font-size: 16.5px }
   .bubble, .sent { margin-left: 15% }
   .sent { max-width: 85% }

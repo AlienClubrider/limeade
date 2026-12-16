@@ -910,7 +910,7 @@ test('with built-in workers the Assistant is told the bundled fleet command, and
 test('finished work leads with what was made, and says so when it cannot point to it (issue #11)', () => {
   for (const fleet of [null, SCRIPTS, { kind: 'builtin' } as const]) {
     const note = assistantNote(fleet)
-    assert.match(note, /lead with it: the TL;DR names it and the next line is where to open it \(a link or its full path\)/)
+    assert.match(note, /lead with it: the first line names it and the next line is where to open it \(a link or its full path\)/)
     assert.match(note, /Don't retell the workers' progress or the checks they ran/)
     assert.match(note, /any limitation that matters/)
     assert.match(note, /If you can't point to it .* say that plainly .* never just that it's ready/)

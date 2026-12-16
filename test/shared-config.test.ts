@@ -330,6 +330,8 @@ test('a fresh install gets the default Assistant in every installed agent; one t
   mkdirSync(join(home, '.codex/agents'), { recursive: true })
   writeFileSync(join(home, '.codex/agents/assistant.toml'), 'name = "assistant"\ndescription = "x"\ndeveloper_instructions = """\nCodex rules.\n"""\n')
   assert.equal((await sc.instructions('assistant'))!.trim(), 'Codex rules.')
+  // The router's talk rules come from Claude Code's copy, the one he edits, even when a Codex copy is there.
+  assert.equal(await sc.instructions('assistant', 'claude'), 'My own rules.')
 })
 
 test('the default Assistant is generic: nothing about one person, box or homelab', () => {

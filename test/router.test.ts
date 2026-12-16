@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ackLine, classifierPrompt, readDecision, routeByRules, type RouterJob } from '../src/domain/router.ts'
+import { classifierPrompt, classifierSystem, readDecision, routeByRules, type RouterJob } from '../src/domain/router.ts'
 import { AssistantRouter } from '../src/app/assistant-router.ts'
 import type { ChatState } from '../src/app/conversations.ts'
 
@@ -33,12 +33,7 @@ test('classifier: jobs listed most recent last, with open questions; role kept o
   assert.equal(readDecision('{"job": 7}', 'x', two, []).route.kind, 'new')
 })
 
-test('ack line names where it went and how to redirect', () => {
-  assert.match(ackLine({ route: { kind: 'job', chatId: 'c2' }, reason: 'classifier' }, two), /On it → \*\*Orders CSV export\*\*.*that was for/)
-  assert.match(ackLine({ route: { kind: 'new', title: 'Shop' }, reason: 'rule:first', role: 'developer' }, two), /new job \*\*Shop\*\* \(developer\)/)
-})
-
-function fakeHub(classifierAnswer: string | Error, o: { reports?: Record<string, { at: string; state: string; text: string }>; classifyMs?: number } = {}) {
+function fakeHub(classifierAnswer: string | Error | ((system: string, prompt: string) => string), o: { reports?: Record<string, { at: string; state: string; text: string }>; classifyMs?: number } = {}) {
   const chats: ChatState[] = []
   const said: { role: string; text: string }[] = []
   const sent: { chatId: string; text: string }[] = []
@@ -54,11 +49,10 @@ function fakeHub(classifierAnswer: string | Error, o: { reports?: Record<string,
     },
     say: async (role, text) => void said.push({ role, text }),
     lastReport: async (chatId) => o.reports?.[chatId] ?? null,
-    ackAfterMs: 20,
-    classify: async () => {
+    classify: async (system, prompt) => {
       if (o.classifyMs) await new Promise((r) => setTimeout(r, o.classifyMs))
       if (classifierAnswer instanceof Error) throw classifierAnswer
-      return classifierAnswer
+      return typeof classifierAnswer === 'function' ? classifierAnswer(system, prompt) : classifierAnswer
     },
     roles: async () => ['developer', 'writer'],
     folder: () => '/tmp',
@@ -68,7 +62,7 @@ function fakeHub(classifierAnswer: string | Error, o: { reports?: Record<string,
   return { router, chats, said, sent, logs, quiet: async (f: () => Promise<void>) => { console.log = (l: string) => logs.push(l); try { await f() } finally { console.log = orig } } }
 }
 
-test('router: first message starts a worker with an instant ack; a follow-up goes to it; status answers from records', async () => {
+test('router: first message starts a worker with no "on it" line; a follow-up goes to it; status answers from records', async () => {
   const h = fakeHub('{"job": 1}')
   await h.quiet(async () => {
     await h.router.handle('Add discount codes to the shop')
@@ -76,9 +70,10 @@ test('router: first message starts a worker with an instant ack; a follow-up goe
     await h.router.handle("what's running?")
   })
   assert.equal(h.chats.length, 1)
-  assert.match(h.said[0]!.text, /^On it → new job/)
+  assert.equal(h.said.length, 1)
   assert.deepEqual(h.sent, [{ chatId: 'w1', text: 'make them case-insensitive' }])
-  assert.match(h.said.at(-1)!.text, /TL;DR/)
+  assert.match(h.said.at(-1)!.text, /^0 running/)
+  assert.doesNotMatch(h.said.at(-1)!.text, /TL;DR/)
   assert.equal(h.logs.length, 3)
   assert.match(h.logs[1]!, /"reason":"classifier"/)
 })
@@ -153,16 +148,14 @@ test(`router: status reads each job's report, not its reply text; a report older
   assert.match(status, /\*\*Landlord reply\*\*: not started/)
 })
 
-test('router: a slow classifier still gets a reply out at once; the first message acks before its role is picked', async () => {
+test('router: routing says nothing in the chat, even with a slow classifier (he only wants the work)', async () => {
   const h = fakeHub('{"new": "Orders export", "role": "developer"}', { classifyMs: 80 })
   await h.quiet(async () => {
     await h.router.handle('Draft a reply to my landlord')
     await h.router.handle('Export orders as CSV')
   })
-  // First message: the ack is said before the (slow) role pick, so no holding line; the role still reaches the worker.
-  assert.match(h.said[0]!.text, /^On it → new job \*\*Draft a reply to my landlord\*\*/)
-  // Second: the classifier took longer than the ack limit, so a holding line came first.
-  assert.deepEqual(h.said.slice(1).map((s) => s.text.slice(0, 20)), ['On it, working out w', 'On it → new job **Or'])
+  assert.deepEqual(h.said, [])
+  assert.deepEqual(h.chats.map((c) => c.title), ['Draft a reply to my landlord', 'Orders export'])
 })
 
 test(`router: a new job's background marks earlier asks as other jobs' work, so it doesn't redo them`, async () => {
@@ -273,7 +266,7 @@ test('router: what only the Assistant can do (monitors, reminders, backlog, stop
   assert.deepEqual(toAssistant, ['Every Monday, run the shop tests and tell me if they fail'])
   assert.equal(h.chats.length, 1)
   assert.equal(h.sent.length, 0)
-  assert.match(h.said.at(-1)!.text, /^On it → the Assistant\./)
+  assert.deepEqual(h.said, [])
 })
 
 test('router: a classifier "status" for a quick question about something else is a new job (Haiku, busy-day A)', () => {
@@ -432,4 +425,32 @@ test('role: a worded status answer that asks him something falls back to the com
   console.log = () => {}
   try { await router.handle("what's running?") } finally { console.log = orig }
   assert.equal(said.at(-1), '0 running, 1 waiting on you.\n- Landlord: waiting on your answer')
+})
+
+test('router: a quick question is answered at once, first message or not, with no job started', async () => {
+  const h = fakeHub((system) => (/answer the user's quick question/.test(system) ? '399.8' : '{"answer": true}'))
+  await h.quiet(async () => {
+    await h.router.handle("what's 17% of 2,352?")
+    await h.router.handle('and 20%?')
+  })
+  assert.equal(h.chats.length, 0)
+  assert.deepEqual(h.said.map((s) => s.text), ['399.8', '399.8'])
+  assert.match(h.logs[0]!, /"route":"answer"/)
+})
+
+test('router: a "quick" question the model says needs real work becomes a job instead', async () => {
+  const h = fakeHub((system) => (/answer the user's quick question/.test(system) ? 'NEEDS_WORK' : '{"answer": true}'))
+  await h.quiet(async () => {
+    await h.router.handle('Add discount codes to the shop')
+    await h.router.handle("what's the weather in Austin?")
+  })
+  assert.deepEqual(h.chats.map((c) => c.title), ['Add discount codes to the shop', "What's the weather in Austin"])
+  assert.deepEqual(h.said, [])
+})
+
+test('router: the classifier is told what can be answered at once and what needs a job', () => {
+  const sys = classifierSystem([])
+  assert.match(sys, /\{"answer": true\}/)
+  assert.match(sys, /not when it needs his files/i)
+  assert.equal(readDecision('{"answer": true}', '2+2?', two, []).route.kind, 'answer')
 })
