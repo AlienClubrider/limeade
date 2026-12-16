@@ -49,6 +49,8 @@ export interface WorkerSummary {
   /** Its model's id ("local:llama3.1-8b") and as people say it. */
   modelId?: string
   modelLabel?: string
+  /** Its conversation (a hub worker's), which tapping the worker opens; none for a fleet-script session. */
+  chatId?: string
 }
 
 export interface WorkerDetail extends WorkerSummary {

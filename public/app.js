@@ -50,6 +50,9 @@ const ICON = {
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>',
   play: '<path d="M8 5.5v13l10.5-6.5z"/>',
   pause: '<path d="M9 5.5v13M15 5.5v13"/>',
+  trace: '<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+  halt: '<rect x="6" y="6" width="12" height="12" rx="2.5"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.3"/>',
   more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
 }
@@ -1704,13 +1707,19 @@ async function newChat() {
   } catch (e) { toast(e.message) }
 }
 
-/** Rename and delete; `extra` rows (the chat page's "When to ask you") go first. */
-function chatActions(c, extra = []) {
-  const el = sheet(c.title, whereLabel(c.where),
-    extra.map(([icon, name, hint2, then]) => h('button', { class: 'pick attach-pick', onclick: () => { el.close(); setTimeout(then, 50) } },
-      svg(icon), h('span', {}, h('div', { class: 'name' }, name), h('div', { class: 'hint2' }, hint2)))),
-    h('button', { class: 'pick attach-pick', onclick: () => { el.close(); setTimeout(() => renameChat(c), 50) } }, svg(ICON.pencil), h('span', {}, h('div', { class: 'name' }, 'Rename'))),
-    h('button', { class: 'pick attach-pick', onclick: () => { el.close(); setTimeout(() => deleteChat(c), 50) } }, svg(ICON.trash), h('span', {}, h('div', { class: 'name' }, 'Delete'))))
+/**
+ * Rename and delete; `extra` rows (the chat page's "When to ask you") go first, `after` rows (a worker's
+ * "Stop worker") last. A row is [icon, name, hint2, then, danger]. `sub` replaces the folder line under the title.
+ */
+function chatActions(c, extra = [], { after = [], sub = null } = {}) {
+  const row = ([icon, name, hint2, then, danger]) => h('button', { class: 'pick attach-pick' + (danger ? ' danger' : ''), onclick: () => { el.close(); setTimeout(then, 50) } },
+    svg(icon), h('span', {}, h('div', { class: 'name' }, name), hint2 ? h('div', { class: 'hint2' }, hint2) : null))
+  const el = sheet(c.title, sub ?? whereLabel(c.where),
+    extra.map(row),
+    row([ICON.pencil, 'Rename', null, () => renameChat(c)]),
+    row([ICON.trash, 'Delete', null, () => deleteChat(c)]),
+    after.map(row))
+  return el
 }
 
 function renameChat(c) {
@@ -1749,16 +1758,25 @@ async function openChatLink(id) {
   if (chat?.worker) { setTab('workers'); openChat(id) } else { setTab('chat'); openChat(id, true) }
 }
 
-/** One chat, as a page: the thread, then the composer with its model, where and mode chips. */
-function openChat(id, fromList = false) {
-  // From a worker's page it opens over that page; the Chat list's highlight stays as it was.
-  if (fromList) { S.panelFor = `c:${id}`; paintChats() }
+/**
+ * One chat, as a page: the thread, then the composer with its model, where and mode chips. `worker`: the
+ * worker's id when tapping a worker opened it (its chat is the worker's page, so the URL names the worker).
+ */
+function openChat(id, fromList = false, worker = null) {
+  // A worker's chat: the Workers list keeps its highlight (openWorker set it); the Chat list's stays as it was.
+  if (fromList && !worker) { S.panelFor = `c:${id}`; paintChats() }
   if (!S.places) loadPlaces().then(() => S.openChat?.paintHead())
   openPage((el) => {
     el.classList.add('chat-page')
-    if (!fromList) el.classList.add('full-page') // a worker's conversation covers its page, as that page covers the list
-    // On a phone the ask mode lives here, not on the composer row (it's rarely changed).
-    const more = h('button', { class: 'hbtn', 'aria-label': 'Chat options', onclick: () => V.chat && chatActions(V.chat, canUseTools() ? [modeRow()] : []) }, svg(ICON.more))
+    if (!fromList || worker) el.classList.add('full-page') // a worker's conversation covers the main area, list and all
+    // On a phone the ask mode lives here, not on the composer row (it's rarely changed). A worker's chat adds
+    // its reports, trace and stop.
+    const more = h('button', { class: 'hbtn', 'aria-label': 'Chat options', onclick: () => {
+      if (!V.chat) return
+      const mode = canUseTools() ? [modeRow()] : []
+      if (V.chat.worker) workerChatActions(V, mode)
+      else chatActions(V.chat, mode)
+    } }, svg(ICON.more))
     const bar = pageBar('Chat', ' ', more)
     const box = h('div', { class: 'scroll thread' })
     const host = h('div', { class: 'chat-composer' })
@@ -1842,7 +1860,7 @@ function openChat(id, fromList = false) {
     }
     paintConvo(V)
     V.load()
-  }, { fromList, route: ['chat', id] })
+  }, { fromList, route: worker ? ['worker', worker] : ['chat', id] })
 }
 
 /** Machine and folder for a chat. Recent folders first; browse from the current one, or search by name. */
@@ -2024,9 +2042,44 @@ function workerCombo(w) {
   return line.wide ? line : null
 }
 
+/** Tapping a worker opens its chat; a fleet-script session, which has none, opens its reports instead. */
 function openWorker(summary, fromList = false) {
   if (fromList) { S.panelFor = `w:${summary.id}`; paintWorkers() }
-  // Wide windows: the worker takes the whole main area over the list; Back, Esc or the browser's back return to it.
+  if (summary.chatId) openChat(summary.chatId, fromList, summary.id)
+  else openWorkerReports(summary, fromList)
+}
+
+/** "Started 9:41 · Homelab · Designer · Claude Code · Opus 5.5": the worker's line in its chat's menu. */
+const workerInfo = (w) => [w.startedAt && `Started ${timeLabel(w.startedAt)}`, w.machine, workerCombo({ ...w, modelLabel: w.modelLabel || w.model })?.wide].filter(Boolean).join(' · ')
+
+function stopWorker(w, then) {
+  dialog({
+    title: `Stop ${w.title}?`, text: "It stops now and won't come back after a restart. Its work so far stays where it is.",
+    ok: 'Stop worker', danger: true,
+    onOk: async () => {
+      try { await api('POST', `/workers/${encodeURIComponent(w.id)}/stop`); toast(`Stopped ${w.title}`); then?.(); loadWorkers() } catch (e) { toast(e.message) }
+    },
+  })
+}
+
+/** A worker's chat menu: its info line, then reports, trace and the chat's own rows, with Stop worker last. */
+async function workerChatActions(V, extra) {
+  const slug = V.chat.worker.slug
+  const el = chatActions(V.chat, [...extra,
+    [ICON.list, 'Reports and proof', 'What it reported, and the proof on its done', () => openWorkerReports({ id: slug, title: V.chat.title, state: 'idle' })],
+    ...(debugOn() ? [[ICON.trace, 'Trace', 'Its steps, timings and checks', () => insightsTraces.openTrace(`job:${slug}`, { kind: 'job', title: V.chat.title })]] : []),
+  ], {
+    after: V.chat.worker.stopped ? [] : [[ICON.halt, 'Stop worker', null, () => stopWorker({ id: slug, title: V.chat.title }, closePage), true]],
+    sub: ' ',
+  })
+  const w = await api('GET', `/workers/${encodeURIComponent(slug)}`).catch(() => null)
+  const line = el.querySelector('.subtitle')
+  if (line) line.textContent = w ? workerInfo(w) : whereLabel(V.chat.where)
+}
+
+/** A worker's reports, newest first, each done with its proof. A fleet-script session's page also has Trace and Stop. */
+function openWorkerReports(summary, fromList = false) {
+  // Wide windows: it takes the whole main area over the list; Back, Esc or the browser's back return to it.
   openPage(async (page) => {
     page.classList.add('full-page')
     const body = h('div', { class: 'pagebody' }, h('div', { class: 'working' }, h('span', { class: 'spin' })))
@@ -2035,28 +2088,20 @@ function openWorker(summary, fromList = false) {
     let w
     try { w = await api('GET', `/workers/${encodeURIComponent(summary.id)}`) } catch (e) { body.replaceChildren(h('div', { class: 'error-line' }, e.message)); return }
     sub.replaceChildren(h('span', { class: `dot st-${w.state}` }), STATE[w.state])
-    const stop = () => dialog({
-      title: `Stop ${w.title}?`, text: "It stops now and won't come back after a restart. Its work so far stays where it is.",
-      ok: 'Stop worker', danger: true,
-      onOk: async () => {
-        try { await api('POST', `/workers/${encodeURIComponent(w.id)}/stop`); toast(`Stopped ${w.title}`); closePage(); loadWorkers() } catch (e) { toast(e.message) }
-      },
-    })
+    const own = !w.chatId // no chat to hold Trace and Stop in its menu
     put(body,
       w.job ? h('div', { class: 'job' }, w.job) : null,
-      h('div', { class: 'meta' }, [w.startedAt && `Started ${timeLabel(w.startedAt)}`, w.machine, workerCombo({ ...w, modelLabel: w.modelLabel || w.model })?.wide].filter(Boolean).join(' · ')),
+      h('div', { class: 'meta' }, workerInfo(w)),
       h('div', { style: 'height:22px' }),
       w.lines.length ? [...w.lines].reverse().map((l) => h('div', { class: 'report' },
         h('div', { class: 'when' }, `${{ working: 'Working', paused: 'Paused', 'needs-decision': 'Needs you', blocked: 'Blocked', done: 'Done', failed: 'Failed' }[l.state] || l.state} · ${ago(l.at)}`),
         h('div', { class: 'what' }, l.text),
         proofLink(w, l))) : h('div', { class: 'meta' }, 'No reports yet.'),
       h('div', { style: 'height:10px' }),
-      w.chatId ? h('button', { class: 'btn ghost wide', onclick: () => openChat(w.chatId) }, 'Open conversation') : null,
-      w.chatId ? h('div', { style: 'height:10px' }) : null,
-      debugOn() ? [h('button', { class: 'btn ghost wide', onclick: () => insightsTraces.openTrace(`job:${w.id}`, { kind: 'job', title: w.title }) }, 'Trace'), h('div', { style: 'height:10px' })] : null,
-      h('button', { class: 'btn danger wide', onclick: stop }, 'Stop worker'),
+      own && debugOn() ? [h('button', { class: 'btn ghost wide', onclick: () => insightsTraces.openTrace(`job:${w.id}`, { kind: 'job', title: w.title }) }, 'Trace'), h('div', { style: 'height:10px' })] : null,
+      own ? h('button', { class: 'btn danger wide', onclick: () => stopWorker(w, closePage) }, 'Stop worker') : null,
     )
-  }, { fromList, route: ['worker', summary.id] })
+  }, { fromList, route: ['worker-reports', summary.id] })
 }
 
 // ---------- Proof on done: what a worker's done carried (checks, files, what it didn't check) ----------
@@ -4111,12 +4156,16 @@ const found = (p) => p.then((x) => x || null, () => null)
  */
 const REOPEN = {
   async worker([id], first) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorker(w, first && S.tab === 'workers')) },
+  async 'worker-reports'([id]) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorkerReports(w)) },
   async proof([id, at]) {
     const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`))
     const l = w?.lines.find((x) => x.at === at && x.proof)
     return !!l && reopen(() => openProof(w, l))
   },
-  async chat([id], first) { const c = await found(api('GET', `/chats/${encodeURIComponent(id)}`)); return c && reopen(() => openChat(id, first && S.tab === 'chat')) },
+  async chat([id], first) {
+    // An older link ("worker:w1/chat:c9"): the worker already opened as this chat.
+    if (pageStack.at(-1)?.route?.[0] === 'worker' && openChatView()?.id === id) return true
+    const c = await found(api('GET', `/chats/${encodeURIComponent(id)}`)); return c && reopen(() => openChat(id, first && S.tab === 'chat')) },
   async monitor([id], first) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitor(m, first && S.tab === 'monitors')) },
   async 'monitor-details'([id]) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitorDetails(m)) },
   async run([id, runId]) {

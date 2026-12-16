@@ -172,12 +172,11 @@ const MAP: Record<PageName, (r: Run, text?: string) => Promise<void>> = {
     await pickRow(r, '#view-workers .row-item', text, 'worker')
     await waitHash(r, /\/worker:/, 'the worker')
   },
+  // Tapping a worker opens its chat; this one also waits for the chat to be on screen.
   async 'worker-chat'(r, text) {
     await MAP.worker(r, text)
-    const b = r.page.locator('#pages > .page').last().getByRole('button', { name: 'Open conversation' })
-    try { await b.waitFor({ timeout: r.o.timeout }) } catch { throw new Error('this worker has no conversation to open') }
-    await b.click()
-    await waitHash(r, /\/worker:[^/]+\/chat:/, "the worker's chat")
+    const c = r.page.locator('#pages > .page.chat-page').last()
+    try { await c.waitFor({ timeout: r.o.timeout }) } catch { throw new Error('this worker has no conversation to open') }
   },
   monitors: (r) => tab(r, 'monitors', 'monitors', 'Monitors'),
   async monitor(r, text) {

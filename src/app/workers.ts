@@ -446,6 +446,7 @@ export class HubWorkers implements WorkerSource, WorkerReports {
       engineLabel: agentLabel(chat.agent ?? 'claude', (id) => this.d.engineName?.(id) ?? null),
       modelId: chat.model,
       modelLabel: modelName(chat),
+      chatId: chat.id,
       lines,
     }
   }

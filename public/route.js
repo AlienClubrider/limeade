@@ -1,7 +1,7 @@
 // What's on screen, kept in the URL's hash so a reload (or the installed app reopening) comes back to it.
 // The first segment is the page from the sidebar, the rest are the pages stacked over it, each with what it
-// shows: "#/workers/worker:w1/chat:c9" is Workers, worker w1 open, and its chat c9 over that. A segment is a
-// kind plus its arguments, each URI-encoded and joined with ":". The Assistant with nothing open is "".
+// shows: "#/workers/worker:w1/worker-reports:w1" is Workers, worker w1's chat open, and its reports over
+// that. A segment is a kind plus its arguments, each URI-encoded and joined with ":". The Assistant with nothing open is "".
 'use strict'
 ;(function () {
   const KIND = /^[a-z][a-z-]*$/

@@ -104,6 +104,9 @@ test('a worker reports done with fleet status; the Assistant is woken with the e
     assert.match(wake.prompt, /\[fleet event\] Fleet events \(handle each, then fleet ack\):\n1 .* dark-theme reported: done/)
     const listed = await t.workers.list()
     assert.deepEqual(listed.map((x) => [x.id, x.state, x.now, x.agent]), [['dark-theme', 'done', 'dark theme added, tests pass', 'developer']])
+    // Tapping it in the list opens its chat straight away.
+    assert.ok(listed[0]!.chatId)
+    assert.equal(listed[0]!.chatId, (await t.workers.get('dark-theme'))!.chatId)
     // Seen once: the next look adds nothing.
     await t.workers.watch()
     assert.equal(readFileSync(join(t.dir, 'events.log'), 'utf8').trim().split('\n').length, 1)
