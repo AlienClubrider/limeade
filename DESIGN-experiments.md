@@ -28,7 +28,7 @@ how applying a suggestion changes a role.
 
 ## 2. Safety (the core requirement)
 
-A run is never a worker: it isn't on the Workers page, can't `fleet status`, can't reach the Assistant, and
+A run is never a worker: it isn't among the workers, can't `fleet status`, can't reach the Assistant, and
 its permission prompts are never shown to the user — **every prompt is answered "deny"** by the hub.
 
 ### 2.1 Throwaway copy

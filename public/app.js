@@ -497,8 +497,8 @@ setInterval(() => {
   if (S.assistant.chat?.busy) loadAssistant()
   if (openChatView()?.chat?.busy) S.openChat.load()
 }, 15000)
-// The Workers page, and the Assistant while a job runs (its running line), stay live.
-const workersLive = () => S.tab === 'workers' || (S.tab === 'assistant' && !!S.workers?.some((w) => w.state === 'working'))
+// The Assistant while a job runs (its running line and the top bar's workers icon) stays live.
+const workersLive = () => S.tab === 'assistant' && !!S.workers?.some((w) => w.state === 'working')
 setInterval(() => { if (document.visibilityState === 'visible' && workersLive()) loadWorkers() }, 4000)
 setInterval(() => { if (document.visibilityState === 'visible' && !workersLive()) loadWorkers() }, 30000)
 // "Next in 12 min" and "5 min ago" move on by themselves.
@@ -1136,7 +1136,6 @@ function loadRoles() {
     S.roles = r.roles
     paintComposerChips()
     S.openChat?.paintChips?.()
-    paintWorkers()
     if (S.tools && S.toolKind === 'agent') paintToolbox()
     for (const refresh of roleWatchers) refresh()
   }).catch(() => {})
@@ -1584,7 +1583,6 @@ function closeAllPages() {
 function panelClosed() {
   if (!S.panelFor) return
   S.panelFor = null
-  paintWorkers()
   paintMonitors()
   paintChats()
   if (S.tools) paintToolbox()
@@ -1773,10 +1771,10 @@ function deleteChat(c) {
   })
 }
 
-/** A chat from a link (a notification): a worker's opens over the Workers page, never on the Chat list. */
+/** A chat from a link (a notification): a worker's opens over the Assistant, never on the Chat list. */
 async function openChatLink(id) {
   const chat = await api('GET', `/chats/${id}`).catch(() => null)
-  if (chat?.worker) { setTab('workers'); openChat(id) } else { setTab('chat'); openChat(id, true) }
+  if (chat?.worker) { setTab('assistant'); openChat(id) } else { setTab('chat'); openChat(id, true) }
 }
 
 /**
@@ -1784,7 +1782,7 @@ async function openChatLink(id) {
  * worker's id when tapping a worker opened it (its chat is the worker's page, so the URL names the worker).
  */
 function openChat(id, fromList = false, worker = null) {
-  // A worker's chat: the Workers list keeps its highlight (openWorker set it); the Chat list's stays as it was.
+  // A worker's chat leaves the Chat list's highlight as it was.
   if (fromList && !worker) { S.panelFor = `c:${id}`; paintChats() }
   if (!S.places) loadPlaces().then(() => S.openChat?.paintHead())
   openPage((el) => {
@@ -1824,7 +1822,7 @@ function openChat(id, fromList = false, worker = null) {
       const was = V.chat.agent || 'claude'
       Object.assign(V.chat, { model: c.model, agent: c.agent, effort: c.effort, mode: c.mode, plainChat: c.plainChat, where: c.where, title: c.title, claudeSession: c.claudeSession, sessionAgent: c.sessionAgent })
       if ((c.agent || 'claude') !== was) {
-        // A worker's chat stays off the Chat list: it lives on the Workers page.
+        // A worker's chat stays off the Chat list: it opens from the top bar's workers icon and links.
         if (!V.chat.worker) chatChanged({ ...(S.chats || []).find((x) => x.id === id), id, title: c.title, model: c.model, agent: c.agent, updatedAt: c.updatedAt, where: c.where })
         if (V.chat.messages.length) toast(`${agentName(c.agent)} takes it from here, with the conversation so far`)
       }
@@ -1985,7 +1983,6 @@ async function loadWorkers() {
     S.workers = (await api('GET', '/workers')).workers
     S.workersError = null
   } catch (e) { S.workersError = e.message }
-  paintWorkers()
   paintRunning()
   paintBadges()
 }
@@ -2031,32 +2028,6 @@ function openFromRunning(w) {
 
 const STATE = { working: 'Working', needs: 'Needs you', idle: 'Idle', done: 'Done' }
 
-function paintWorkers() {
-  const box = $('#workers')
-  box.replaceChildren()
-  // A failed refresh never leaves an old list on screen: it may show workers that have stopped.
-  if (S.workersError) return box.append(h('div', { class: 'note' }, S.workersError))
-  if (!S.workers) return box.append(h('div', { class: 'working' }, h('span', { class: 'spin' })))
-  if (!S.workers.length) box.append(h('div', { class: 'note' }, 'No workers running. The Assistant\'s own subagents work inside its chat and don\'t show here; ask it for a worker to follow a job here.'))
-  S.workers.forEach((w) => box.append(workerRow(w)))
-}
-
-function workerRow(w) {
-  const working = w.state === 'working'
-  const combo = workerCombo(w)
-  const rest = [w.state === 'needs' ? 'Needs you' : null, w.now].filter(Boolean).join(' · ')
-  return h('button', { class: 'row-item' + (S.panelFor === `w:${w.id}` ? ' on' : ''), onclick: () => openWorker(w, true) },
-    h('span', { class: `state-dot st-${w.state}${working ? ' pulse' : ''}` }),
-    h('div', { class: 'body' },
-      h('div', { class: 'line1' }, h('span', { class: 't' }, w.title), w.at ? h('span', { class: 'ago' }, ago(w.at)) : null),
-      w.job ? h('div', { class: 's one' }, w.job) : null,
-      // Right now: its latest step while it works (live); otherwise its last report, quietly.
-      // What it runs as leads the line, quietly ("Developer · Codex · Llama 3.1 8B · …"; a phone drops the engine).
-      working
-        ? h('div', { class: 'now' }, combo ? h('span', { class: 'agent' }, byWidth(`${combo.wide} · `, `${combo.narrow} · `)) : null, h('span', { class: 'shimmer' }, `${w.activity || 'Working'}…`))
-        : h('div', { class: 'now quiet' }, combo ? byWidth(combo.wide + (rest ? ' · ' : ''), combo.narrow + (rest ? ' · ' : '')) : null, rest)))
-}
-
 /** A worker's "Role · Engine · Model" (wide and narrow), or null for a plain session on a server that doesn't say. */
 function workerCombo(w) {
   const line = RV.workerLine({ role: roleName(w.role ?? w.agent), engine: w.engineLabel, model: w.modelLabel }, shortModelLabel)
@@ -2064,10 +2035,9 @@ function workerCombo(w) {
 }
 
 /** Tapping a worker opens its chat; a fleet-script session, which has none, opens its reports instead. */
-function openWorker(summary, fromList = false) {
-  if (fromList) { S.panelFor = `w:${summary.id}`; paintWorkers() }
-  if (summary.chatId) openChat(summary.chatId, fromList, summary.id)
-  else openWorkerReports(summary, fromList)
+function openWorker(summary) {
+  if (summary.chatId) openChat(summary.chatId, false, summary.id)
+  else openWorkerReports(summary)
 }
 
 /** "Started 9:41 · Homelab · Designer · Claude Code · Opus 5.5": the worker's line in its chat's menu. */
@@ -3897,7 +3867,8 @@ function openAgentEditor(entry, adapters = [], preset = null) {
 
 function setTab(tab) {
   if (tab === 'toolbox') tab = 'skill' // old links to the single Toolbox page
-  if (!['assistant', 'chat', 'playground', 'workers', 'monitors', ...Object.keys(KIND)].includes(tab)) tab = 'assistant'
+  if (tab === 'workers') tab = 'assistant' // old links to the Workers page: its workers open from the top bar now
+  if (!['assistant', 'chat', 'playground', 'monitors', ...Object.keys(KIND)].includes(tab)) tab = 'assistant'
   if (wide.matches && tab !== S.tab) closeAllPages()
   // Leaving the Assistant while it was on screen: whatever arrived there has been seen.
   if (S.tab === 'assistant' && tab !== 'assistant' && document.visibilityState === 'visible') markSeen()
@@ -3908,13 +3879,13 @@ function setTab(tab) {
   if (tab === 'chat' || tab === 'playground') sideOpenOnChat = false // Chat and Playground have their own columns: fold the sidebar
   document.body.classList.toggle('on-playground', tab === 'playground') // its panels have their own headers
   paintSide()
-  $('#title').textContent = isTool ? KIND[tab][1] : { assistant: 'Assistant', chat: 'Chat', playground: 'Playground', workers: 'Workers', monitors: 'Monitors' }[tab]
-  for (const v of ['assistant', 'chat', 'playground', 'workers', 'monitors']) $(`#view-${v}`).hidden = v !== tab
+  $('#title').textContent = isTool ? KIND[tab][1] : { assistant: 'Assistant', chat: 'Chat', playground: 'Playground', monitors: 'Monitors' }[tab]
+  for (const v of ['assistant', 'chat', 'playground', 'monitors']) $(`#view-${v}`).hidden = v !== tab
   $('#view-toolbox').hidden = !isTool
   const actions = $('#top-actions')
   actions.replaceChildren()
-  // Running workers: on every page but Workers (it lists them) and Playground (its own tests).
-  if (tab !== 'workers' && tab !== 'playground') { actions.append(workersButton()); paintRunning() }
+  // Running workers: on every page but Playground (its own tests).
+  if (tab !== 'playground') { actions.append(workersButton()); paintRunning() }
   if (isTool) actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New', onclick: () => openTool(null, S.toolKind) }, svg(ICON.plus)))
   if (tab === 'chat') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New chat', onclick: newChat }, svg(ICON.plus)))
   if (tab === 'playground') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New test', onclick: () => window.newPlaygroundTest?.() }, svg(ICON.plus)))
@@ -3925,7 +3896,6 @@ function setTab(tab) {
     if (S.assistant.shown > THREAD_PAGE) { S.assistant.shown = THREAD_PAGE; paintThread() }
     S.assistant.end.toEnd()
   }
-  if (tab === 'workers') loadWorkers()
   if (tab === 'monitors') loadMonitors()
   if (tab === 'playground') openPlayground()
   if (tab === 'chat') { paintChats(); loadChats(); if (!S.places) loadPlaces().then(paintChats) }
@@ -4265,7 +4235,7 @@ const found = (p) => p.then((x) => x || null, () => null)
  * `first`: it's the first page over the list, so on a wide window it opens as the list's panel.
  */
 const REOPEN = {
-  async worker([id], first) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorker(w, first && S.tab === 'workers')) },
+  async worker([id]) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorker(w)) },
   async 'worker-reports'([id]) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorkerReports(w)) },
   async proof([id, at]) {
     const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`))
@@ -4321,7 +4291,8 @@ async function reopenPages(pages) {
 /** The page a reload came back to, with what was open over it; the Assistant, quietly, if any of it is gone. */
 async function restoreRoute(r) {
   history.replaceState(null, '') // a drawer or sheet that was open isn't any more
-  let ok = S.tab === r.tab || (r.tab === 'toolbox' && S.tab === 'skill')
+  // Old links: the Toolbox page is Skills now; the Workers page is gone, its workers open over the Assistant.
+  let ok = S.tab === r.tab || (r.tab === 'toolbox' && S.tab === 'skill') || (r.tab === 'workers' && S.tab === 'assistant')
   if (ok && r.tab === 'playground' && r.tabArgs[0]) ok = await window.reopenPlaygroundTest?.(r.tabArgs[0]) === true
   if (ok) ok = await reopenPages(r.pages)
   if (ok) return

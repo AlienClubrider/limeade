@@ -36,7 +36,7 @@ export interface Options {
 
 const unquote = (s: string) => s.trim().replace(/^(["'])(.*)\1$/, '$2')
 
-/** One step as written: `open worker "Refresh keeps"`, `tap Checks`, `expect url #/workers`, `shot workers`. */
+/** One step as written: `open worker "Refresh keeps"`, `tap Checks`, `expect url #/monitors`, `shot workers`. */
 export function parseStep(line: string): Step {
   const s = line.trim()
   const m = /^(\S+)\s*(.*)$/.exec(s)
@@ -60,7 +60,7 @@ export function parseStep(line: string): Step {
       if (rest) throw new UsageError(`${op} takes nothing after it`)
       return { op }
     case 'goto':
-      if (!rest) throw new UsageError('goto needs a hash (#/workers) or a path (/?tab=monitors)')
+      if (!rest) throw new UsageError('goto needs a hash (#/monitors) or a path (/?tab=monitors)')
       return { op, to: rest }
     case 'expect': {
       if (rest === 'playing') return { op: 'playing' }

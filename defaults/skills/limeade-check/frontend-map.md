@@ -9,14 +9,14 @@ tested in test/; the others draw. Styles are all in public/styles.css (sections 
 - live updates (the event stream from the hub), Assistant (its thread), composer
 - sheets and dialogs (`sheet`), local models (`openLocalModels`)
 - pages: `openPage(build, { route })`, `pageBar`, `closePage`, `closeAllPages`, `setPageRoute`, `syncRoute`
-- Chat (`openChat`), Workers (`loadWorkers`, `openWorker` opens its chat, `workerChatActions` its … menu, `openWorkerReports`), Monitors (`openMonitor`, `openRun`)
+- Chat (`openChat`), Workers (no page: `loadWorkers`, the top bar's `workersButton` opens the `openRunning` sheet, `openWorker` opens its chat, `workerChatActions` its … menu, `openWorkerReports`), Monitors (`openMonitor`, `openRun`)
 - Toolbox: MCP / Skills / Roles (`openTool`), a role's runtimes and models; the built-in router role (`openRouterRole`)
 - Settings (`openSettings`, the Debug card), Settings › Runtimes (install, sign in, the agent registry)
 - tabs and top bar (`setTab`), the bell (`openBell`, `openItem`), the left drawer
 - coming back after a reload: `REOPEN` (one entry per page kind) and `restoreRoute`
 
 ## The other files
-- route.js: the URL hash ⇄ what's on screen (`#/workers/worker:w1/worker-reports:w1`: worker w1's chat, its reports over it)
+- route.js: the URL hash ⇄ what's on screen (`#/assistant/worker:w1/worker-reports:w1`: worker w1's chat over the Assistant, its reports over it; an old `#/workers/…` link opens over the Assistant)
 - insights.js: the Insights page, its Boards / Traces / Experiments tabs, boards; board-view.js: a panel's numbers
 - insights-traces.js: the traces list, a trace (`openTrace`, its Timeline / Checks / Details tabs), a span's sheet; trace-view.js: its pure parts
 - insights-checks.js: a job's Checks tab, the judge, a check's page, Settings › Debug › Checks and judge

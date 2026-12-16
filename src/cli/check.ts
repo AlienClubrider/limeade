@@ -1,5 +1,5 @@
 // `limeade check`: proves a change to Limeade's web app in a real (headless) browser in seconds, with no
-// browser code to write. Steps like `open worker`, `reload`, `back`, `expect url #/workers`, `shot name`;
+// browser code to write. Steps like `open worker`, `reload`, `back`, `expect url #/monitors`, `shot name`;
 // PASS/FAIL per step, page errors, exit 1 on any failure. Read-only: the hub gets reads only (check-steps.ts).
 // $LIMEADE_HUB (default http://127.0.0.1:8797); key in $LIMEADE_CONFIG/key. Needs Playwright with Chromium
 // installed somewhere Node can find it (this folder, your home folder, or $LIMEADE_PLAYWRIGHT).
@@ -26,7 +26,7 @@ Steps:
   tap <text>|css=<sel>   tap a button, tab, row or link by its text
   reload                 reload, and check the same page (URL and open pages) comes back
   back | forward         the browser's Back / Forward
-  goto <#hash|/path>     load that address fresh (e.g. goto #/workers/worker:gone)
+  goto <#hash|/path>     load that address fresh (e.g. goto #/monitors/monitor:gone)
   expect <text>          that text shows;   expect not <text>;   expect url <part>;   expect not url <part>
   shot <name>            a screenshot, <out>/<name>.png
   wait <ms>
@@ -166,10 +166,16 @@ async function traceTab(r: Run, text: string | undefined, label: string) {
 /** How to reach each page from anywhere. Selectors live here and nowhere else. */
 const MAP: Record<PageName, (r: Run, text?: string) => Promise<void>> = {
   assistant: (r) => tab(r, 'assistant', 'assistant', 'Assistant'),
-  workers: (r) => tab(r, 'workers', 'workers', 'Workers'),
+  // The Assistant's top-bar workers icon: its sheet lists the running workers.
+  async workers(r) {
+    if (await r.page.locator('#running-list').isVisible()) return // already open
+    await MAP.assistant(r)
+    await r.page.locator('#workers-btn').click()
+    await r.page.waitForSelector('#running-list', { timeout: r.o.timeout })
+  },
   async worker(r, text) {
     await MAP.workers(r)
-    await pickRow(r, '#view-workers .row-item', text, 'worker')
+    await pickRow(r, '#running-list .worker-run', text, 'running worker')
     await waitHash(r, /\/worker:/, 'the worker')
   },
   // Tapping a worker opens its chat; this one also waits for the chat to be on screen.

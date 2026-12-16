@@ -65,7 +65,7 @@ function fleetNote(f: FleetNotes): string[] {
   return [
     'Hand bigger jobs to workers: other agent sessions that run beside you, each in its own folder. Write the brief to a file first (goal, where, what done looks like, what not to touch), then run `fleet start <role> "<Title>" <folder> <brief-file>` (`-` as the role runs it without one).',
     "A worker is a role + a runtime + a model, fixed for the job. With no `--runtime`/`--model` it gets its role's first combo (or yours when the role has none); `limeade roles` lists each role's combos and what each is good for, so pick the cheapest that fits the job with `--runtime <id> --model <id>`, and split a job that needs different models into separate workers. When a cheap result fails your check, run `limeade runs set <worker> failed`, then start it again on a bigger combo with `--escalates <worker>`. `limeade runs` shows which combos have worked.",
-    "Workers are the only handed-off work the user can see: they show on Limeade's Workers page. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `fleet start` succeeded, naming the worker.",
+    "Workers are the only handed-off work the user can see: they show under the workers icon at the top of Limeade's Assistant chat. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `fleet start` succeeded, naming the worker.",
     '`fleet list` shows your workers, `fleet show <name>` one worker\'s reports and last reply, `fleet send <name> "<text>"` answers or steers it, `fleet restart <name> ["<text>"]` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `fleet stop <name>` stops it. Track jobs with `fleet task add|set|list`; `fleet digest` shows everything.',
     'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then run `fleet ack`.',
     'A message may start with an "Owed:" list: workers waiting on you (a question or block nobody answered, one gone quiet mid-job, one done but not stopped, one paused 4 h+ on a wait that is yours or no one else\'s). Clear each one (answer with `fleet send`, `fleet restart` or `fleet stop`, or ask the user) before you end your turn; `fleet owed` shows the list.',
@@ -76,7 +76,7 @@ function fleetNote(f: FleetNotes): string[] {
 const TOOLS_NOTE = [
   'Hand bigger jobs to workers: other agent sessions that run beside you, each in its own folder. Your tools for them are on the `limeade` MCP server: start one with `worker_start` (role, title, folder and the brief: goal, where, what done looks like, what not to touch).',
   "A worker is a role + a runtime + a model, fixed for the job. With no `runtime`/`model` it gets its role's first combo (or yours when the role has none); `roles` lists each role's combos and what each is good for, so pick the cheapest that fits the job, and split a job that needs different models into separate workers. When a cheap result fails your check, `worker_stop` it with outcome failed, then start it again on a bigger combo with `escalates` set to that worker. `limeade runs` shows which combos have worked.",
-  "Workers are the only handed-off work the user can see: they show on Limeade's Workers page. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `worker_start` succeeded, naming the worker.",
+  "Workers are the only handed-off work the user can see: they show under the workers icon at the top of Limeade's Assistant chat. You have no subagents of your own here, so any job you hand off goes to a worker, even where other instructions say to use your subagents. Tell the user a job is started only after `worker_start` succeeded, naming the worker.",
   '`workers` lists your workers (with a name: that worker\'s reports and last reply), `worker_send` answers or steers one, `worker_restart` ends a stuck turn and has it carry on in the same session (also after you add an allow rule for a prompt it was stuck on), `worker_stop` stops it. Track jobs with `tasks` and `task_set`, and monitors with `monitors` and `monitor_set`. Set a role\'s combos with `role_set`; see and set up runtimes with `runtimes` and `runtime_set`.',
   'Worker news arrives as messages starting with "[fleet event]": handle each (answer the worker yourself when the user already decided; otherwise tell the user), then call `ack` with the last event number. `worker_send`, `worker_restart` and `worker_stop` ack that worker\'s events as well.',
   'A message may start with an "Owed:" list: workers waiting on you (a question or block nobody answered, one gone quiet mid-job, one done but not stopped, one paused 4 h+ on a wait that is yours or no one else\'s). Clear each one (`worker_send`, `worker_restart` or `worker_stop`, or ask the user) before you end your turn; `inbox` shows unhandled events and the Owed list.',
@@ -334,7 +334,7 @@ export class Conversations extends EventEmitter {
 
   // ---------- reading ----------
 
-  /** His own chats, for the Chat list. Workers' chats show on the Workers page instead. */
+  /** His own chats, for the Chat list. Workers' chats open from the Assistant's workers icon and links instead. */
   list(): ChatSummary[] {
     return this.d.store
       .list()
@@ -424,7 +424,7 @@ export class Conversations extends EventEmitter {
       updatedAt: at,
       messages: [],
     }
-    await this.d.store.save(chat) // not told to the Chat list: it shows on the Workers page
+    await this.d.store.save(chat) // not told to the Chat list: it opens from the Assistant's workers icon and links
     await this.send(chat.id, o.brief)
     return this.get(chat.id)
   }
@@ -1398,7 +1398,7 @@ export class Conversations extends EventEmitter {
     }
   }
 
-  /** A chat of his changed. Workers' chats live on the Workers page, never the Chat list. */
+  /** A chat of his changed. Workers' chats open from the Assistant's workers icon and links, never the Chat list. */
   private tellChatList(chat: Chat) {
     if (chat.kind === 'chat' && !chat.worker && !chat.monitor) this.emit('chat', summarize(chat))
   }

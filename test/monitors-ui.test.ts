@@ -60,10 +60,11 @@ test('monitor page: what it does, then Run now / Pause, then a closed Details (b
   assert.match(app, /m\.description \? h\('div', \{ class: 'desc one' \}/) // the list shows it too
 })
 
-test('monitors page: in the drawer right below Workers, served, live; each monitor a thread he can reply in', () => {
+test('monitors page: in the drawer right below the Assistant, served, live; each monitor a thread he can reply in', () => {
   const html = read('index.html')
   const tabs = [...html.matchAll(/data-tab="([a-z]+)"/g)].map((m) => m[1])
-  assert.equal(tabs[tabs.indexOf('workers') + 1], 'monitors')
+  assert.equal(tabs[tabs.indexOf('assistant') + 1], 'monitors')
+  assert.ok(!tabs.includes('workers')) // the Workers page is gone: running workers open from the top bar's icon
   assert.match(html, /<section id="view-monitors"/)
   assert.ok(isWebFile('/monitors.js'))
   assert.ok(isWebFile('/monitors.0123456789.js'))

@@ -14,8 +14,8 @@ The shield chip sets when an agent asks you first; approvals show as cards and n
 
 ## Workers
 
-A worker is an agent started for one job. The **Workers** page shows each one's last report;
-tap one for its chat. Its **…** menu has reports, proof, Trace, **Stop worker**.
+A worker is an agent for one job. The top-right workers icon lists
+the running ones; tap one for its chat. Its **…** menu has reports, proof, Trace, **Stop worker**.
 
 A worker ends with `done` and proof: what changed, the checks it ran, proof files and what it didn't check.
 Limeade checks it first (files exist, are the worker's, are new; `rerun` checks run again) and

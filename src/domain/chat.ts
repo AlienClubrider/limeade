@@ -90,7 +90,7 @@ export interface WorkerInfo {
   persona?: string
   /** The Assistant started it (not the router on his own words): only its result, failure or an ask marked for him reaches his chat. */
   byAssistant?: boolean
-  /** Stopped from the Workers page or by the Assistant: off the list, kept as a chat. */
+  /** Stopped from its chat or by the Assistant: off the list, kept as a chat. */
   stopped?: boolean
   /** When the Assistant last sent it a message or restarted it (ISO), for the owed list. */
   toldAt?: string
