@@ -621,3 +621,40 @@ test('assistant-first: "also write X into a new file" while another job waits on
   assert.equal(routeAssistantFirst('And make work/colors.json, a JSON array of colour names.', waiting)?.route.kind, 'new')
   assert.equal(routeAssistantFirst('Howdy.', waiting), null)
 })
+
+test('relayed replies link each file by its full path, and a folder becomes links to its files (live, 1.14.2)', async () => {
+  const { linkPaths, pathsIn } = await import('../src/domain/router.ts')
+  const home = '/Users/ann'
+  const text = 'Ready for review: ~/shared/mockups/top-icon/ (two options).'
+  assert.deepEqual(pathsIn(text, home), ['/Users/ann/shared/mockups/top-icon/'])
+  const folders = new Map([['/Users/ann/shared/mockups/top-icon', ['.DS_Store', 'option-a.html', 'option-b.png']]])
+  assert.equal(linkPaths(text, home, folders), 'Ready for review: [option-a.html](/Users/ann/shared/mockups/top-icon/option-a.html), [option-b.png](/Users/ann/shared/mockups/top-icon/option-b.png) (two options).')
+  assert.equal(linkPaths('Saved `~/notes/plan.md`.', home, new Map()), 'Saved [plan.md](/Users/ann/notes/plan.md).')
+  // Links already there stay as they are.
+  const linked = 'See [plan](/Users/ann/notes/plan.md).'
+  assert.equal(linkPaths(linked, home, new Map()), linked)
+})
+
+test('router: a relayed reply that names a folder reaches him as links to its files', async () => {
+  const replies: string[] = []
+  const router = new AssistantRouter({
+    workerChats: () => [], sendTo: async () => {}, say: async () => {}, roles: async () => [], folder: () => '/tmp', logFile: null,
+    startWorker: async () => ({ slug: 'x' }), classify: async () => '', home: '/Users/ann',
+    listFolder: async (p) => (p === '/Users/ann/mock' ? ['a.html'] : null),
+    reply: async (_job, text) => void replies.push(text),
+  })
+  await router.mirror({ id: 'w', title: 'J', worker: { slug: 'w' }, messages: [] } as unknown as ChatState, { id: 'r', at: '', role: 'assistant', source: 'chat', text: 'Mock-up ready: ~/mock/' })
+  assert.deepEqual(replies, ['Mock-up ready: [a.html](/Users/ann/mock/a.html)'])
+})
+
+test('relayed replies: /tmp paths are linked too, and URLs are left alone', async () => {
+  const { linkPaths } = await import('../src/domain/router.ts')
+  assert.equal(linkPaths('Done: /tmp/x/work/out.txt', '/Users/ann', new Map()), 'Done: [out.txt](/tmp/x/work/out.txt)')
+  assert.equal(linkPaths('See https://example.com/Users/ann/a.html', '/Users/ann', new Map()), 'See https://example.com/Users/ann/a.html')
+})
+
+test('assistant-first: "In <folder>, add …" is new work (qwen, busy-day B)', async () => {
+  const { routeAssistantFirst } = await import('../src/domain/router.ts')
+  assert.equal(routeAssistantFirst('In /tmp/x/work/inventory, add a low-stock report: a script that lists items under 5.', [])?.route.kind, 'new')
+  assert.equal(routeAssistantFirst('In shop, add discount codes', [])?.route.kind, 'new')
+})

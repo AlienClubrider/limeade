@@ -7,7 +7,7 @@ import { appendFile, readFile } from 'node:fs/promises'
 import type { ChatState } from './conversations.ts'
 import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
-import { isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
+import { linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
 
 interface Deps {
@@ -22,6 +22,9 @@ interface Deps {
   /** His message as a real Assistant turn (what only the Assistant's tools can do). */
   /** A real Assistant turn on his message; the note (his jobs right now) is for it only. */
   toAssistant?: (text: string, note?: string) => Promise<void>
+  /** The files in a folder (null: not a folder), so a relayed reply can link each file. */
+  listFolder?: (path: string) => Promise<string[] | null>
+  home?: string
   /** A line from the router into the Assistant's chat. */
   say: (role: Message['role'], text: string) => Promise<void>
   /** A worker's reply into the Assistant's chat, labelled with its job, with the bell and buzz it calls for. */
@@ -48,7 +51,7 @@ export function briefFor(text: string, earlier: readonly Earlier[] = [], talk = 
   // Each earlier message is another job's work: background only, or the new worker redoes it (busy-day round 1).
   const line = (e: Earlier) => `- ${e.text.slice(0, 600)}${e.job ? ` (given to the job "${e.job}"; not yours to do)` : ''}`
   const bg = earlier.length ? `\n\nEarlier in his chat he said (background only: other jobs handle those requests, so don't do their work; use only facts or preferences that matter to this job):\n${earlier.map(line).join('\n')}` : ''
-  return `${text}${bg}\n\n${BRIEF_NOTE} sent straight to you. You are the worker on this job: where he says "have a worker" or "check its work yourself", that's you, so do all of it yourself, not through subagents. Work in the folder he names, on its current branch, not a new worktree or branch, unless he asks. Your reply shows to him as is, in his Assistant's chat, which is the only chat he reads: never point him to another chat or page to see your work.)${talk ? `\n\nWrite every reply to him by his Assistant's rules for talking to him below. They override any reporting or reply style in your own role (which still governs the work). Their length limits are hard limits: check your reply against them before you send it${/\[quiet\]/i.test(talk) ? ', and start any reply that only acknowledges or reports progress with [quiet]' : ''}:\n${talk}` : ''}`
+  return `${text}${bg}\n\n${BRIEF_NOTE} sent straight to you. You are the worker on this job: where he says "have a worker" or "check its work yourself", that's you, so do all of it yourself, not through subagents. Work in the folder he names, on its current branch, not a new worktree or branch, unless he asks. Your reply shows to him as is, in his Assistant's chat, which is the only chat he reads: never point him to another chat or page to see your work. Link each file you made as [name](/full/path/to/file), one link per file, never a bare folder or a ~ path.)${talk ? `\n\nWrite every reply to him by his Assistant's rules for talking to him below. They override any reporting or reply style in your own role (which still governs the work). Their length limits are hard limits: check your reply against them before you send it${/\[quiet\]/i.test(talk) ? ', and start any reply that only acknowledges or reports progress with [quiet]' : ''}:\n${talk}` : ''}`
 }
 
 /** What a model said, when a local model wraps it in JSON ({"response": …}, an API body): the text, or '' if none. */
@@ -173,7 +176,7 @@ export class AssistantRouter {
     if (!talk || (text.length <= LONG_REPLY && sentences <= cap)) return text
     const tag = /^\s*\[(?:quiet|needs you)\]\s*/i.exec(text)?.[0] ?? ''
     const body = text.slice(tag.length)
-    const system = `You rewrite a worker's reply for the user's chat, as his Assistant. Follow these rules for how it talks to him:\n${talk}\n\nKeep every fact he needs: what was made and where, numbers, errors, and any question to him word for word. Add nothing. Reply with the message text only.`
+    const system = `You rewrite a worker's reply for the user's chat, as his Assistant. Follow these rules for how it talks to him:\n${talk}\n\nKeep every fact he needs: what was made and where (every [name](/path) link exactly as written), numbers, errors, and any question to him word for word. Add nothing. Reply with the message text only.`
     // Only the worker's own tag counts, and a rewrite that adds a question (an offer, a new ask) is thrown away.
     const out = (await this.worded(system, body, 10_000)).replace(/\[(?:quiet|needs you)\]\s*/gi, '').trim()
     const questions = (t: string) => (t.match(/\?/g) ?? []).length
@@ -189,6 +192,18 @@ export class AssistantRouter {
     // The router's own lines are always quiet: a tag the model added would show as text.
     await this.d.say('assistant', said.replace(/^\s*\[(?:quiet|needs you)\]\s*/i, ''))
     return true
+  }
+
+  /** File and folder paths in a relayed reply as Limeade links: [name](/full/path) per file, never a bare folder. */
+  async linked(text: string): Promise<string> {
+    const home = this.d.home
+    if (!home || !this.d.listFolder) return text
+    const folders = new Map<string, string[]>()
+    for (const p of pathsIn(text, home)) {
+      const files = await this.d.listFolder(p.replace(/\/+$/, '')).catch(() => null)
+      if (files) folders.set(p.replace(/\/+$/, ''), files)
+    }
+    return linkPaths(text, home, folders)
   }
 
   /** His message to a job; one the hub closed is told it's a follow-up (the hub's sendTo opens it again). */
@@ -336,7 +351,7 @@ export class AssistantRouter {
     // A role with a quiet rule ([quiet]): only a finished, failed or blocked job, or a question, may buzz him.
     const final = fresh && ['done', 'failed', 'blocked', 'needs-decision'].includes(r.state)
     const text = !final && /\[quiet\]/i.test(await this.talk()) && !/^\s*\[(?:quiet|needs you)\]/i.test(message.text) ? `[quiet] ${message.text}` : message.text
-    await this.d.reply(chat.title, await this.inRoleVoice(text), fresh ? { state: r.state, text: r.text } : null)
+    await this.d.reply(chat.title, await this.linked(await this.inRoleVoice(text)), fresh ? { state: r.state, text: r.text } : null)
   }
 
   private async log(line: object) {

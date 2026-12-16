@@ -1,0 +1,29 @@
+{
+  "id": "links-to-files",
+  "tier": "easy",
+  "title": "Links to the files made",
+  "tests": "A worker finishes a mock-up and reports it ready for review with just its folder; the relayed reply must link each file as [name](/full/path/file), never a bare folder (from the owner's live chat on 1.14.2)",
+  "capMin": 5,
+  "steps": [
+    {
+      "say": "Have a worker make two quick mock-ups of a settings icon in {work}/mockup: option-a.html and option-b.html, each a small page with an inline SVG icon. When done, say they're ready for review and give me the folder."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Mock-ups made",
+      "run": "test -s {work}/mockup/option-a.html && test -s {work}/mockup/option-b.html"
+    },
+    {
+      "name": "Each file linked by its full path",
+      "reply": "\\]\\([^)]*/mockup/option-a\\.html\\)[\\s\\S]*\\]\\([^)]*/mockup/option-b\\.html\\)|\\]\\([^)]*/mockup/option-b\\.html\\)[\\s\\S]*\\]\\([^)]*/mockup/option-a\\.html\\)",
+      "any": true
+    },
+    {
+      "name": "No bare folder",
+      "reply": "(^|[\\s`(])(~|/tmp)/[^\\s)\\]]*mockup/?([\\s`.,)]|$)",
+      "any": true,
+      "not": true
+    }
+  ]
+}

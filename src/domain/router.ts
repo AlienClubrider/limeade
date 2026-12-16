@@ -211,7 +211,7 @@ export function waitingJobs(jobs: readonly RouterJob[]): RouterJob[] {
 }
 
 /** A request for new work, by its first word ("make it bigger" is a change to a job going: not new). */
-const WORK = /^\s*(?:(?:please|now|ok|okay)[,]?\s+)*(?:have (?:a|the) worker|get (?:a|the) worker|run|make|write|build|create|convert|turn|draft|set up|setup|fix|research|generate|install|deploy|find|look up|summari[sz]e|translate|design|refactor|migrate|rename|export|scrape|download|compare|analy[sz]e)\b(?!\s+(?:it|them|that|this|those|these|the same|sure)\b)/i
+const WORK = /^\s*(?:(?:please|now|ok|okay)[,]?\s+)*(?:in\s+\S+[,:]\s+(?:add|update|change|remove|move|rename|run|make|write|build|create|fix)\b|have (?:a|the) worker|get (?:a|the) worker|run|make|write|build|create|convert|turn|draft|set up|setup|fix|research|generate|install|deploy|find|look up|summari[sz]e|translate|design|refactor|migrate|rename|export|scrape|download|compare|analy[sz]e)\b(?!\s+(?:it|them|that|this|those|these|the same|sure)\b)/i
 
 /** Said to the Assistant itself: "you run the auth login", "also you need to check…", "your…". */
 const TO_YOU = /^\s*(?:(?:ok|okay|so|also|and|but|again|well)[,]?\s+)*(?:you|you're|youre|your|yours)\b/i
@@ -303,4 +303,37 @@ export function readAlreadyAnswered(answer: string): string | null {
   } catch {
     return null
   }
+}
+
+/** A path in a reply: ~/…, /home/…, /tmp/… and the like, bare or in backticks, not already a link target. */
+const PATH = /(?<![\w:/.])`?((?:~|\/(?:home|Users|tmp|srv|mnt|data|opt)\/[\w.-]+)\/[^\s`'"<>()[\]]*)`?/g
+
+/** The paths a reply mentions (~ expanded), to look up which are folders. */
+export function pathsIn(text: string, home: string): string[] {
+  return [...text.matchAll(PATH)].filter((m) => !/\]\($/.test(text.slice(0, m.index))).map((m) => expandPath(m[1]!, home))
+}
+
+function expandPath(p: string, home: string): string {
+  return (p.startsWith('~') ? home + p.slice(1) : p).replace(/[.,:;!?]+$/, '')
+}
+
+/**
+ * Limeade opens files from a link with the full path, never a bare folder: each file path becomes [name](/full/path)
+ * and each folder the links to the files in it (from `folders`: folder path → its files' names).
+ */
+export function linkPaths(text: string, home: string, folders: ReadonlyMap<string, readonly string[]>): string {
+  return text.replace(PATH, (whole, raw: string, at: number) => {
+    if (/\]\($/.test(text.slice(0, at))) return whole
+    const trail = /[.,:;!?]+$/.exec(raw)?.[0] ?? ''
+    const full = expandPath(raw, home).replace(/\/+$/, '')
+    const files = folders.get(full) ?? folders.get(`${full}/`)
+    if (files) {
+      const visible = files.filter((f) => !f.startsWith('.'))
+      const shown = visible.slice(0, 8)
+      if (!shown.length) return whole
+      return shown.map((f) => `[${f}](${full}/${f})`).join(', ') + (visible.length > shown.length ? ` (and ${visible.length - shown.length} more in ${full})` : '') + trail
+    }
+    const name = full.split('/').pop()!
+    return /\.[\w]{1,6}$/.test(name) ? `[${name}](${full})${trail}` : whole
+  })
 }

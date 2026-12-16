@@ -26,6 +26,8 @@ const HOME = homedir()
 const MAC = platform() === 'darwin'
 const LABEL = 'com.limeade.hub'
 const UNIT = 'limeade.service'
+/** The unit the running hub is under (the hub sets it for the agents it starts; set it yourself for a renamed unit). */
+const SERVICE = process.env.LIMEADE_SERVICE?.trim() || UNIT
 const xdg = (name, fallback) => process.env[name] || join(HOME, fallback)
 const APP = join(xdg('XDG_DATA_HOME', '.local/share'), 'limeade', 'app')
 const CONFIG = join(xdg('XDG_CONFIG_HOME', '.config'), 'limeade')
@@ -168,6 +170,7 @@ WantedBy=default.target
 const uid = () => process.getuid?.() ?? 0
 
 function serviceStart() {
+  if (!MAC && SERVICE !== UNIT) return void run('systemctl', ['--user', 'start', SERVICE], { quiet: true })
   if (MAC) {
     run('launchctl', ['bootout', `gui/${uid()}/${LABEL}`], { ok: true, quiet: true })
     run('launchctl', ['bootstrap', `gui/${uid()}`, PLIST], { quiet: true })
@@ -181,11 +184,12 @@ function serviceStart() {
 
 function serviceRestart() {
   if (MAC) run('launchctl', ['kickstart', '-k', `gui/${uid()}/${LABEL}`], { quiet: true })
-  else run('systemctl', ['--user', 'restart', UNIT], { quiet: true })
+  else run('systemctl', ['--user', 'restart', SERVICE], { quiet: true })
 }
 
 function serviceStop() {
   if (MAC) run('launchctl', ['bootout', `gui/${uid()}/${LABEL}`], { ok: true, quiet: true })
+  else if (SERVICE !== UNIT) run('systemctl', ['--user', 'stop', SERVICE], { ok: true, quiet: true })
   else run('systemctl', ['--user', 'disable', '--now', UNIT], { ok: true, quiet: true })
 }
 
@@ -362,7 +366,7 @@ switch (cmd) {
   case 'status': {
     const ok = await up(1500)
     say(ok ? `Limeade is running: ${url()}` : 'Limeade is not answering.')
-    if (!MAC) run('systemctl', ['--user', '--no-pager', 'status', UNIT], { ok: true })
+    if (!MAC) run('systemctl', ['--user', '--no-pager', 'status', SERVICE], { ok: true })
     process.exit(ok ? 0 : 1)
   }
   case 'restart':
@@ -379,7 +383,7 @@ switch (cmd) {
     break
   case 'logs':
     if (MAC) run('tail', ['-n', '200', '-f', LOG], { ok: true })
-    else run('journalctl', ['--user', '-u', UNIT, '-n', '200', '-f'], { ok: true })
+    else run('journalctl', ['--user', '-u', SERVICE, '-n', '200', '-f'], { ok: true })
     break
   case 'open':
     if (!openBrowser()) say(url())

@@ -104,6 +104,19 @@ applyEnvFiles(process.env, process.execArgv, (path) => {
   }
 })
 const env = process.env
+// The unit this hub runs under (limeade.service, or a renamed one), so `limeade restart` from its agents reaches it.
+// Only when systemd started it directly: a hub started by something else in that unit (an eval's throwaway hub) isn't it.
+if (!env.LIMEADE_SERVICE) {
+  const read = (path: string) => {
+    try {
+      return readFileSync(path, 'utf8')
+    } catch {
+      return ''
+    }
+  }
+  const unit = /\/([\w@.-]+\.service)\s*$/m.exec(read('/proc/self/cgroup'))?.[1]
+  if (unit && read(`/proc/${process.ppid}/comm`).trim() === 'systemd') env.LIMEADE_SERVICE = unit
+}
 const home = homedir()
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 // All wiring comes from the environment (src/config.ts): defaults for a fresh computer, a server's own setup in its unit.
@@ -608,6 +621,11 @@ if (workers instanceof HubWorkers) {
       say: (role, text) => conversations.routerSay(role, text),
       reply: (job, text, report) => conversations.routerReply(job, text, report),
       toAssistant: (text, note) => conversations.routerToAssistant(text, note),
+      home: homedir(),
+      listFolder: async (p) => {
+        const { readdir, stat } = await import('node:fs/promises')
+        return (await stat(p).catch(() => null))?.isDirectory() ? (await readdir(p, { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name).sort() : null
+      },
       // The Assistant runs on Claude Code: its copy is the one he edits, so its talk rules win over a stale Codex copy.
       assistantRole: () => shared.instructions('assistant', 'claude'),
       // ROUTER_MODEL: a Claude model (sonnet by default) or local:<ollama tag>, e.g. local:qwen3.8:27b.
