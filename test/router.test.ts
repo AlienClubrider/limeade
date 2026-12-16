@@ -606,6 +606,26 @@ test('assistant-first: a plain request for work starts a worker at once (so the 
   assert.equal(routeAssistantFirst('Run it again?', two), null)
 })
 
+test('assistant-first: a bigger piece of work (an app, a feature, several parts) goes to the Assistant to plan, so it can split it', async () => {
+  const { routeAssistantFirst, opensAnswerPrompt } = await import('../src/domain/router.ts')
+  for (const m of [
+    'In /tmp/x/work, add two features to cli.js in parallel, each by its own worker on its own branch: (1) a --upper flag, (2) a --count flag.',
+    'In /tmp/x/work/site, make two separate pages at the same time, one worker each: about.html and contact.html.',
+    'Build me a recipe app with search, favourites and a shopping list',
+    'Build a unit converter in /tmp/x/work/convert with lengths, weights and temperatures.',
+    'Build me a reading-list tool in /tmp/x/books with a store (store.js: add and list), a CSV import (import.js) and a command line (cli.js).',
+    'Run this in /tmp/x/work as two stages, a new worker for each, one after the other.',
+  ]) assert.deepEqual(routeAssistantFirst(m, []), { route: { kind: 'assistant' }, reason: 'rule:planned' }, m)
+  // Clearly small, single-step work still starts one worker at once.
+  for (const m of ['Make a file hello.txt that says hi', 'Fix the typo in README.md', 'Have a worker make two quick mock-ups of a settings icon in /tmp/x/mockup']) {
+    assert.equal(routeAssistantFirst(m, [])?.reason, 'rule:work', m)
+  }
+  // While a job waits on his answer, "yes, do them in parallel" answers it: the classifier's call, not a plan.
+  assert.equal(routeAssistantFirst('yes, do them in parallel', [job({ chatId: 'g', lastReply: 'Should I do the two pages one after the other?' })]), null)
+  // The classifier is told the same.
+  assert.match(opensAnswerPrompt('x', []).system, /bigger piece of work[^"]*"assistant": true/)
+})
+
 test('assistant-first: "also <work>" on new files starts a job; "what\'s running?" is answered at once from the reports', async () => {
   const { routeAssistantFirst } = await import('../src/domain/router.ts')
   const greet = [job({ chatId: 'g', title: 'Write greet.js', said: ['Write work/greet.js exporting greet(name)'], busy: true })]

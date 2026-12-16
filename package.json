@@ -1,7 +1,7 @@
 {
   "name": "limeade",
   "private": true,
-  "version": "1.20.1",
+  "version": "1.20.2",
   "type": "module",
   "description": "An agent control plane on your own computer: your assistant, its workers and your chats with Claude Code, Codex, other ACP runtimes and local models, in the browser",
   "bin": {

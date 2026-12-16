@@ -1277,9 +1277,11 @@ export class Conversations extends EventEmitter {
     const unquiet = readQuiet(dropDirectives(parts.reply))
     const read = isAssistant ? readNeeds(unquiet.text) : { text: unquiet.text, needs: null }
     const { needs } = read
-    // Router mode: a turn woken only by workers' reports he already read in this chat (their labelled replies)
-    // doesn't buzz him again unless it marks [needs you].
-    const echo = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported')
+    // Router mode: a turn woken only by reports from his own jobs (the router started them), which he already read in
+    // this chat as their labelled replies, doesn't buzz him again unless it marks [needs you]. News from a job the
+    // Assistant started reached him quiet, so its reply on it (the outcome of its split) follows its own rules.
+    const byAssistant = new Set(this.workerChats().filter((c) => c.worker?.byAssistant).map((c) => c.worker!.slug))
+    const echo = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported' && !byAssistant.has(e.slug))
     // (Its question would be the worker's, asked already: only an explicit [needs you] buzzes.)
     const quiet = unquiet.quiet || (echo && needs !== 'look')
     // A monitor's thread: a last-line SUMMARY:/NEEDS-YOU:/FAILED: is for the hub, not him.
@@ -1546,5 +1548,5 @@ export function routedSince(messages: readonly Message[], max = 30): string {
   const lines = messages.slice(lastOwn + 1)
     .filter((m) => (m.role === 'user' || (m.role === 'assistant' && m.source === 'system')) && m.text.trim())
     .map((m) => `- ${m.role === 'user' ? 'He' : 'Router'}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 300)}`)
-  return lines.length ? `Since your last turn, in your chat (the router sent his messages straight to workers; for context, nothing to answer). He has already read these, workers' replies included: don't repeat or re-ask them; say only what's new, by your rules on when to stay quiet:\n${lines.slice(-max).join('\n')}` : ''
+  return lines.length ? `Since your last turn, in your chat (the router sent his messages straight to workers; for context, nothing to answer). He has already read these, workers' replies included: don't repeat or re-ask them; say only what's new, by your rules on when to stay quiet. While parts of your own split are still running, one short [quiet] line; once they come together, the outcome in a sentence or two:\n${lines.slice(-max).join('\n')}` : ''
 }

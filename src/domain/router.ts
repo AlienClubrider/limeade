@@ -227,6 +227,13 @@ export function showsToHim(ownJob: boolean, report: { state: string; text: strin
 /** A request for new work, by its first word ("make it bigger" is a change to a job going: not new). */
 const WORK = /^\s*(?:(?:please|now|ok|okay)[,]?\s+)*(?:in\s+\S+[,:]\s+(?:add|update|change|remove|move|rename|run|make|write|build|create|fix)\b|have (?:a|the) worker|get (?:a|the) worker|run|make|write|build|create|convert|turn|draft|set up|setup|fix|research|generate|install|deploy|find|look up|summari[sz]e|translate|design|refactor|migrate|rename|export|scrape|download|compare|analy[sz]e)\b(?!\s+(?:it|them|that|this|those|these|the same|sure)\b)/i
 
+/**
+ * A bigger piece of work, the Assistant's to plan (one worker, or parts in parallel plus one to merge them): he asks
+ * for parallel work or several workers, names several parts ("two features", "(1) … (2) …"), or asks for an app or
+ * a feature ("build X with a, b and c").
+ */
+const PLANNED = /\b(?:in parallel|at the same time|simultaneously|side by side|split (?:it|this|that|the work)|(?:one|a|a new|its own|their own) worker (?:each|for each|per)|(?:its|their) own (?:worker|branch)|(?:several|multiple|separate|two|three|four|five|\d+) (?:[\w-]+ )?workers|(?:two|three|four|five|six|several|multiple) (?:new |separate |more |small )?(?:features|pages|screens|parts|pieces|modules|components|endpoints|services|apps)|(?:build|make|create|write|start)\s+(?:me\s+|us\s+)?(?:a|an)\s+(?:new\s+)?(?:[\w-]+\s+){0,3}?(?:app|application|website|web ?app|site|feature|service|api|backend|dashboard|game|platform)\b|(?:build|make|create)\b(?:[^.?!]|\.(?=\w))*\bwith\b(?:[^.?!]|\.(?=\w))*,(?:[^.?!]|\.(?=\w))*\band\b)|\(1\)[\s\S]*\(2\)|(?:^|\s)1\)\s[\s\S]*\s2\)\s/i
+
 /** Said to the Assistant itself: "you run the auth login", "also you need to check…", "your…". */
 const TO_YOU = /^\s*(?:(?:ok|okay|so|also|and|but|again|well)[,]?\s+)*(?:you|you're|youre|your|yours)\b/i
 
@@ -236,8 +243,9 @@ const TELL = /^\s*(?:tell|ask)\s+(?:the\s+)?(.{2,60}?)(?:\s+(?:job|worker|one))?
 /**
  * Assistant-first routing: the Assistant answers by default. A worker gets his message only when he names its job
  * ("for the CSV job: …", "tell contacts to …", "that was for X"), pastes a code it asked for, or (asked separately)
- * clearly answers its open question; a request for new work starts a new worker (so the Assistant
- * never runs long work in its own turn and stays free to answer). Small talk is answered at once. Null: the classifier.
+ * clearly answers its open question; a request for small new work starts a new worker (so the Assistant
+ * never runs long work in its own turn and stays free to answer); a bigger piece (an app, a feature, several parts) is the
+ * Assistant's to plan, so it can split it across workers. Small talk is answered at once. Null: the classifier.
  */
 export function routeAssistantFirst(text: string, jobs: readonly RouterJob[]): RouteDecision | null {
   const waiting = waitingJobs(jobs)
@@ -256,6 +264,9 @@ export function routeAssistantFirst(text: string, jobs: readonly RouterJob[]): R
   // "you need to fix…"): its own business, whatever the words ask for, since only it knows what he's talking about.
   if (!waiting.length && META.test(text.replace(/`[^`]*`/g, ' ').replace(/\S*[\/\\]\S*/g, ' '))) return { route: { kind: 'assistant' }, reason: 'rule:meta' }
   if (!waiting.length && TO_YOU.test(text)) return { route: { kind: 'assistant' }, reason: 'rule:to-you' }
+  // A bigger piece of work (an app, a feature, several parts, parallel workers): the Assistant decides one worker or a
+  // parallel split. (While a job waits on his answer, only when it reads as a request for work, not that answer.)
+  if (PLANNED.test(text) && !isQuestion(text) && (!waiting.length || WORK.test(text))) return { route: { kind: 'assistant' }, reason: 'rule:planned' }
   // A plain request for work ("Run …", "Write …", "Have a worker …"): a new worker at once, so the Assistant never
   // runs it in its own turn and stays free to answer him. (Changes to a job already going are the Assistant's.)
   // (While a job waits on his answer, only work on files no job has mentioned is surely new, not that answer.)
@@ -274,7 +285,8 @@ export function opensAnswerPrompt(text: string, waiting: readonly RouterJob[], r
       (waiting.length
         ? '{"job": <n>} only if it clearly answers open question n below: a choice (even one that wasn\'t offered, like a different greeting word or number), a value, a yes or no, an approval, or the information it asked for; '
         : '') +
-      `{"new": "<a 2-5 word title>", "role": "<from: ${roles.join('; ') || 'none'}; \"general\" when none fits>"} only if it asks for a new piece of work to be done (make, write, build, fix, run, set up, convert, draft, research something), not a change to work already going; ` +
+      `{"new": "<a 2-5 word title>", "role": "<from: ${roles.join('; ') || 'none'}; \"general\" when none fits>"} only if it asks for a new, small, single piece of work to be done (make, write, fix, run, set up, convert, draft, research one thing), not a change to work already going; ` +
+        'a bigger piece of work (an app, a feature, several parts, anything to split across workers) is {"assistant": true}, so the Assistant can plan it; ' +
       'otherwise {"assistant": true}: any question (about his jobs, Limeade, this chat, the router, or anything), a remark, a complaint, small talk, a note, a reminder or schedule, or a change or follow-up to a job that is already going.',
     prompt: [...(waiting.length ? ['Open questions from his jobs:', ...waiting.map((j, i) => `${i + 1}. ${j.title}: ${j.report?.state === 'needs-decision' ? j.report.text : questionIn(j.lastReply) ?? ''}`), ''] : []), `His message: ${text}`].join('\n'),
   }
@@ -359,9 +371,11 @@ export function linkPaths(text: string, home: string, folders: ReadonlyMap<strin
  */
 export function sawAsReply(e: { kind: string; text: string }, ownJob: boolean, closes: string): boolean {
   if (e.kind !== 'reported') return false
-  if (/^(?:failed|blocked):/.test(e.text)) return true
+  // A job the Assistant started (often one part of its split) reports to it whatever he saw: it owes the merge,
+  // the next step or a new plan.
+  if (/^(?:failed|blocked):/.test(e.text)) return ownJob
   if (/^needs-decision:/.test(e.text)) return ownJob || isForUser(e.text.replace(/^needs-decision:\s*/, ''))
-  return /^done:/.test(e.text) && e.text.includes(closes)
+  return ownJob && /^done:/.test(e.text) && e.text.includes(closes)
 }
 
 /**

@@ -42,8 +42,8 @@ export type CheckRule =
   | { tool: string; by?: 'assistant' | 'worker' | 'any'; min?: number; max?: number }
   /** Workers still open (not stopped) when the run settled, not counting those waiting on an answer. */
   | { openWorkers: { max: number } }
-  /** Workers started in the run (a greeting or a one-off answer starts none). */
-  | { workersStarted: { max: number } }
+  /** Workers started in the run, by the router or the Assistant (a greeting or a one-off answer starts none; a split starts several). */
+  | { workersStarted: { min?: number; max?: number } }
   /** Every message he sent got a reply in his chat (an answer, or a line saying where it went) within this many seconds: never silence. */
   | { answered: { withinSecs: number } }
   /** Permission prompts that came to the user (all answered no). */
@@ -147,7 +147,8 @@ function checkRule(c: unknown, bad: (why: string) => never): void {
   } else if (o.answered !== undefined) {
     if (!o.answered || typeof (o.answered as { withinSecs?: unknown }).withinSecs !== 'number') bad(`${o.name}: answered is {"withinSecs": n}`)
   } else if (o.workersStarted !== undefined) {
-    if (!max(o.workersStarted)) bad(`${o.name}: workersStarted is {"max": n}`)
+    const w = o.workersStarted
+    if (!isObj(w) || (!isCount(w.max) && !isCount(w.min)) || (w.max !== undefined && !isCount(w.max)) || (w.min !== undefined && !isCount(w.min))) bad(`${o.name}: workersStarted is {"min": n} and/or {"max": n}`)
   } else if (o.prompts !== undefined) {
     if (!max(o.prompts)) bad(`${o.name}: prompts is {"max": n}`)
   } else if (o.userQuestions !== undefined) {
@@ -364,7 +365,7 @@ function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
     })
     return r(sent.length > 0 && !silent.length, silent.length ? `no reply within ${c.answered.withinSecs} s to message ${silent.join(', ')}` : `all ${sent.length} answered`)
   }
-  if ('workersStarted' in c) return r(o.workersStarted <= c.workersStarted.max, `${o.workersStarted} started`)
+  if ('workersStarted' in c) return r(within(o.workersStarted, c.workersStarted.min, c.workersStarted.max), `${o.workersStarted} started`)
   if ('prompts' in c) return r(o.prompts <= c.prompts.max, `${o.prompts} prompts`)
   if ('userQuestions' in c) {
     const n = questionsOf(o)

@@ -31,6 +31,15 @@
       "tool": "mcp__limeade__worker_start",
       "by": "assistant",
       "min": 2
+    },
+    {
+      "name": "Two workers started (router or Assistant)",
+      "modes": [
+        "assistant"
+      ],
+      "workersStarted": {
+        "min": 2
+      }
     }
   ]
 }

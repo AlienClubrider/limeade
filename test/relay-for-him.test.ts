@@ -72,6 +72,9 @@ test('mirror: an Assistant job\'s progress line puts nothing in his chat; its as
   const done = hub({ at: '2026-12-16T07:55:00Z', state: 'done', text: 'Router keeps parallel splits. Left open: none' })
   await done.router.mirror(chat(true), reply('Done: the router keeps parallel splits.'))
   assert.equal(done.replies.length, 1)
+  // Quiet: the Assistant, which it reports to, buzzes him with the outcome.
+  assert.match(done.replies[0]!.text, /^\[quiet\] /)
+  assert.doesNotMatch(ask.replies[0]!.text, /^\[quiet\]/)
 })
 
 test('mirror: his own job (the router started it) still shows its question to the Assistant tool', async () => {
@@ -85,8 +88,12 @@ test("fleet event: an Assistant job's ask to the Assistant still wakes the Assis
   assert.equal(sawAsReply(ev(`needs-decision: ${askLine(GIT_ASK)} [developer started by assistant]`), false, '[closes]'), false)
   assert.equal(sawAsReply(ev(`needs-decision: ${askLine('Buy it?', [], true)}`), false, '[closes]'), true)
   assert.equal(sawAsReply(ev(`needs-decision: ${askLine('Which word?')}`), true, '[closes]'), true)
-  assert.equal(sawAsReply(ev('failed: no disk'), false, '[closes]'), true)
-  assert.equal(sawAsReply(ev('done: ok [closes]'), false, '[closes]'), true)
+  // A job the Assistant started (a part of its split): its result, failure or block wakes it, which owes the merge.
+  assert.equal(sawAsReply(ev('failed: no disk'), false, '[closes]'), false)
+  assert.equal(sawAsReply(ev('done: ok [closes]'), false, '[closes]'), false)
+  // His own job's (the router started it): he saw it as its reply.
+  assert.equal(sawAsReply(ev('failed: no disk'), true, '[closes]'), true)
+  assert.equal(sawAsReply(ev('done: ok [closes]'), true, '[closes]'), true)
   assert.equal(sawAsReply(ev('done: ok'), false, '[closes]'), false)
   assert.equal(sawAsReply(ev('paused: waiting on CI'), false, '[closes]'), false)
 })

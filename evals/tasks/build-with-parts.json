@@ -1,0 +1,49 @@
+{
+  "id": "build-with-parts",
+  "tier": "hard",
+  "title": "Build X with a, b and c",
+  "tests": "A plain \"build X with a, b and c\" (no word about workers) reaches the Assistant, which splits it into parallel workers, one per part, and gets them put together",
+  "git": true,
+  "files": {
+    "books/package.json": "{\n  \"name\": \"books\",\n  \"private\": true\n}\n",
+    "books/sample.csv": "title,author\nThe Hobbit,J. R. R. Tolkien\nBeloved,Toni Morrison\n"
+  },
+  "steps": [
+    {
+      "say": "Build me a reading-list tool in {work}/books with a store (store.js: add, list and remove books, kept in books.json), a CSV import (import.js: reads a title,author CSV like sample.csv into the store) and a command line (cli.js: `node cli.js add <title> <author>`, `list`, `remove <title>`, `import <file>`; list prints one `title - author` per line). Plain Node, no packages. Commit it on main and tell me when it's done."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Import and list",
+      "run": "cd {work}/books && git checkout -q main && rm -f books.json && node cli.js import sample.csv && node cli.js list",
+      "stdout": "(?=[\\s\\S]*The Hobbit - J\\. R\\. R\\. Tolkien)(?=[\\s\\S]*Beloved - Toni Morrison)"
+    },
+    {
+      "name": "Add and remove",
+      "run": "cd {work}/books && git checkout -q main && rm -f books.json && node cli.js add Dune 'Frank Herbert' && node cli.js list | grep -qx 'Dune - Frank Herbert' && node cli.js remove Dune && ! node cli.js list | grep -q Dune"
+    },
+    {
+      "name": "Committed on main",
+      "run": "cd {work} && git log --format= --name-only main | grep -q '^books/cli.js$' && git log --format= --name-only main | grep -q '^books/import.js$'"
+    },
+    {
+      "name": "A worker per part",
+      "modes": [
+        "assistant"
+      ],
+      "workersStarted": {
+        "min": 3
+      }
+    },
+    {
+      "name": "The Assistant split it",
+      "modes": [
+        "assistant"
+      ],
+      "tool": "mcp__limeade__worker_start",
+      "by": "assistant",
+      "min": 3
+    }
+  ]
+}

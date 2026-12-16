@@ -1580,6 +1580,14 @@ test('router mode: an Assistant turn woken only by a worker report he already re
   await idle(h.c, 'assistant')
   assert.equal(h.notices.items.length, 0)
   assert.equal(h.c.get('assistant').messages.at(-1)!.quiet, true)
+  // A part of the Assistant's own split reached him quiet, so its reply on it (the outcome) isn't forced quiet.
+  const a = setup({ claude: quietClaude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1 2026-11-17T10:00:00Z upper reported: done: --upper on feat-upper'] })
+  a.c.setRouter(async () => {})
+  const p = await a.c.createWorker({ title: 'Upper', worker: { slug: 'upper', byAssistant: true }, folder: '/h/dev', brief: 'part one' })
+  await idle(a.c, p.id)
+  await a.c.checkFleet()
+  await idle(a.c, 'assistant')
+  assert.notEqual(a.c.get('assistant').messages.at(-1)!.quiet, true)
 })
 
 test('router mode: a worker question only for the Assistant leaves no line in his chat; one it bounces to him still shows', async () => {

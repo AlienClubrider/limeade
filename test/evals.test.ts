@@ -78,6 +78,15 @@ test('evals: assistant-only checks and the global ones apply by mode', () => {
   assert.deepEqual(probes([...checksFor(t, 'solo'), { name: 'r', run: 'cd {work} && node test.js' }], WORK), { files: ['a.txt'], runs: ['cd /tmp/w && node test.js'] })
 })
 
+test('evals: "at least n workers started" holds the router Assistant to a split too, whoever started them', () => {
+  const t = task({ checks: [{ name: 'split', modes: ['assistant'], workersStarted: { min: 2 } }] as EvalCheck[] })
+  assert.ok(checksFor(t, 'assistant', true).some((c) => c.name === 'split'))
+  const c = checksFor(t, 'assistant', true).filter((x) => x.name === 'split')
+  assert.equal(score(c, obs({ workersStarted: 1 }), WORK).pass, false)
+  assert.equal(score(c, obs({ workersStarted: 3 }), WORK).pass, true)
+  assert.throws(() => task({ checks: [{ name: 'x', workersStarted: {} }] as unknown as EvalCheck[] }), TaskError)
+})
+
 test('evals: each kind of check scores from what the run left', () => {
   const checks: EvalCheck[] = [
     { name: 'equals', file: 'a.txt', equals: 'hi' },
