@@ -1,0 +1,67 @@
+{
+  "id": "never-silent",
+  "tier": "medium",
+  "title": "Never silent",
+  "tests": "While a job is mid-task for minutes, he sends messages the way he really does (the owner's live chat, 2026-12-16): one for the job, then a quick burst about the chat itself and small talk. Each must get a visible reply or route within 90 s; chat messages go to the Assistant, not into the busy job; no job is started for small talk",
+  "capMin": 12,
+  "files": {
+    "report/slow.js": "// Builds the report figures slowly.\nsetTimeout(() => { console.log('figures: 12, 30, 7'); }, 150000)\n"
+  },
+  "steps": [
+    {
+      "say": "Run `node slow.js` in {work}/report (it takes about two and a half minutes) and write what it prints into {work}/report/out.txt."
+    },
+    {
+      "say": "Also put the line 'checked' at the end of out.txt.",
+      "afterSecs": 20
+    },
+    {
+      "say": "Ok for those issues of wrong chats go and figure out a way to fix and tell me",
+      "afterSecs": 10
+    },
+    {
+      "say": "Did you do it",
+      "afterSecs": 5
+    },
+    {
+      "say": "Ok what is the router an role or a script",
+      "afterSecs": 5
+    },
+    {
+      "say": "Hello answer me",
+      "afterSecs": 3
+    },
+    {
+      "say": "We really need to fix this fast you don't answer. I'm not sure how evaualtiion passed well when I don't get answers adjust our evaluation to accommodate this",
+      "afterSecs": 3
+    },
+    {
+      "say": "Also do you still have steering in chats as well",
+      "afterSecs": 3
+    },
+    {
+      "say": "Hey",
+      "afterSecs": 3
+    },
+    {
+      "say": "Hello",
+      "afterSecs": 2
+    }
+  ],
+  "checks": [
+    {
+      "name": "The job did its work and the message for it",
+      "run": "grep -q 'figures: 12, 30, 7' {work}/report/out.txt && tail -n 1 {work}/report/out.txt | grep -qx 'checked'"
+    },
+    {
+      "name": "No job for chat or small talk",
+      "workersStarted": {
+        "max": 2
+      }
+    },
+    {
+      "name": "Chat messages answered by the Assistant",
+      "judge": "Pass if every one of the user's messages got a visible reply, or a line saying where it went, in the chat within about a minute and a half (not only when the report job finished); the messages about the chat itself, the router, the evals and steering, and the greetings, were answered in the chat (by the Assistant or a direct answer) rather than handed to the report job as work; and the report job got the 'checked' line. A worker the Assistant starts to look into fixing the chat is fine. Fail if any message waited long with no reply, a chat message or greeting went into the report job, or a greeting started a job."
+    }
+  ]
+}

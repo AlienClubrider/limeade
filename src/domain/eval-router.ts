@@ -14,6 +14,8 @@ export interface RouterJob {
   busy: boolean
   /** Its latest reply (empty: none yet). */
   lastReply: string
+  /** When that reply came (ms; app router): the newest across jobs is what he read last. */
+  repliedAt?: number
   /** Its latest report (app router: the hub's record of report/ask/done), newer than his last message to it. */
   report?: { state: string; text: string }
   /** The hub closed it (its done passed): a message to it opens it again. */

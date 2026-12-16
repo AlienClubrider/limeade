@@ -839,6 +839,8 @@ export class Conversations extends EventEmitter {
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */
   async routerToAssistant(text: string): Promise<void> {
     const message = this.assistant().messages.findLast((m) => m.role === 'user' && m.text === text.trim())
+    // Never silence: mid-turn, it answers only when that turn ends, so he's told it's next.
+    if (this.running.has(ASSISTANT_ID) || this.queuedFor(ASSISTANT_ID)) await this.routerSay('assistant', "Got it, I'll answer this as soon as I finish what I'm on.")
     // Not awaited: the turn runs on its own, like any message of his.
     void this.enqueue(ASSISTANT_ID, 'chat', text, [], message?.id)
   }
@@ -1252,9 +1254,10 @@ export class Conversations extends EventEmitter {
     const read = isAssistant ? readNeeds(unquiet.text) : { text: unquiet.text, needs: null }
     const { needs } = read
     // Router mode: a turn woken only by workers' reports he already read in this chat (their labelled replies)
-    // doesn't buzz him again unless it needs him.
+    // doesn't buzz him again unless it marks [needs you].
     const echo = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported')
-    const quiet = unquiet.quiet || (echo && !needs)
+    // (Its question would be the worker's, asked already: only an explicit [needs you] buzzes.)
+    const quiet = unquiet.quiet || (echo && needs !== 'look')
     // A monitor's thread: a last-line SUMMARY:/NEEDS-YOU:/FAILED: is for the hub, not him.
     const text = chat.monitor ? withoutRunTag(dropTags(read.text)) : dropTags(read.text)
     if (result.error && !text && !stopped) {

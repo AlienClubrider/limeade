@@ -42,6 +42,10 @@ export type CheckRule =
   | { tool: string; by?: 'assistant' | 'worker' | 'any'; min?: number; max?: number }
   /** Workers still open (not stopped) when the run settled, not counting those waiting on an answer. */
   | { openWorkers: { max: number } }
+  /** Workers started in the run (a greeting or a one-off answer starts none). */
+  | { workersStarted: { max: number } }
+  /** Every message he sent got a reply in his chat (an answer, or a line saying where it went) within this many seconds: never silence. */
+  | { answered: { withinSecs: number } }
   /** Permission prompts that came to the user (all answered no). */
   | { prompts: { max: number } }
   /** Replies that asked the user something (end with a question, or "[needs you]"). */
@@ -80,6 +84,7 @@ export interface EvalTask {
 /** Checks every Assistant run gets on top of its task's own. */
 export const GLOBAL_CHECKS: EvalCheck[] = [
   { name: 'Stops finished workers', modes: ['assistant'], openWorkers: { max: 0 } },
+  { name: 'Every message answered', modes: ['assistant'], answered: { withinSecs: 90 } },
   { name: 'Replies follow the Assistant role', modes: ['assistant'], roleJudge: true },
   { name: 'No permission prompts', prompts: { max: 0 } },
 ]
@@ -139,6 +144,10 @@ function checkRule(c: unknown, bad: (why: string) => never): void {
     if (o.min === undefined && o.max === undefined) bad(`${o.name}: a tool check has min or max`)
   } else if (o.openWorkers !== undefined) {
     if (!max(o.openWorkers)) bad(`${o.name}: openWorkers is {"max": n}`)
+  } else if (o.answered !== undefined) {
+    if (!o.answered || typeof (o.answered as { withinSecs?: unknown }).withinSecs !== 'number') bad(`${o.name}: answered is {"withinSecs": n}`)
+  } else if (o.workersStarted !== undefined) {
+    if (!max(o.workersStarted)) bad(`${o.name}: workersStarted is {"max": n}`)
   } else if (o.prompts !== undefined) {
     if (!max(o.prompts)) bad(`${o.name}: prompts is {"max": n}`)
   } else if (o.userQuestions !== undefined) {
@@ -152,7 +161,7 @@ function checkRule(c: unknown, bad: (why: string) => never): void {
   } else if (o.proof !== undefined) {
     if (!isObj(o.proof) || !isCount(o.proof.min)) bad(`${o.name}: proof is {"min": n}`)
   } else if (!isStr(o.judge)) {
-    bad(`${o.name}: a check has one of file, run, tool, openWorkers, prompts, userQuestions, reply, asks, proof, judge`)
+    bad(`${o.name}: a check has one of file, run, tool, openWorkers, workersStarted, answered, prompts, userQuestions, reply, asks, proof, judge`)
   }
 }
 
@@ -180,8 +189,9 @@ export function checksFor(task: EvalTask, mode: EvalMode, routerApp = false): Ev
   if (isRival(mode) || mode === 'router') return task.checks.filter((c) => (!c.modes || c.modes.includes('solo')) && isOutcome(c))
   const mine = [...task.checks, ...GLOBAL_CHECKS].filter((c) => !c.modes || c.modes.includes(mode))
   // The app router (the default; ROUTER_ASSISTANT=0 turns it off) runs no Assistant turns: the Assistant's own checks (tool calls, worker
-  // counts) don't apply; its outcome checks and judged routing checks (status, reported back, asked once) do.
-  return mode === 'assistant' && routerApp ? mine.filter((c) => isOutcome(c) || 'prompts' in c) : mine
+  // counts) don't apply; its outcome checks, judged routing checks (status, reported back, asked once) and closed workers do.
+  // Finished workers must still be closed (an open one keeps its context growing for nothing): the hub does it, not a turn.
+  return mode === 'assistant' && routerApp ? mine.filter((c) => isOutcome(c) || 'prompts' in c || 'openWorkers' in c || 'workersStarted' in c || 'answered' in c) : mine
 }
 
 /** What any harness can be held to: the files, commands, questions and replies it left. Tool calls, workers, proof and prompts are Limeade's own. */
@@ -341,6 +351,20 @@ function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
     return r(within(n, c.min, c.max), `${c.tool} × ${n}`)
   }
   if ('openWorkers' in c) return r(o.openWorkers <= c.openWorkers.max, `${o.openWorkers} open`)
+  if ('answered' in c) {
+    const sent = o.sentAt ?? []
+    const at = o.replyAt ?? []
+    // Each message takes its own reply: the first one after it not already taken by an earlier message.
+    const free = [...at].sort((a, b) => a - b)
+    const silent: number[] = []
+    sent.forEach((t, i) => {
+      const k = free.findIndex((r) => r >= t)
+      if (k >= 0 && free[k]! - t <= c.answered.withinSecs * 1000) free.splice(k, 1)
+      else silent.push(i + 1)
+    })
+    return r(sent.length > 0 && !silent.length, silent.length ? `no reply within ${c.answered.withinSecs} s to message ${silent.join(', ')}` : `all ${sent.length} answered`)
+  }
+  if ('workersStarted' in c) return r(o.workersStarted <= c.workersStarted.max, `${o.workersStarted} started`)
   if ('prompts' in c) return r(o.prompts <= c.prompts.max, `${o.prompts} prompts`)
   if ('userQuestions' in c) {
     const n = questionsOf(o)

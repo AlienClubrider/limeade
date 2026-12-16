@@ -175,9 +175,10 @@ test('router: a new job gets his earlier messages as background, and its brief t
     await h.router.handle('Heads up: my codename is BLUE HERON. Nothing to do yet.')
     await h.router.handle('Now write README.md with a title')
   })
-  const brief = (h.chats[1]!.messages[0] as { text: string }).text
+  // The note itself is the Assistant's (nothing to do), so the README job is the only job.
+  const brief = (h.chats.at(-1)!.messages[0] as { text: string }).text
   assert.match(brief, /Earlier in his chat he said[\s\S]*BLUE HERON/)
-  assert.equal((await h.router.jobs())[1]!.said[0], 'Now write README.md with a title')
+  assert.equal((await h.router.jobs()).at(-1)!.said[0], 'Now write README.md with a title')
 })
 
 test('router: after a hub restart it still knows which jobs he talked to and what he said (from its log)', async () => {
@@ -453,4 +454,90 @@ test('router: the classifier is told what can be answered at once and what needs
   assert.match(sys, /\{"answer": true\}/)
   assert.match(sys, /not when it needs his files/i)
   assert.equal(readDecision('{"answer": true}', '2+2?', two, []).route.kind, 'answer')
+})
+
+test('rules: a background note with nothing to do goes to the Assistant, not a new job', () => {
+  assert.equal(routeByRules("Some background: I'm in Lisbon this week, use eu-north-1. Nothing to do yet.", [])?.reason, 'rule:assistant')
+  assert.equal(routeByRules('FYI the API key rotated, no action needed', two)?.route.kind, 'assistant')
+})
+
+test('router: the bare-facts status answer has no TL;DR label and stays within 500 characters', async () => {
+  const { compactStatus } = await import('../src/app/assistant-router.ts')
+  const many = Array.from({ length: 30 }, (_, i) => job({ chatId: `c${i}`, title: `A fairly long job title number ${i}`, busy: true }))
+  const s = compactStatus(many)
+  assert.ok(s.length <= 500, `${s.length}`)
+  assert.doesNotMatch(s, /TL;DR/)
+})
+
+test('router: tool-call markup a runtime wrote out as text never reaches him', async () => {
+  const { withoutToolMarkup } = await import('../src/app/assistant-router.ts')
+  const ns = 'x:'
+  assert.equal(withoutToolMarkup('<invoke name="bash">\n<parameter name="command">fleet list</parameter>\n</invoke>'), '')
+  assert.equal(withoutToolMarkup(`<${ns}invoke name="bash"><${ns}parameter name="command">ls</${ns}parameter></${ns}invoke>`), '')
+  assert.equal(withoutToolMarkup('Done: greet.js uses Howdy.\n<invoke name="bash"><parameter name="command">fleet list'), 'Done: greet.js uses Howdy.')
+  assert.equal(withoutToolMarkup('Use a <div> here.'), 'Use a <div> here.')
+})
+
+test('classifier prompt: it shows what each job last told him and marks the reply he read last', () => {
+  const jobs = [
+    job({ chatId: 'a', title: 'Silence', said: ['make acks silent'], lastReply: 'Done. Note: your Claude sign-in ends Dec 19-22.', repliedAt: 2000 }),
+    job({ chatId: 'b', title: 'Slack MCP live test', said: ['is the slack mcp good'], lastReply: 'Slack MCP works.', repliedAt: 1000 }),
+  ]
+  const p = classifierPrompt('You run the auth login', jobs)
+  assert.match(p, /1\. Silence \(its reply is the last thing he read\)[^\n]*it last told him: Done\. Note: your Claude sign-in ends/)
+  assert.doesNotMatch(p.split('\n')[2]!, /last thing he read/)
+})
+
+test('role: a rewrite that comes back as a tool call is thrown away for the worker\'s own reply', async () => {
+  const replies: string[] = []
+  const long = `colors.json is written with five colours. ${'Detail. '.repeat(40)}`
+  const router = new AssistantRouter({
+    workerChats: () => [], sendTo: async () => {}, say: async () => {}, roles: async () => [], folder: () => '/tmp', logFile: null,
+    startWorker: async () => ({ slug: 'x' }),
+    classify: async () => '<invoke name="bash">\n<parameter name="command">fleet list</parameter>\n</invoke>\n:',
+    assistantRole: async () => 'How to communicate\n- Every reply is 1-2 short sentences.',
+    reply: async (_job, text) => void replies.push(text),
+  })
+  await router.mirror({ id: 'w', title: 'J', worker: { slug: 'w' }, messages: [] } as unknown as ChatState, { id: 'r', at: '', role: 'assistant', source: 'chat', text: long })
+  assert.deepEqual(replies, [long])
+})
+
+test('rules: from the user\'s live chat — small talk is answered, meta asks go to the Assistant, a pasted code goes to the job that asked', () => {
+  assert.equal(routeByRules('Hello', two)?.route.kind, 'answer')
+  assert.equal(routeByRules('Hello', [])?.route.kind, 'answer')
+  for (const meta of ['Ok for those issues of wrong chats go and figure out a way to fix and tell me', 'Did you do it', "You didn't respond to my last messages",
+    "Did you evaualtiion check that because running workers context will get full and it doesn't need to do"]) {
+    assert.equal(routeByRules(meta, two)?.route.kind, 'assistant', meta)
+  }
+  const asked = [job({ chatId: 'a', lastReply: 'Paste the login code from the sign-in page here.', repliedAt: 2 }), job({ chatId: 'b', title: 'Orders', lastReply: 'Orders exported.', repliedAt: 3 })]
+  assert.deepEqual(routeByRules('ScgQRsacRcLUx7gvUMjIVneVBc4yaJEgJTNV2PIl7ck#9DQ-5FjN0ng', asked)?.route, { kind: 'job', chatId: 'a' })
+  assert.equal(routeByRules('ScgQRsacRcLUx7gvUMjIVneVBc4yaJEgJTNV2PIl7ck#9DQ-5FjN0ng', two)?.route.kind, 'assistant')
+  // Ordinary asks still go to the classifier.
+  assert.equal(routeByRules('add a total column to orders.csv', two), null)
+  assert.equal(routeByRules('Hello, can you add a total column to orders.csv?', two), null)
+})
+
+test('router: a message for a job mid-task gets a line saying where it went; small talk never starts a job', async () => {
+  const h = fakeHub((system) => (/answer the user's quick question/.test(system) ? 'Hi! What can I do for you?' : '{"job": 1}'))
+  await h.quiet(async () => {
+    await h.router.handle('Hello')
+  })
+  assert.equal(h.chats.length, 0)
+  assert.ok(h.said.some((s) => /Hi!/.test(s.text)))
+})
+
+test('rules: a greeting word while a job waits on his answer is that answer, not small talk', () => {
+  const waiting = [job({ chatId: 'g', lastReply: 'Which greeting word should I use?' })]
+  assert.equal(routeByRules('Howdy.', waiting), null)
+})
+
+test('rules: the rest of his unanswered live messages go to the Assistant or are answered', () => {
+  for (const m of ['Hello answer me', "We really need to fix this fast you don't answer. I'm not sure how evaualtiion passed well when I don't get answers adjust our evaluation to accommodate this", 'Also do you still have steering in chats as well', 'Ok what is the router an role or a script']) {
+    assert.equal(routeByRules(m, two)?.route.kind, 'assistant', m)
+  }
+  assert.equal(routeByRules('Hey', two)?.route.kind, 'answer')
+})
+
+test('rules: a work ask whose path says limeade or eval is still work, not a question about Limeade', () => {
+  assert.equal(routeByRules('Run `node slow.js` in /tmp/limeade-eval-3fDjHM/work/report and write what it prints', two), null)
 })

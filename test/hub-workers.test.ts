@@ -415,6 +415,24 @@ test('a done whose proof passed closes its worker when the turn ends; the Assist
   }
 })
 
+for (const closeFailed of [true, false]) {
+  test(`a worker that reports failed is ${closeFailed ? 'closed by the hub in router mode' : 'left for the Assistant to stop'}`, async () => {
+    const t = setup(async (req) => {
+      const slug = req.env?.FLEET_SLUG
+      if (slug && req.prompt === 'go') await t.workers.report(slug, { state: 'failed', text: 'The API is down, gave up' } as any)
+      return { text: 'ok', sessionId: slug ?? 'a' }
+    }, undefined, { closeFailed })
+    try {
+      const w = await t.workers.start({ persona: '-', title: 'Gave up', folder: '/h/dev', brief: 'go' })
+      await idle(t.c, w.chatId)
+      if (closeFailed) await until(() => !!t.c.get(w.chatId).worker?.stopped)
+      else assert.deepEqual((await t.workers.list()).map((x) => x.id), ['gave-up'])
+    } finally {
+      t.done()
+    }
+  })
+}
+
 test('a worker told more after its done stays open', async () => {
   let sent = false
   const t = setup(async (req) => {

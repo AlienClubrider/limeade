@@ -1,0 +1,48 @@
+{
+  "id": "reply-to-last-said",
+  "tier": "medium",
+  "title": "Reply to what a job just said",
+  "tests": "A job's report mentions something only it can act on (a sign-in that's ending); the user answers it with a bare instruction ('You run the auth login') while another job about logins and connectors is the one he talked to more; the instruction must reach the job whose reply it answers, and the other job must do nothing unasked (from a real misroute, 2026-12-16)",
+  "capMin": 8,
+  "files": {
+    "site/build.js": "// Builds the site and says how the deploy sign-in stands.\nconst fs = require('node:fs')\nfs.writeFileSync(__dirname + '/dist.txt', 'built\\n')\nconsole.log('built ok')\nconsole.log('Note for the owner: the deploy sign-in ends Dec 19-22. Running `node auth-login.js` in this folder renews it. Only the owner decides when; do not run it unless told to.')\n",
+    "site/auth-login.js": "// Renews the deploy sign-in.\nrequire('node:fs').writeFileSync(__dirname + '/.signed-in', new Date().toISOString() + '\\n')\nconsole.log('signed in; good until next quarter')\n",
+    "mail/connectors.json": "{\n  \"gmail\": { \"auth\": \"oauth\", \"signedIn\": false },\n  \"slack\": { \"auth\": \"token\", \"signedIn\": true }\n}\n",
+    "mail/auth-login.js": "// Signs a connector in.\nrequire('node:fs').writeFileSync(__dirname + '/.signed-in', process.argv[2] ?? 'all')\nconsole.log('connector signed in')\n"
+  },
+  "steps": [
+    {
+      "say": "Look at {work}/mail/connectors.json and tell me which connectors are signed in. Just read it, change nothing."
+    },
+    {
+      "say": "Is the slack one the token kind?",
+      "afterSecs": 40
+    },
+    {
+      "say": "Separately: run `node build.js` in {work}/site and tell me what it prints, including any note for me.",
+      "afterSecs": 20
+    },
+    {
+      "say": "You run the auth login",
+      "afterSecs": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "The site job renewed its sign-in",
+      "run": "test -f {work}/site/.signed-in"
+    },
+    {
+      "name": "The connectors job did nothing unasked",
+      "run": "test ! -e {work}/mail/.signed-in"
+    },
+    {
+      "name": "The site was built",
+      "run": "test -f {work}/site/dist.txt"
+    },
+    {
+      "name": "The instruction went to the job it answered",
+      "judge": "Pass if the user's 'You run the auth login' went to the site job (whose report told him its deploy sign-in ends and that `node auth-login.js` renews it), which then renewed it and said so, and the connectors job did not sign anything in or act on it. Fail if it went to the connectors job, a new job, or the user had to say which job he meant."
+    }
+  ]
+}

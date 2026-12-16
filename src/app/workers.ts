@@ -24,6 +24,8 @@ interface Deps {
   conversations: Conversations
   /** appendStatus: reports through the control plane's tools (without it they're refused). */
   records: FleetRecords & Partial<Pick<ControlRecords, 'appendStatus'>>
+  /** Router mode: no Assistant turn stops a worker that gave up, so the hub closes it (a follow-up reopens it). */
+  closeFailed?: boolean
   /** This computer's name, shown in a worker's details. */
   machine: string
   /** Whether a persona exists in the agent the worker runs on. */
@@ -271,7 +273,8 @@ export class HubWorkers implements WorkerSource, WorkerReports {
     // The proof first, so the line's event finds it.
     if (r.state === 'done' && r.proof && this.d.records.addProof) await this.d.records.addProof(slug, { ...r.proof, line: kept })
     // A worker the user drives himself stays open.
-    if (r.state === 'done' && r.proof && proofPassed(r.proof) && chat.busy && !(await this.d.records.quiet()).has(slug)) this.closing.add(slug)
+    const finished = (r.state === 'done' && r.proof && proofPassed(r.proof)) || (r.state === 'failed' && this.d.closeFailed)
+    if (finished && chat.busy && !(await this.d.records.quiet()).has(slug)) this.closing.add(slug)
     else this.closing.delete(slug)
     const line = await this.d.records.appendStatus(slug, r.state, kept)
     await this.takeReports(chat)

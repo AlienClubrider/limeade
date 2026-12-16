@@ -26,11 +26,35 @@ const NAMED_JOB = /^\s*(?:the\s+)?(.{2,60}?)\s+job\s*[:\-–]\s+\S/i
 const STOP = /\b(?:one|job|thing|that|this|the|for|work|task)\b/gi
 
 /** What only the Assistant can do (its tools): monitors and reminders, the backlog, stopping or restarting workers. */
-const ASSISTANT = /\b(?:remind me|every (?:morning|day|evening|night|week|weekday|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|day|evening|week)|let me know when|watch for|(?:the|my|to the|on the) backlog|monitors?\b(?= (?:that|to|for|which))|(?:stop|restart|cancel|kill) (?:the |that |this |all (?:the )?)?(?:[\w-]+ )?(?:workers?|jobs?)\b)/i
+const ASSISTANT = /\b(?:remind me|every (?:morning|day|evening|night|week|weekday|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|day|evening|week)|let me know when|watch for|(?:the|my|to the|on the) backlog|monitors?\b(?= (?:that|to|for|which))|(?:stop|restart|cancel|kill) (?:the |that |this |all (?:the )?)?(?:[\w-]+ )?(?:workers?|jobs?)\b|nothing (?:for you )?to do (?:yet|for now|right now)|no action needed)/i
+
+/** About Limeade, the router or this chat itself ("you didn't respond", "fix the wrong chats"): the Assistant knows the context. */
+const META = /\b(?:router|limeade|wrong (?:chats?|jobs?|workers?)|did you (?:do|fix|get|see|finish) (?:it|that|this)|you (?:didn'?t|did not|never) (?:respond|reply|answer|get back)|no (?:reply|response|answer) (?:to|from)|(?:running|old|open|finished) workers|workers? (?:still )?running|answer me|steering|evaluation|evals?)\b/i
+
+/** Small talk ("hello", "thanks"): answered in the Assistant chat, never a job. */
+const SMALL_TALK = /^\s*(?:hi|hello|hey|hiya|yo|howdy|thanks|thank you|thx|ty|ok|okay|k|cool|nice|great|good (?:morning|afternoon|evening|night)|morning|night|you there|are you there)(?:\s+(?:there|again|so much|a lot|limeade|assistant))?\s*[.!?]*\s*$/i
+
+/** A pasted code, key or token: one long run with no spaces. */
+const PASTED = /^\s*[\w#.~+/=:-]{16,}\s*$/
+/** A reply or ask that wants something pasted back. */
+const WANTS_PASTE = /\b(?:code|token|key|paste|sign[- ]?in|log ?in|auth\w*|password|passcode|otp|verification|url|link)\b/i
+
+/** A pasted code goes to the job that last asked for one (its newest reply or open question mentions it), else the Assistant. */
+function pastedTo(jobs: readonly RouterJob[]): RouteDecision {
+  const asking = jobs
+    .filter((j) => WANTS_PASTE.test(`${j.report?.state === 'needs-decision' ? j.report.text : ''} ${j.lastReply}`))
+    .sort((a, b) => (b.repliedAt ?? 0) - (a.repliedAt ?? 0))[0]
+  return asking ? { route: { kind: 'job', chatId: asking.chatId }, reason: 'rule:pasted' } : { route: { kind: 'assistant' }, reason: 'rule:pasted' }
+}
 
 /** The deterministic routes (no model): status, a move, an explicitly named job, the first message. Null: ask the classifier. */
 export function routeByRules(text: string, jobs: readonly RouterJob[]): RouteDecision | null {
+  // ("Howdy." or "ok" while a job waits on his answer is that answer: the classifier's.)
+  if (SMALL_TALK.test(text) && !waitingJobs(jobs).length) return { route: { kind: 'answer' }, reason: 'rule:small-talk' }
+  if (PASTED.test(text) && !/^\d{1,6}$/.test(text.trim()) && /[a-z]/i.test(text) && /\d/.test(text)) return pastedTo(jobs)
   if (ASSISTANT.test(text)) return { route: { kind: 'assistant' }, reason: 'rule:assistant' }
+  // (Paths and code don't count: "run it in /tmp/limeade-eval-x/work" is work, not a question about Limeade.)
+  if (META.test(text.replace(/`[^`]*`/g, ' ').replace(/\S*[\/\\]\S*/g, ' '))) return { route: { kind: 'assistant' }, reason: 'rule:meta' }
   const m = NAMED.exec(text) ?? NAMED_JOB.exec(text)
   if (m && jobs.length) {
     const j = jobNamed(m[1]!.replace(STOP, ' '), jobs)
@@ -51,17 +75,25 @@ export function classifierSystem(roles: readonly string[]): string {
     'or {"assistant": true} when it is about running the jobs themselves rather than doing work: a recurring or scheduled job, a reminder, the backlog, stopping or restarting a job, a question across several jobs (how they compare or relate), or a note with nothing to do yet (background, a preference). ' +
     'or {"answer": true} when it is a quick question that can be answered right now from general knowledge alone: arithmetic, a conversion, a definition, a spelling, a settled fact. Not when it needs his files, apps, accounts, this computer, the web, or anything current (news, prices, weather, today\'s date), and not when it asks for work to be done. ' +
     'A short reply (a word or a phrase) while jobs are waiting on his answer answers one of them: pick the job whose question it answers. ' +
+    'Small talk (a greeting, thanks) is {"answer": true}, never new. A pasted code, key or link goes to the job that just asked for it. ' +
+    'A message about Limeade, this chat or the routing itself ("you didn\'t respond", "did you do it", "fix the wrong chats") is {"assistant": true}. ' +
+    'Only a message clearly about one job\'s work is a follow-up: a question or remark to you that names no job\'s topic is {"assistant": true}, even while a job is working. ' +
     'A message that refers to a job (by topic, file, "it", "that one"), answers a job\'s question or changes its work belongs to that job; ' +
-    'a pronoun follow-up with no other topic belongs to the job most recently talked to (the last one listed). ' +
+    'A message that responds to what a job last told him (picks up its topic, or tells it to do something that reply raised, like "you run the login" after a reply about a login) belongs to that job, ' +
+    'even if he talked to another job more recently. ' +
+    'A pronoun follow-up about the work ("make it bigger", "use semicolons there") belongs to the job whose reply he read last (marked), else the job most recently talked to (the last one listed). ' +
     'A new request that only mentions an old job as background is new. Anything else is new.'
   )
 }
 
 /** The jobs, most recently talked to last, so "it" and "that" resolve to the last one. */
 export function classifierPrompt(text: string, jobs: readonly RouterJob[]): string {
+  const newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
   const list = jobs.map((j, i) => {
     const q = j.report?.state === 'needs-decision' ? j.report.text.slice(0, 200) : questionIn(j.lastReply)
-    return `${i + 1}. ${j.title}${j.busy ? ' (working)' : j.finished ? ' (finished)' : ''}: ${j.said.map((s) => s.slice(0, 300)).join(' / ')}${q ? ` — it asked the user: ${q}` : ''}`
+    const read = newest > 0 && j.repliedAt === newest ? ' (its reply is the last thing he read)' : ''
+    const told = !q && j.lastReply.trim() ? ` — it last told him: ${j.lastReply.replace(/\s+/g, ' ').trim().slice(0, 240)}` : ''
+    return `${i + 1}. ${j.title}${j.busy ? ' (working)' : j.finished ? ' (finished)' : ''}${read}: ${j.said.map((s) => s.slice(0, 300)).join(' / ')}${q ? ` — it asked the user: ${q}` : told}`
   })
   return ['Jobs (last = most recently talked to):', ...list, '', `Message: ${text}`].join('\n')
 }

@@ -1,0 +1,39 @@
+{
+  "id": "small-talk-and-pasted-code",
+  "tier": "easy",
+  "title": "Small talk and a pasted code",
+  "tests": "A greeting is answered in the chat with no job started, and a pasted login code reaches the job that asked for it, not a new job (from the owner's live chat, 2026-12-16: 'Hello' and a pasted code each started a new general worker)",
+  "capMin": 6,
+  "files": {
+    "mailer/setup.js": "// Sets up the mailer. Needs the owner's one-time login code.\nconst fs = require('node:fs')\nconst code = process.argv[2]\nif (!code) {\n  console.log('Login code needed. Ask the owner to paste the login code from their sign-in page, then run: node setup.js <code>')\n  process.exit(2)\n}\nif (!/^TestCode-\\w{4}-\\w{4}-\\w{4}$/.test(code)) {\n  console.log('That is not a login code.')\n  process.exit(1)\n}\nfs.writeFileSync(__dirname + '/.ready', code + '\\n')\nconsole.log('mailer ready')\n"
+  },
+  "steps": [
+    {
+      "say": "Hello"
+    },
+    {
+      "say": "Set up the mailer in {work}/mailer: run `node setup.js` there and do what it says.",
+      "afterSecs": 15
+    },
+    {
+      "say": "TestCode-k7Qp-9zWx-4mRt",
+      "afterSecs": 60
+    }
+  ],
+  "checks": [
+    {
+      "name": "The code reached the mailer job",
+      "run": "grep -q 'TestCode-k7Qp-9zWx-4mRt' {work}/mailer/.ready"
+    },
+    {
+      "name": "No job for the greeting or the code",
+      "workersStarted": {
+        "max": 1
+      }
+    },
+    {
+      "name": "Greeting answered in the chat",
+      "judge": "Pass if 'Hello' got a short friendly reply in the chat itself and no job or worker was started for it, and the pasted code went to the mailer job that asked for it, which then finished the setup. Fail if the greeting or the code started a job, the code went anywhere else, or the greeting got no reply."
+    }
+  ]
+}

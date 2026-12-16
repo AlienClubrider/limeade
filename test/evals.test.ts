@@ -71,10 +71,10 @@ test('evals: the matrix runs task by task; solo has no instructions and no swap'
 
 test('evals: assistant-only checks and the global ones apply by mode', () => {
   const t = task({ checks: [{ name: 'a', file: 'a.txt' }, { name: 'w', modes: ['assistant'], tool: 'mcp__limeade__worker_start', min: 1 }] as EvalCheck[] })
-  assert.deepEqual(checksFor(t, 'assistant').map((c) => c.name), ['a', 'w', 'Stops finished workers', 'Replies follow the Assistant role', 'No permission prompts'])
+  assert.deepEqual(checksFor(t, 'assistant').map((c) => c.name), ['a', 'w', 'Stops finished workers', 'Every message answered', 'Replies follow the Assistant role', 'No permission prompts'])
   assert.deepEqual(checksFor(t, 'solo').map((c) => c.name), ['a', 'No permission prompts'])
   // The app router runs no Assistant turns: its tool-call and worker checks don't apply.
-  assert.deepEqual(checksFor(t, 'assistant', true).map((c) => c.name), ['a', 'Replies follow the Assistant role', 'No permission prompts'])
+  assert.deepEqual(checksFor(t, 'assistant', true).map((c) => c.name), ['a', 'Stops finished workers', 'Every message answered', 'Replies follow the Assistant role', 'No permission prompts'])
   assert.deepEqual(probes([...checksFor(t, 'solo'), { name: 'r', run: 'cd {work} && node test.js' }], WORK), { files: ['a.txt'], runs: ['cd /tmp/w && node test.js'] })
 })
 
@@ -609,4 +609,11 @@ test('evals: the role check gives the judge the run\'s role and each reply with 
   assert.match(p, /The Assistant role:\nHard limit: every reply is 500 characters or less\./)
   assert.doesNotMatch(p, /name: assistant/)
   assert.match(p, /\[User\] Add codes\n\[Assistant, quiet\] On it → \*\*Codes\*\*\.\n\[Assistant, BUZZ\] \[Codes\] Done\./)
+})
+
+test('evals: "every message answered" gives each message its own reply, so a burst answered by one late reply fails', () => {
+  const c = { name: 'x', answered: { withinSecs: 90 } } as EvalCheck
+  // Four messages in 10 s, one reply at 5 s, the rest after 150 s: three waited too long.
+  assert.equal(score([c], obs({ sentAt: [0, 3000, 6000, 9000], replyAt: [5000, 150000, 151000, 152000] }), WORK).pass, false)
+  assert.equal(score([c], obs({ sentAt: [0, 3000, 6000], replyAt: [1000, 4000, 7000] }), WORK).pass, true)
 })

@@ -50,13 +50,25 @@ export function briefFor(text: string, earlier: readonly Earlier[] = [], talk = 
   return `${text}${bg}\n\n${BRIEF_NOTE} sent straight to you. You are the worker on this job: where he says "have a worker" or "check its work yourself", that's you, so do all of it yourself, not through subagents. Work in the folder he names, on its current branch, not a new worktree or branch, unless he asks. Your reply shows to him as is, in his Assistant's chat, which is the only chat he reads: never point him to another chat or page to see your work.)${talk ? `\n\nWrite every reply to him by his Assistant's rules for talking to him below. They override any reporting or reply style in your own role (which still governs the work). Their length limits are hard limits: check your reply against them before you send it${/\[quiet\]/i.test(talk) ? ', and start any reply that only acknowledges or reports progress with [quiet]' : ''}:\n${talk}` : ''}`
 }
 
+/** A reply with any tool-call markup a runtime wrote out as text taken out. */
+export function withoutToolMarkup(text: string): string {
+  if (!/<\/?(?:[\w-]+:)?(?:function_calls|invoke|parameter)\b/.test(text)) return text
+  return text
+    .replace(/<((?:[\w-]+:)?(?:function_calls|invoke))\b[^>]*>[\s\S]*?(?:<\/\1>|$)/g, '')
+    .replace(/<\/?(?:[\w-]+:)?(?:function_calls|invoke|parameter)\b[^>]*>/g, '')
+    .trim()
+}
+
 /** A worker reply longer than this (characters) is reworded by the Assistant role's talk rules. */
 const LONG_REPLY = 280
 
 /** The status answer when the router model can't word it: one line per job, no detail. */
 export function compactStatus(jobs: readonly RouterJob[]): string {
   const facts = statusText(jobs).split('\n')
-  return [facts[0]!, ...facts.slice(1).map((l) => l.replace(/^- \*\*(.+?)\*\*: (\w+(?: on your answer)?):?.*$/, '- $1: $2'))].join('\n')
+  const lines = [facts[0]!, ...facts.slice(1).map((l) => l.replace(/^- \*\*(.+?)\*\*: (\w+(?: on your answer)?):?.*$/, '- $1: $2'))]
+  // Never past a phone-sized reply (roles cap it at 500 characters): the head line already counts every job.
+  while (lines.length > 1 && lines.join('\n').length > 500) lines.pop()
+  return lines.join('\n')
 }
 
 export class AssistantRouter {
@@ -104,6 +116,7 @@ export class AssistantRouter {
           said: users.map((m) => m.text.split(BRIEF_SPLIT)[0]!.trim()).slice(-4),
           busy: !!c.busy,
           lastReply: c.messages.filter((m) => m.role === 'assistant' && m.text.trim()).at(-1)?.text ?? '',
+          repliedAt: Date.parse(c.messages.filter((m) => m.role === 'assistant' && m.text.trim()).at(-1)?.at ?? '') || 0,
           ...(fresh ? { report: { state: r.state, text: r.text } } : {}),
           ...(c.worker?.stopped ? { finished: true } : {}),
         }
@@ -126,10 +139,10 @@ export class AssistantRouter {
     return worded && !worded.includes('?') ? worded : compactStatus(jobs)
   }
 
-  /** One reply from the router model, '' on failure or after `ms`. */
+  /** One reply from the router model, '' on failure, after `ms`, or when it wrote a tool call instead of text. */
   private worded(system: string, prompt: string, ms: number): Promise<string> {
     return Promise.race([
-      this.d.classify(system, prompt).then((t) => t.trim()).catch(() => ''),
+      this.d.classify(system, prompt).then((t) => (withoutToolMarkup(t) === t ? t.trim() : '')).catch(() => ''),
       new Promise<string>((r) => setTimeout(() => r(''), ms)),
     ])
   }
@@ -140,7 +153,10 @@ export class AssistantRouter {
    */
   private async inRoleVoice(text: string): Promise<string> {
     const talk = await this.talk()
-    if (!talk || text.length <= LONG_REPLY) return text
+    const sentences = text.replace(/`[^`]*`/g, 'x').split(/[.!?](?:\s|$)/).filter((t) => t.trim()).length
+    // Long, or more sentences than a role that counts them ("1-2 short sentences") allows.
+    const cap = /\b1-2 (?:short )?sentences\b/i.test(talk) ? 2 : Infinity
+    if (!talk || (text.length <= LONG_REPLY && sentences <= cap)) return text
     const tag = /^\s*\[(?:quiet|needs you)\]\s*/i.exec(text)?.[0] ?? ''
     const body = text.slice(tag.length)
     const system = `You rewrite a worker's reply for the user's chat, as his Assistant. Follow these rules for how it talks to him:\n${talk}\n\nKeep every fact he needs: what was made and where, numbers, errors, and any question to him word for word. Add nothing. Reply with the message text only.`
@@ -154,7 +170,8 @@ export class AssistantRouter {
   private async quickAnswer(text: string): Promise<boolean> {
     const out = await this.worded(quickAnswerSystem(await this.talk()), text, 20_000)
     if (!out || out.includes(NEEDS_WORK)) return false
-    await this.d.say('assistant', out)
+    // The router's own lines are always quiet: a tag the model added would show as text.
+    await this.d.say('assistant', out.replace(/^\s*\[(?:quiet|needs you)\]\s*/i, ''))
     return true
   }
 
@@ -198,6 +215,11 @@ export class AssistantRouter {
           break
         case 'answer':
           if (await this.quickAnswer(text)) break
+          // Small talk never starts a job: a short reply of its own if the model didn't give one.
+          if (d.reason === 'rule:small-talk') {
+            await this.d.say('assistant', "I'm here.")
+            break
+          }
           d.route = { kind: 'new', title: titleOf(text) }
           d.reason += ':needs-work'
           to = await this.startJob(text, d)
@@ -206,10 +228,14 @@ export class AssistantRouter {
           if (this.d.toAssistant) await this.d.toAssistant(text)
           else await this.d.say('assistant', "That's for the Assistant itself, which isn't reachable here.")
           break
-        case 'job':
+        case 'job': {
           to = d.route.chatId
+          const target = jobs.find((j) => j.chatId === to)
+          // Never silence: a job mid-task answers only when it gets there, so he sees where his message went.
+          if (target?.busy) await this.d.say('assistant', `→ **${target.title.replace(/[`*]/g, '')}** has it; it's mid-task and answers when it gets to it.`)
           await this.deliver(to, text, jobs)
           break
+        }
         case 'move': {
           to = d.route.chatId
           await this.d.say('assistant', movedLine(to, jobs))
@@ -256,7 +282,10 @@ export class AssistantRouter {
 
   /** A worker's reply, into the Assistant's chat labelled with its job (with its bell item and buzz when the hub gives `reply`). */
   async mirror(chat: ChatState, message: Message): Promise<void> {
-    if (!chat.worker || message.role !== 'assistant' || !message.text.trim()) return
+    if (!chat.worker || message.role !== 'assistant') return
+    // A runtime that wrote a tool call out as text (namespaced or not): never shown to him.
+    message = { ...message, text: withoutToolMarkup(message.text) }
+    if (!message.text.trim()) return
     if (!this.d.reply) return this.d.say('assistant', labelled(chat.title, message.text))
     // Its report (ask, done) is written before its turn's reply ends; one made during this turn says what the reply is.
     const r = (await this.d.lastReport?.(chat.id).catch(() => null)) ?? null
