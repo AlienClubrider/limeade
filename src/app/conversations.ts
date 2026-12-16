@@ -7,7 +7,7 @@ import {
   ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
-import { eventMarker, eventsToWake, isHandled, noticeKindFor, noticeTitle, parseEventLine, stillUnhandled, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
+import { eventMarker, eventsToWake, isHandled, noticeKindFor, noticeTitle, parseEventLine, stillRunningNote, stillUnhandled, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
 import { CARRY_BUDGET, CARRY_BUDGET_LOCAL, carryOverText, type HandoffNote } from '../domain/carry-over.ts'
 import { DEFAULT_ASSISTANT_MODEL, agentLabel, agentOfEngine, historyFor, isAgent, parseModelId, turnEngine, type AgentId, type TurnEngineKey } from '../domain/models.ts'
 import { questionLine, readNeeds, reaskPrompt, type InboxItem } from '../domain/inbox.ts'
@@ -930,7 +930,11 @@ export class Conversations extends EventEmitter {
     await this.d.fleet.setLastWake(events.at(-1)!.seq)
     for (const e of events) if (!this.assistantOnly?.(e)) await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'fleet', eventMarker(e)))
     const wake = this.quietEvent ? events.filter((e) => !this.quietEvent!(e)) : events
-    if (wake.length) void this.enqueue(ASSISTANT_ID, 'fleet', wakeMessage(wake, ackCommand(this.d.fleetNotes)), wake)
+    if (!wake.length) return true
+    const woke = new Set(wake.map((e) => e.slug))
+    const running = this.router ? this.workerChats().filter((c) => c.worker?.byAssistant && !c.worker.stopped && !woke.has(c.worker.slug)).map((c) => c.worker!.slug) : []
+    const note = stillRunningNote(running)
+    void this.enqueue(ASSISTANT_ID, 'fleet', wakeMessage(wake, ackCommand(this.d.fleetNotes)) + (note ? `\n${note}` : ''), wake)
     return true
   }
 
@@ -1293,12 +1297,10 @@ export class Conversations extends EventEmitter {
     // Assistant started reached him quiet, so its reply on it (the outcome of its split) follows its own rules.
     const byAssistant = new Set(this.workerChats().filter((c) => c.worker?.byAssistant).map((c) => c.worker!.slug))
     const echo = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported' && !byAssistant.has(e.slug))
-    // A turn on its own job's news while other jobs it started still run (the rest of its split): a progress line,
-    // kept out of his chat (below); the outcome reaches him once they come together.
-    const reportedBy = new Set(events.map((e) => e.slug))
-    const midSplit = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported' && byAssistant.has(e.slug)) &&
-      this.workerChats().some((c) => c.worker?.byAssistant && !c.worker.stopped && !reportedBy.has(c.worker.slug))
     // (Its question would be the worker's, asked already: only an explicit [needs you] buzzes.)
+    // Every reply of the Assistant's lands in his chat, whatever woke it. While parts of its split still run it marks
+    // its progress line [quiet] itself (the hub can't tell a part of a split from an unrelated job: 12-16, treating
+    // them alike dropped the outcome of one job because another was still running).
     // His message answered by starting workers (and asking nothing): it shows at once, but only the outcome buzzes him.
     const started = !!this.router && isAssistant && source !== 'fleet' && !needs && steps.some((st) => /worker_start\b|fleet start\b/.test(`${st.tool} ${st.text}`))
     const quiet = unquiet.quiet || started || (echo && needs !== 'look')
@@ -1313,9 +1315,9 @@ export class Conversations extends EventEmitter {
     // Nothing more after his last message sent into the turn: what it said is already in the thread.
     if (t.cut && !text && !steps.length && !stopped) return
     // Router mode: a turn woken only by news for the Assistant (a worker's question to it, a waiting line) is handled
-    // without a word to him, unless it needs him after all ([needs you], a question) or failed.
+    // without a word to him, unless it needs him after all ([needs you], a question) or failed. This is the only
+    // reply that is held: news of a job's result, failure or block always lands (quiet only if it says [quiet]).
     if (isAssistant && source === 'fleet' && this.assistantOnly && events.length && events.every(this.assistantOnly) && !needs && !result.error && !stopped) return
-    if (midSplit && !needs && !result.error && !stopped) return
     const reply: Message = {
       ...this.newMessage('assistant', source, text || (stopped ? 'Stopped.' : '')),
       id: replyId,

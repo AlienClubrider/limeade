@@ -1629,17 +1629,74 @@ test('router mode: an Assistant turn woken only by a worker report he already re
   await a.c.checkFleet()
   await idle(a.c, 'assistant')
   assert.notEqual(a.c.get('assistant').messages.at(-1)!.quiet, true)
-  // While another part of its split still runs, its line on this one is progress: kept out of his chat.
-  const m = setup({ claude: quietClaude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1 2026-11-17T10:00:00Z upper reported: done: --upper on feat-upper'] })
+  // While another job it started still runs, its line on this one still lands; only its own [quiet] holds the buzz.
+  const progress = new FakeEngine(async () => ({ text: '[quiet] Upper is in; waiting on count.', sessionId: 's1' }) as TurnResult)
+  const m = setup({ claude: progress, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1 2026-11-17T10:00:00Z upper reported: done: --upper on feat-upper'] })
   m.c.setRouter(async () => {})
   for (const slug of ['upper', 'count']) {
     const w = await m.c.createWorker({ title: slug, worker: { slug, byAssistant: true }, folder: '/h/dev', brief: 'a part' })
     await idle(m.c, w.id)
   }
-  const before = m.c.get('assistant').messages.filter((x) => x.role === 'assistant').length
   await m.c.checkFleet()
   await idle(m.c, 'assistant')
-  assert.equal(m.c.get('assistant').messages.filter((x) => x.role === 'assistant').length, before)
+  const line = m.c.get('assistant').messages.at(-1)!
+  assert.deepEqual([line.role, line.text, line.quiet], ['assistant', 'Upper is in; waiting on count.', true])
+  assert.equal(m.notices.items.length, 0)
+})
+
+// Reported 2026-12-16: the Assistant's reply to one of its workers' done ("slack-session-mcp v0.2.0 is out") was
+// written but never reached his chat or buzzed, because another job it had started was still running.
+test('router mode: the Assistant reply on its worker\'s done lands and buzzes while another job it started still runs', async () => {
+  const claude = new FakeEngine(async () => ({ text: 'slack-session-mcp v0.2.0 is out and merged to main.', sessionId: 's1' }) as TurnResult)
+  const h = setup({ claude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1502 2026-12-16T21:04:58Z slack reported: done: v0.2.0 live, main merged'] })
+  h.c.setRouter(async () => {}, () => false, () => false)
+  for (const slug of ['slack', 'remove-workers-page']) {
+    const w = await h.c.createWorker({ title: slug, worker: { slug, byAssistant: true }, folder: '/h/dev', brief: 'a job' })
+    await idle(h.c, w.id)
+  }
+  await h.c.checkFleet()
+  await idle(h.c, 'assistant')
+  const reply = h.c.get('assistant').messages.at(-1)!
+  assert.equal(reply.role, 'assistant')
+  assert.equal(reply.text, 'slack-session-mcp v0.2.0 is out and merged to main.')
+  assert.notEqual(reply.quiet, true)
+  assert.equal(h.notices.items.at(-1)?.body?.includes('v0.2.0'), true)
+  // It was told the other job still runs, so it can mark a split's progress line [quiet] itself.
+  assert.match(claude.calls.at(-1)!.prompt, /Still running, started by you: remove-workers-page\./)
+})
+
+test('router mode: an event turn followed at once by another event keeps both replies', async () => {
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  let armed = false
+  const claude = new FakeEngine(async () => {
+    if (armed) {
+      armed = false
+      await held
+      return { text: 'Slack MCP v0.2.0 is out.', sessionId: 's1' } as TurnResult
+    }
+    return { text: 'The Workers page is gone in 1.21.0.', sessionId: 's1' } as TurnResult
+  })
+  const lines = ['1502 2026-12-16T21:04:58Z slack reported: done: v0.2.0 live']
+  const h = setup({ claude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: lines })
+  h.c.setRouter(async () => {}, () => false, () => false)
+  for (const slug of ['slack', 'pages']) {
+    const w = await h.c.createWorker({ title: slug, worker: { slug, byAssistant: true }, folder: '/h/dev', brief: 'a job' })
+    await idle(h.c, w.id)
+  }
+  armed = true
+  const before = claude.calls.length
+  await h.c.checkFleet()
+  while (claude.calls.length === before) await new Promise((r) => setTimeout(r, 2))
+  // The second event arrives while the first turn is still running.
+  lines.push('1503 2026-12-16T21:05:10Z pages reported: done: Workers page removed')
+  await h.c.checkFleet()
+  release()
+  await idle(h.c, 'assistant')
+  const replies = h.c.get('assistant').messages.filter((m) => m.role === 'assistant').map((m) => m.text)
+  assert.ok(replies.includes('Slack MCP v0.2.0 is out.'), JSON.stringify(replies))
+  assert.ok(replies.includes('The Workers page is gone in 1.21.0.'), JSON.stringify(replies))
+  assert.equal(h.notices.items.filter((n) => n.kind !== 'needs').length >= 2, true)
 })
 
 test('router mode: a worker question only for the Assistant leaves no line in his chat; one it bounces to him still shows', async () => {

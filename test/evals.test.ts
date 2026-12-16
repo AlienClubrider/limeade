@@ -87,6 +87,15 @@ test('evals: "at least n workers started" holds the router Assistant to a split 
   assert.throws(() => task({ checks: [{ name: 'x', workersStarted: {} }] as unknown as EvalCheck[] }), TaskError)
 })
 
+test('evals: a "buzzed" reply check counts only replies that reached his phone, not quiet ones', () => {
+  const c = [{ name: 'heard', reply: 'v0\\.2\\.0', any: true, buzzed: true }] as EvalCheck[]
+  const replies = ['On it.', 'slack-session-mcp v0.2.0 is out.']
+  assert.equal(score(c, obs({ replies, replyQuiet: [true, false] }), WORK).pass, true)
+  assert.equal(score(c, obs({ replies, replyQuiet: [true, true] }), WORK).pass, false)
+  assert.equal(score(c, obs({ replies: ['On it.'], replyQuiet: [false] }), WORK).pass, false)
+  assert.throws(() => task({ checks: [{ name: 'x', reply: 'a', buzzed: 'yes' }] as unknown as EvalCheck[] }), TaskError)
+})
+
 test('evals: each kind of check scores from what the run left', () => {
   const checks: EvalCheck[] = [
     { name: 'equals', file: 'a.txt', equals: 'hi' },

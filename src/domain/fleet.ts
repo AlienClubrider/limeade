@@ -67,6 +67,15 @@ export function wakeMessage(events: readonly FleetEvent[], ack: string): string 
   return [`[fleet event] Fleet events (handle each, then ${ack}):`, ...events.map((e) => e.line)].join('\n')
 }
 
+/**
+ * Put under a wake message while other jobs the Assistant started still run: every reply of its lands in his chat,
+ * so it says itself whether this one is a part of a split (a [quiet] progress line) or a job's outcome (buzzes).
+ */
+export function stillRunningNote(names: readonly string[]): string {
+  if (!names.length) return ''
+  return `(Still running, started by you: ${names.join(', ')}. If this news is one part of a split with them, reply with one short [quiet] line; if it is a job of its own, give its outcome, not quiet.)`
+}
+
 /** The worker's state when it reported one ("done", "needs-decision", …), else the event kind. */
 export function eventState(e: FleetEvent): string {
   if (e.kind === 'reported') return /^([a-z-]+):/.exec(e.text)?.[1] ?? 'reported'

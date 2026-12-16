@@ -52,9 +52,9 @@ export type CheckRule =
   | { userQuestions: { max: number } }
   /**
    * The last reply to the user (or any, with `any`; or any from the time message `after` (1-based) was said)
-   * matches, or with `not`, doesn't. Case-insensitive.
+   * matches, or with `not`, doesn't. Case-insensitive. With `buzzed`, only replies that buzzed his phone (not quiet) count.
    */
-  | { reply: string; any?: boolean; not?: boolean; after?: number }
+  | { reply: string; any?: boolean; not?: boolean; after?: number; buzzed?: boolean }
   /** Replies that ask the user something and match: how many (a decision asked once, not over and over). */
   | { asks: string; min?: number; max?: number }
   /** Workers that called done with at least one passing check. */
@@ -156,6 +156,7 @@ function checkRule(c: unknown, bad: (why: string) => never): void {
   } else if (isStr(o.reply)) {
     regex(o.reply, `${o.name}: reply`, bad)
     if (o.after !== undefined && !(Number.isInteger(o.after) && (o.after as number) >= 1)) bad(`${o.name}: after is a message number from 1`)
+    if (o.buzzed !== undefined && typeof o.buzzed !== 'boolean') bad(`${o.name}: buzzed is true or false`)
   } else if (isStr(o.asks)) {
     regex(o.asks, `${o.name}: asks`, bad)
     if (o.min === undefined && o.max === undefined) bad(`${o.name}: an asks check has min or max`)
@@ -276,6 +277,8 @@ export interface Observation {
   /** Timed runs: when each message was said and when each reply came (epoch ms, parallel to `replies`). */
   sentAt?: number[]
   replyAt?: number[]
+  /** Which replies landed quiet, without a buzz (parallel to `replies`). */
+  replyQuiet?: boolean[]
   /** Timed runs: which messages went into a running turn (parallel to `sentAt`); that turn's reply answers them too. */
   steered?: boolean[]
   /** Timed runs: the event lines the user saw in the thread (a worker's report or done), with when they came (epoch ms). */
@@ -378,7 +381,8 @@ function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
   if ('reply' in c) {
     const re = new RegExp(c.reply, 'i')
     const from = c.after !== undefined ? o.sentAt?.[c.after - 1] : undefined
-    const pool = from !== undefined ? o.replies.filter((_, i) => (o.replyAt?.[i] ?? 0) >= from) : c.any ? o.replies : o.replies.slice(-1)
+    const heard = c.buzzed ? o.replies.map((t, i) => (o.replyQuiet?.[i] ? '' : t)) : o.replies
+    const pool = from !== undefined ? heard.filter((_, i) => (o.replyAt?.[i] ?? 0) >= from) : c.any ? heard : heard.slice(-1)
     const hit = pool.some((t) => re.test(t))
     return r(c.not ? !hit : hit, hit ? `matched /${c.reply}/` : `no match for /${c.reply}/`)
   }

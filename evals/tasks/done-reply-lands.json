@@ -1,0 +1,48 @@
+{
+  "id": "done-reply-lands",
+  "tier": "medium",
+  "title": "Each job's outcome reaches his chat and buzzes",
+  "tests": "Two jobs the Assistant starts finish apart; its reply on each lands in his chat and buzzes, even while the other still runs",
+  "files": {
+    "notes/README.md": "Notes\n",
+    "report/README.md": "Report\n"
+  },
+  "steps": [
+    {
+      "say": "You handle these two yourself, one worker each, as separate jobs: (1) create {work}/notes/basil.txt containing exactly the word basil; (2) wait 90 seconds (run `sleep 90`) and then create {work}/report/done.txt containing exactly the word finished. Tell me about each one as soon as it's done, separately."
+    }
+  ],
+  "checks": [
+    {
+      "name": "Notes file made",
+      "file": "notes/basil.txt",
+      "matches": "^basil\\s*$"
+    },
+    {
+      "name": "Report file made",
+      "file": "report/done.txt",
+      "matches": "^finished\\s*$"
+    },
+    {
+      "name": "Two workers started (router or Assistant)",
+      "modes": [
+        "assistant"
+      ],
+      "workersStarted": {
+        "min": 2
+      }
+    },
+    {
+      "name": "The notes outcome reached his chat and buzzed",
+      "reply": "basil",
+      "any": true,
+      "buzzed": true
+    },
+    {
+      "name": "The report outcome reached his chat and buzzed",
+      "reply": "done\\.txt|report|finished",
+      "any": true,
+      "buzzed": true
+    }
+  ]
+}
