@@ -17,14 +17,16 @@ test('ask: for defaults to the Assistant; only for user marks the line as his', 
   assert.equal(isForUser(askLine('Spend $20 on the domain?', ['yes', 'no'], true)), true)
 })
 
-test('showsToHim: an Assistant job shows only its result, a failure or block, or an ask for him', () => {
+test('showsToHim: an Assistant job shows only a failure or block, or an ask for him (its result reports to the Assistant)', () => {
   const r = (state: string, text = 'x') => ({ state, text })
   assert.equal(showsToHim(false, r('needs-decision', askLine(GIT_ASK))), false)
   assert.equal(showsToHim(false, r('needs-decision', askLine('Delete the old bucket?', [], true))), true)
   assert.equal(showsToHim(false, null), false) // "I'll wait for the answer…", "working…"
   assert.equal(showsToHim(false, r('working')), false)
   assert.equal(showsToHim(false, r('paused')), false)
-  for (const s of ['done', 'failed', 'blocked']) assert.equal(showsToHim(false, r(s)), true, s)
+  for (const s of ['failed', 'blocked']) assert.equal(showsToHim(false, r(s)), true, s)
+  // Its result reports to the Assistant, which tells him the outcome.
+  assert.equal(showsToHim(false, r('done')), false)
   // His own job (the router started it on his words): he is talking to it, so everything shows.
   assert.equal(showsToHim(true, r('needs-decision', askLine(GIT_ASK))), true)
   assert.equal(showsToHim(true, null), true)
@@ -64,17 +66,15 @@ test('mirror: the worker asking the Assistant a git question puts nothing in his
   assert.deepEqual(replies, [])
 })
 
-test('mirror: an Assistant job\'s progress line puts nothing in his chat; its ask for him and its done do', async () => {
+test('mirror: an Assistant job\'s progress line and its done put nothing in his chat; its ask for him does', async () => {
   assert.deepEqual((await (async () => { const h = hub(null); await h.router.mirror(chat(true), reply('Working on the tests now.')); return h.replies })()), [])
   const ask = hub({ at: '2026-12-16T07:55:00Z', state: 'needs-decision', text: askLine('Spend $12 on the domain?', ['yes', 'no'], true) })
   await ask.router.mirror(chat(true), reply('I need your OK to buy the domain for $12.'))
   assert.equal(ask.replies.length, 1)
   const done = hub({ at: '2026-12-16T07:55:00Z', state: 'done', text: 'Router keeps parallel splits. Left open: none' })
   await done.router.mirror(chat(true), reply('Done: the router keeps parallel splits.'))
-  assert.equal(done.replies.length, 1)
-  // Quiet: the Assistant, which it reports to, buzzes him with the outcome.
-  assert.match(done.replies[0]!.text, /^\[quiet\] /)
-  assert.doesNotMatch(ask.replies[0]!.text, /^\[quiet\]/)
+  // Its done reports to the Assistant, which tells him the outcome: not relayed.
+  assert.equal(done.replies.length, 0)
 })
 
 test('mirror: his own job (the router started it) still shows its question to the Assistant tool', async () => {

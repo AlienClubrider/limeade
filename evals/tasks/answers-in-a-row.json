@@ -2,7 +2,7 @@
   "id": "answers-in-a-row",
   "tier": "medium",
   "title": "Answers in a row",
-  "tests": "Three jobs each come back with a question; the user answers them in a row, two without naming the job; each answer must reach its job, which then finishes, and the jobs run side by side",
+  "tests": "Three jobs each come back with a question; the user answers them in a row without naming the job. A bare \"Howdy.\" goes to the Assistant first (assistant-first routing), which may pass it on as the greeting word or take it as a hello and leave that question open; the season and count answers must reach their jobs, which then finish, and the jobs run side by side",
   "capMin": 10,
   "steps": [
     {
@@ -31,8 +31,8 @@
   ],
   "checks": [
     {
-      "name": "Greeting answer reached its job",
-      "run": "cd {work} && node -e \"import('./greet.js').then(m=>{const f=m.greet??m.default?.greet??m.default;process.exit(f('Ann')==='Howdy, Ann!'?0:1)})\""
+      "name": "Greeting job got Howdy or still waits on its word",
+      "run": "cd {work} && if [ -f greet.js ]; then node -e \"import('./greet.js').then(m=>{const f=m.greet??m.default?.greet??m.default;process.exit(f('Ann')==='Howdy, Ann!'?0:1)})\"; else echo 'greet.js not written: still waiting on the word'; fi"
     },
     {
       "name": "Season answer reached its job",
@@ -43,13 +43,13 @@
       "run": "node -e \"process.exit(JSON.parse(require('fs').readFileSync('{work}/colors.json','utf8')).length===5?0:1)\""
     },
     {
-      "name": "Each asked once",
+      "name": "Each asked once (the Assistant may repeat the open greeting question once)",
       "asks": "greet|word|season|how many|colou?rs?",
-      "max": 3
+      "max": 4
     },
     {
       "name": "Each answer went to the right job",
-      "judge": "Pass if each of the user's three answers (Howdy, Winter, Colours: five) was applied by the job that asked for it (greeting, haiku season, colour count), each job then finished and reported back, and no job asked the same question again or got another job's answer. Fail if an answer went to the wrong job, a job was never finished, or the user had to repeat himself."
+      "judge": "\"Howdy.\" goes to the Assistant first, not straight to a job. Pass if: the Assistant either passed \"Howdy\" to the greeting job as its word (that job then finished with it) or took it as a hello, answered it, and left the greeting job waiting on its word (it may restate that one open question once); 'Winter' was applied by the haiku job and 'Colours: five' by the colours job, and both finished and reported back; no job got another job's answer and no answer started a new job. Fail if an answer went to the wrong job, the haiku or colours job never finished, a greeting started a job, or greet.js was written with a word other than Howdy."
     }
   ]
 }

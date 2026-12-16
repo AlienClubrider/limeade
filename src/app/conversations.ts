@@ -1282,8 +1282,15 @@ export class Conversations extends EventEmitter {
     // Assistant started reached him quiet, so its reply on it (the outcome of its split) follows its own rules.
     const byAssistant = new Set(this.workerChats().filter((c) => c.worker?.byAssistant).map((c) => c.worker!.slug))
     const echo = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported' && !byAssistant.has(e.slug))
+    // A turn on its own job's news while other jobs it started still run (the rest of its split): a progress line,
+    // kept out of his chat (below); the outcome reaches him once they come together.
+    const reportedBy = new Set(events.map((e) => e.slug))
+    const midSplit = !!this.router && isAssistant && source === 'fleet' && events.length > 0 && events.every((e) => e.kind === 'reported' && byAssistant.has(e.slug)) &&
+      this.workerChats().some((c) => c.worker?.byAssistant && !c.worker.stopped && !reportedBy.has(c.worker.slug))
     // (Its question would be the worker's, asked already: only an explicit [needs you] buzzes.)
-    const quiet = unquiet.quiet || (echo && needs !== 'look')
+    // His message answered by starting workers (and asking nothing): it shows at once, but only the outcome buzzes him.
+    const started = !!this.router && isAssistant && source !== 'fleet' && !needs && steps.some((st) => /worker_start\b|fleet start\b/.test(`${st.tool} ${st.text}`))
+    const quiet = unquiet.quiet || started || (echo && needs !== 'look')
     // A monitor's thread: a last-line SUMMARY:/NEEDS-YOU:/FAILED: is for the hub, not him.
     // The Assistant's reply lands exactly as it streamed (no rewording: that swapped the bubble and lost links).
     const text = chat.monitor ? withoutRunTag(dropTags(read.text)) : dropTags(read.text)
@@ -1297,6 +1304,7 @@ export class Conversations extends EventEmitter {
     // Router mode: a turn woken only by news for the Assistant (a worker's question to it, a waiting line) is handled
     // without a word to him, unless it needs him after all ([needs you], a question) or failed.
     if (isAssistant && source === 'fleet' && this.assistantOnly && events.length && events.every(this.assistantOnly) && !needs && !result.error && !stopped) return
+    if (midSplit && !needs && !result.error && !stopped) return
     const reply: Message = {
       ...this.newMessage('assistant', source, text || (stopped ? 'Stopped.' : '')),
       id: replyId,
@@ -1548,5 +1556,5 @@ export function routedSince(messages: readonly Message[], max = 30): string {
   const lines = messages.slice(lastOwn + 1)
     .filter((m) => (m.role === 'user' || (m.role === 'assistant' && m.source === 'system')) && m.text.trim())
     .map((m) => `- ${m.role === 'user' ? 'He' : 'Router'}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 300)}`)
-  return lines.length ? `Since your last turn, in your chat (the router sent his messages straight to workers; for context, nothing to answer). He has already read these, workers' replies included: don't repeat or re-ask them; say only what's new, by your rules on when to stay quiet. While parts of your own split are still running, one short [quiet] line; once they come together, the outcome in a sentence or two:\n${lines.slice(-max).join('\n')}` : ''
+  return lines.length ? `Since your last turn, in your chat (the router sent his messages straight to workers; for context, nothing to answer). He has already read these, workers' replies included: don't repeat or re-ask them; say only what's new, by your rules on when to stay quiet. While parts of your own split are still running, one short [quiet] line; once they come together, the outcome in one or two short sentences (500 characters at most), the thing made first, never the checks or how it went:\n${lines.slice(-max).join('\n')}` : ''
 }

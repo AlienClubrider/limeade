@@ -213,7 +213,7 @@ export function waitingJobs(jobs: readonly RouterJob[]): RouterJob[] {
 
 /**
  * Does a worker's reply go into his chat? His own jobs (the router started them on his words): always, he is
- * talking to them. A job the Assistant started: only its result (done), a failure or block
+ * talking to them. A job the Assistant started: only a failure or block
  * he must know, or an ask marked for him; its questions to the Assistant, progress and waiting lines never
  * (the Assistant gets those as fleet events). `report`: its report made this turn, or null.
  */
@@ -221,7 +221,8 @@ export function showsToHim(ownJob: boolean, report: { state: string; text: strin
   if (ownJob) return true
   if (!report) return false
   if (report.state === 'needs-decision') return report.text.startsWith(FOR_USER)
-  return report.state === 'done' || report.state === 'failed' || report.state === 'blocked'
+  // Its result reports to the Assistant, which tells him the outcome (all the parts of its split put together).
+  return report.state === 'failed' || report.state === 'blocked'
 }
 
 /** A request for new work, by its first word ("make it bigger" is a change to a job going: not new). */

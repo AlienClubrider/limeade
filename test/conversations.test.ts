@@ -921,7 +921,7 @@ test('finished work leads with what was made, and says so when it cannot point t
   const defaults = readFileSync(new URL('../defaults/assistant.md', import.meta.url), 'utf8')
   assert.match(defaults, /When a job made something .* put it first/)
   // A job with independent parts is split by the Assistant itself, one worker per part (any runtime or model).
-  assert.match(defaults, /Split a job with independent parts yourself: one worker per part \(own worktree and branch\), all started at once with `worker_start`, plus one worker to merge them/)
+  assert.match(defaults, /Split a job with independent parts yourself, however small each looks \(an app, a feature, "X with a, b and c"\): one worker per part \(own worktree and branch\), all started at once with `worker_start`, plus one worker to merge them/)
   assert.match(defaults, /Keep a truly small change in one worker\. Never hand the splitting to a worker\. Stay within any limit on running workers\./)
   // He never has to open a terminal: the Assistant runs it, or has a worker do it.
   assert.match(defaults, /Never ask the user to run a command or open a terminal; run it yourself or have a worker do it\./)
@@ -1588,6 +1588,17 @@ test('router mode: an Assistant turn woken only by a worker report he already re
   await a.c.checkFleet()
   await idle(a.c, 'assistant')
   assert.notEqual(a.c.get('assistant').messages.at(-1)!.quiet, true)
+  // While another part of its split still runs, its line on this one is progress: kept out of his chat.
+  const m = setup({ claude: quietClaude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1 2026-11-17T10:00:00Z upper reported: done: --upper on feat-upper'] })
+  m.c.setRouter(async () => {})
+  for (const slug of ['upper', 'count']) {
+    const w = await m.c.createWorker({ title: slug, worker: { slug, byAssistant: true }, folder: '/h/dev', brief: 'a part' })
+    await idle(m.c, w.id)
+  }
+  const before = m.c.get('assistant').messages.filter((x) => x.role === 'assistant').length
+  await m.c.checkFleet()
+  await idle(m.c, 'assistant')
+  assert.equal(m.c.get('assistant').messages.filter((x) => x.role === 'assistant').length, before)
 })
 
 test('router mode: a worker question only for the Assistant leaves no line in his chat; one it bounces to him still shows', async () => {
@@ -1634,4 +1645,19 @@ test('router mode: the Assistant reply lands exactly as it streamed, links and a
   assert.equal(reply.text, said)
   assert.equal(deltas.join(''), reply.text)
   assert.equal((reply.text.match(/\]\(\/srv\/shots\//g) ?? []).length, 4)
+})
+
+test('router mode: his message answered by starting workers shows at once but stays quiet; only the outcome buzzes', async () => {
+  const claude = new FakeEngine(async (r) => {
+    r.onEvent({ type: 'step', step: { tool: 'mcp__limeade__worker_start', text: 'Store part' } })
+    return { text: "I've started three workers, one per part.", sessionId: 's' } as TurnResult
+  })
+  const { c, notices } = setup({ claude, fleetNotes: { kind: 'builtin' }, mode: 'app' })
+  c.setRouter(async () => {})
+  await c.routerToAssistant('Build me a reading-list tool with a store, an import and a CLI')
+  await idle(c, 'assistant')
+  const last = c.get('assistant').messages.at(-1)!
+  assert.match(last.text, /started three workers/)
+  assert.equal(last.quiet, true)
+  assert.equal(notices.items.length, 0)
 })

@@ -380,10 +380,7 @@ export class AssistantRouter {
     }
     // A role with a quiet rule ([quiet]): only a finished, failed or blocked job, or a question, may buzz him.
     const final = fresh && ['done', 'failed', 'blocked', 'needs-decision'].includes(r.state)
-    // A job the Assistant started: he sees its result quiet; the Assistant, which it reports to, buzzes him with the
-    // outcome (all the parts of its split put together). Only an ask for him buzzes at once.
-    const assistantsDone = !this.ownJob(chat) && !(fresh && r.state === 'needs-decision')
-    const text = (assistantsDone || (!final && /\[quiet\]/i.test(await this.talk()))) && !/^\s*\[(?:quiet|needs you)\]/i.test(message.text) ? `[quiet] ${message.text}` : message.text
+    const text = !final && /\[quiet\]/i.test(await this.talk()) && !/^\s*\[(?:quiet|needs you)\]/i.test(message.text) ? `[quiet] ${message.text}` : message.text
     await this.d.reply(chat.title, await this.linked(await this.inRoleVoice(text)), fresh ? { state: r.state, text: r.text } : null)
   }
 

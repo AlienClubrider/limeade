@@ -58,7 +58,7 @@ export const ASSISTANT_TOOLS: readonly ToolDef[] = [
   { name: 'workers', description: 'Open workers and their last report; with a name, its reports and last reply.', inputSchema: obj({ worker: WORKER }) },
   {
     name: 'worker_start',
-    description: "Start a worker on a job. No runtime/model: the role's first combo.",
+    description: "Start a worker. A build with parts: one per part, all in one turn, then one to merge. No runtime/model: the role's first combo.",
     inputSchema: obj({
       role: str('Role name, or - for none.'), title: str('Short title.'), folder: str('Folder to work in.'),
       brief: str('Full brief, one rule per line: goal, where, what done looks like (numbered), what not to touch.'),
