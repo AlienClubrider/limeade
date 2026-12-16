@@ -34,8 +34,8 @@ export interface HubConfig {
   workersOnAssistantModel: boolean
   /** The Assistant chat routes each message to a worker (app/assistant-router.ts); ROUTER_ASSISTANT=0: the old Assistant, every message a turn. */
   routerAssistant: boolean
-  /** The router's classifier: a Claude model or local:<tag> (ROUTER_MODEL, default sonnet). */
-  routerModel: string
+  /** The router classifier's model when ROUTER_MODEL is set (it wins over Settings): a model id or Claude alias. */
+  routerModel?: string
   /** More folders every agent Limeade runs may use besides its own (Claude Code's --add-dir). */
   agentAddDirs: string[]
   /** Shared folders a worker's done may leave proof in, besides its own folder, worktree and /tmp/<worker> (PROOF_DIRS). */
@@ -109,7 +109,7 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     workersNotify: env.WORKERS_NOTIFY === '1',
     workersOnAssistantModel: env.WORKERS_ON_ASSISTANT_MODEL === '1',
     routerAssistant: env.ROUTER_ASSISTANT !== '0',
-    routerModel: env.ROUTER_MODEL?.trim() || 'sonnet',
+    ...(env.ROUTER_MODEL?.trim() ? { routerModel: env.ROUTER_MODEL.trim() } : {}),
     agentAddDirs: list(env.AGENT_ADD_DIRS).map((d) => expandHome(d, home)),
     proofDirs: list(env.PROOF_DIRS).map((d) => expandHome(d, home)),
     defaultChatModel: env.DEFAULT_CHAT_MODEL?.trim() ?? '',

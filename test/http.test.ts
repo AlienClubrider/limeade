@@ -453,6 +453,33 @@ test('Settings carries the running build, read once at start', async () => {
   }
 })
 
+test('the routing model: read and set over /router-model; a bad pick is a 400 with its reason; none when the router is off', async () => {
+  let saved: unknown = 'none'
+  const router = {
+    view: async () => ({ engine: 'claude', model: 'claude:haiku', engineLabel: 'Claude Code', modelLabel: 'Haiku 5.5', source: 'default' as const, problem: null, lastMs: null }),
+    set: async (v: unknown) => { if (v && (v as any).model === 'bad') throw new Error("Codex can't run bad"); saved = v; return router.view() },
+  }
+  const h = await start({ router })
+  try {
+    assert.equal((await (await h.call('/router-model')).json()).modelLabel, 'Haiku 5.5')
+    const bad = await h.call('/router-model', { method: 'PUT', body: JSON.stringify({ router: { engine: 'codex', model: 'bad' } }) })
+    assert.equal(bad.status, 400)
+    assert.match((await bad.json()).error, /can't run bad/)
+    assert.equal((await h.call('/router-model', { method: 'PUT', body: JSON.stringify({ router: { engine: 'codex', model: 'codex:gpt-6-luna' } }) })).status, 200)
+    assert.deepEqual(saved, { engine: 'codex', model: 'codex:gpt-6-luna' })
+    await h.call('/router-model', { method: 'PUT', body: JSON.stringify({ router: null }) })
+    assert.equal(saved, null)
+  } finally {
+    h.close()
+  }
+  const off = await start({})
+  try {
+    assert.equal((await off.call('/router-model')).status, 404)
+  } finally {
+    off.close()
+  }
+})
+
 test('Claude runs through ACP until the setting is turned off, and the setting only takes true or false', async () => {
   let data: Record<string, string> = {}
   const settings = { get: () => data, set: async (k: string, v: string) => { data = { ...data, [k]: v } } }

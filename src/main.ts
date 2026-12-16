@@ -12,7 +12,9 @@ import { applyEnvFiles, expandHome, hubConfig } from './config.ts'
 import { PiperVoice } from './adapters/piper-voice.ts'
 import { KokoroVoice } from './adapters/kokoro-voice.ts'
 import { FirstReadyVoice } from './domain/speech.ts'
-import { Conversations } from './app/conversations.ts'
+import { Conversations, engineOf } from './app/conversations.ts'
+import { RouterModel } from './app/router-model.ts'
+import { catalogFrom } from './domain/roles.ts'
 import { ClaudeCli, type LocalEndpoint } from './adapters/claude-cli.ts'
 import { ClaudeAcp, adapterEntry } from './adapters/claude-acp.ts'
 import { ChosenEngine, claudeOnAcp } from './adapters/engine-choice.ts'
@@ -594,6 +596,20 @@ const workers = fl.kind === 'scripts'
       onAssistantModel: cfg.workersOnAssistantModel,
       closeFailed: cfg.routerAssistant,
     })
+// The router's classifier model: a runtime + model like a role's combo, set in Settings (ROUTER_MODEL wins).
+const routerModel = new RouterModel({
+  ...(cfg.routerModel ? { env: cfg.routerModel } : {}),
+  settings,
+  assistant: () => conversations.get(ASSISTANT_ID),
+  catalog: async () => {
+    const m = await modelList({ localModels, claudeVersions, codex: codexSetup, claude: claudeSetup, registry })
+    return catalogFrom(m.groups, m.agents)
+  },
+  claude: claudeCli,
+  local: localModels,
+  engine: (key) => engineOf({ claude: claudeTurns, local: localTurns, codex: codexTurns, codexLocal }, registry, key),
+  folder: join(stateDir, 'router-turns'),
+})
 // Every Assistant turn carries what it owes its workers.
 if (workers instanceof HubWorkers) {
   const hw = workers
@@ -628,10 +644,8 @@ if (workers instanceof HubWorkers) {
       },
       // The Assistant runs on Claude Code: its copy is the one he edits, so its talk rules win over a stale Codex copy.
       assistantRole: () => shared.instructions('assistant', 'claude'),
-      // ROUTER_MODEL: a Claude model (sonnet by default) or local:<ollama tag>, e.g. local:qwen3.8:27b.
-      classify: (system, prompt) => cfg.routerModel.startsWith('local:')
-        ? localModels.complete({ model: cfg.routerModel.slice(6), effort: 'low', system: `/no_think ${system}`, prompt, json: true })
-        : claudeCli.complete({ model: cfg.routerModel, effort: 'low', system, prompt }),
+      // Any runtime + model (app/router-model.ts): ROUTER_MODEL, else Settings, else the Assistant's runtime's smallest.
+      classify: (system, prompt) => routerModel.classify(system, prompt),
       roles: async () => (await shared.agents()).filter((a) => a.id !== 'assistant').map((a) => a.id),
       folder: () => workDir,
       logFile: join(stateDir, 'router-log.jsonl'),
@@ -909,6 +923,7 @@ createHub({
   agents,
   registry,
   settings,
+  router: cfg.routerAssistant ? routerModel : null,
   folders: homeFolders,
   files: homeFolders,
   defaultFolder: workDir,

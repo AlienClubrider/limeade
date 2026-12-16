@@ -2671,6 +2671,49 @@ function addComboSheet(role, engines, save) {
   paint()
 }
 
+/**
+ * Settings › Assistant › Routing: the runtime and model that reads each message and picks its job. Like a
+ * role's combo (a runtime, then one of its models); a pick saves at once. "Use the default" goes back to the
+ * Assistant's runtime on its fastest model.
+ */
+async function routerSheet(router, done) {
+  let engines = null
+  let engine = router?.engine || 'claude'
+  const list = h('div')
+  const save = async (pick) => {
+    try {
+      const r = await api('PUT', '/router-model', { router: pick })
+      done(r)
+      el.close()
+    } catch (e) { toast(e.message) }
+  }
+  const paint = () => {
+    list.replaceChildren()
+    if (router?.source === 'env') list.append(h('div', { class: 'hint picker-foot' }, 'ROUTER_MODEL is set on this hub, so it wins over a pick here until it\'s removed.'))
+    if (!engines) return list.append(h('div', { class: 'working' }, h('span', { class: 'spin' })))
+    const choices = RV.engineChoices(engines)
+    list.append(h('div', { class: 'section' }, 'Runtime'), h('div', { class: 'efforts agents' }, choices.map((c) =>
+      h('button', { class: c.id === engine ? 'on' : '', onclick: () => { if (c.id !== engine) { engine = c.id; paint() } } },
+        c.label, c.note ? h('span', { class: 'agent-note' }, c.note) : null))))
+    const groups = RV.modelChoices(engines, engine)
+    if (!groups.length) list.append(h('div', { class: 'hint picker-foot' }, 'This runtime has no models to pick yet.'))
+    for (const g of groups) {
+      if (g.title) list.append(h('div', { class: 'section' }, g.title))
+      for (const m of g.models) {
+        const on = router?.source !== 'default' && router?.engine === engine && router?.model === m.id
+        list.append(h('button', { class: 'pick' + (on ? ' on' : ''), onclick: () => save({ engine, model: m.id }) },
+          h('span', { class: 'radio' }), h('span', {}, h('div', { class: 'name' }, m.label), m.why || m.hint ? h('div', { class: 'hint2' }, m.why || m.hint) : null)))
+      }
+    }
+    list.append(h('div', { class: 'hint picker-foot' }, router?.source === 'default' ? 'Now: the default, the Assistant\'s runtime on its fastest model.' : '',
+      router?.source === 'set' ? h('button', { class: 'linkbtn', onclick: () => save(null) }, 'Use the default') : null))
+  }
+  const el = sheet('Routing model', 'Reads each message you send the Assistant and passes it to its job. A small, fast model keeps replies quick.', list)
+  paint()
+  engines = (await api('GET', '/runtimes').catch(() => null))?.engines || []
+  paint()
+}
+
 /** An MCP server's keys: which are set (never their values), and a way to set or replace one. */
 function keysCard(keys, done) {
   return [
@@ -2917,6 +2960,33 @@ function openSettings() {
         h('div', { class: 'hint' }, 'Per device. Traces stay on this computer; text is looked up only while Debug mode is on.'),
       ]
     }
+    /** The Assistant's own runtime and model, and the one that routes his messages (null: the router is off). */
+    let router = undefined
+    function assistantCard() {
+      const chat = S.assistant.chat
+      if (!chat && router === undefined) return h('div', { class: 'hint', style: 'padding-top:0' }, '…')
+      if (!chat && !router) return null
+      const pickAssistant = () => modelSheet(chat.model, chat.effort, (model, effort, agent) => api('PATCH', '/chats/assistant', { model, effort, agent }).then((c) => {
+        Object.assign(S.assistant.chat, { model: c.model, effort: c.effort, mode: c.mode, agent: c.agent })
+        paintComposerChips()
+        paint()
+      }).catch((e) => toast(e.message)), true, chat.agent || 'claude')
+      const from = { env: 'Set by ROUTER_MODEL', set: 'Picked here', default: 'Default: fastest on the Assistant\'s runtime' }
+      return [
+        h('div', { class: 'card' },
+          chat ? h('button', { class: 'cardrow', onclick: pickAssistant },
+            h('span', { class: 'grow' }, h('div', {}, 'Assistant'), h('div', { class: 'small one' }, `${agentName(chat.agent)} · ${modelLabel(chat.model)}`)),
+            svg(ICON.chevR)) : null,
+          router ? h('button', { class: 'cardrow', onclick: () => routerSheet(router, (r) => { router = r; paint() }) },
+            h('span', { class: `dot${router.problem ? ' bad' : router.lastMs != null ? ' on' : ''}` }),
+            h('span', { class: 'grow' }, h('div', {}, 'Routing'),
+              h('div', { class: 'small one' }, [router.engineLabel, router.modelLabel].filter(Boolean).join(' · ') || 'No model'),
+              h('div', { class: 'small one' }, [from[router.source], router.lastMs != null ? `last answer ${(router.lastMs / 1000).toFixed(1)} s` : null].filter(Boolean).join(' · ')),
+              router.problem ? h('div', { class: 'small problem' }, router.problem) : null),
+            svg(ICON.chevR)) : null),
+        router ? h('div', { class: 'hint' }, 'Routing passes each message to the job it\'s about, or starts one. If it fails, the Assistant answers.') : null,
+      ]
+    }
     let insightsStatus = null
     async function readInsights() {
       insightsStatus = await api('GET', '/insights/status').catch(() => null)
@@ -2929,6 +2999,8 @@ function openSettings() {
         // "Runtimes": the programs that run the roles on the drawer's Roles page.
         h('div', { class: 'section' }, 'Runtimes'),
         agentsCard(),
+        h('div', { class: 'section' }, 'Assistant'),
+        assistantCard(),
         h('div', { class: 'section' }, 'Notifications'),
         notificationsCard(),
         h('div', { class: 'section' }, 'Appearance'),
@@ -2954,6 +3026,7 @@ function openSettings() {
     readPush().catch(() => {}).then(paint)
     api('GET', '/fleet-mode').then((r) => { fleetMode = r.mode; fleetFixed = !!r.fixed }).catch(() => {}).then(paint)
     api('GET', '/settings').then((r) => { hubSettings = r; S.hub = r }).catch(() => {}).then(paint)
+    api('GET', '/router-model').then((r) => { router = r }, () => { router = null }).then(paint)
     if (debugOn()) readInsights()
     readAgents()
     // Checks again in the background when the last check is over a minute old; the answer comes as an event.

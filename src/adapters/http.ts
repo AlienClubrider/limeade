@@ -25,6 +25,7 @@ import { isEffort } from '../domain/chat.ts'
 import { parseModelId } from '../domain/models.ts'
 import { modelList } from '../app/model-list.ts'
 import type { Roles } from '../app/roles.ts'
+import type { RouterModel } from '../app/router-model.ts'
 import { ExperimentError } from '../domain/experiments.ts'
 import type { Experiments } from '../app/experiments.ts'
 import { MAX_FILE_BYTES, isPreviewableImage, type StoredAttachment } from '../domain/attachments.ts'
@@ -67,6 +68,8 @@ export interface HttpOptions {
   registry?: AgentRegistry | null
   /** Hub settings (claudeAcp: 'off' runs Claude through the CLI instead of ACP; no longer in the app). */
   settings?: KeyValue | null
+  /** The router's classifier model (Settings › Assistant); null when the router is off. */
+  router?: Pick<RouterModel, 'view' | 'set'> | null
   toolbox: { url: string; key: string } | null
   /** Skills, agents and MCP servers for Claude Code and Codex together; served here instead of by Toolbox. */
   shared?: SharedConfig | null
@@ -345,6 +348,17 @@ export function createHub(o: HttpOptions): Server {
         return json(res, 200, { mode })
       }
       if (route === '/insights/text' && m === 'GET') return json(res, 200, await insightsText(url))
+      if (route === '/router-model' && o.router) {
+        if (m === 'GET') return json(res, 200, await o.router.view())
+        if (m === 'PUT') {
+          const body = await readJson(req, SMALL)
+          try {
+            return json(res, 200, await o.router.set(body.router ?? null))
+          } catch (err) {
+            throw new HubError(400, (err as Error).message)
+          }
+        }
+      }
       if (route === '/settings' && m === 'GET') return json(res, 200, hubSettings())
       if (route === '/settings' && m === 'PUT') {
         const body = await readJson(req, 1024)

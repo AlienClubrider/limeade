@@ -628,7 +628,7 @@ a.cardrow { color: inherit; text-decoration: none }
 .cardrow.combo { gap: 10px; padding-right: 6px; cursor: default }
 .cardrow.combo .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
 .cardrow.combo .default-tag { flex: none }
-.cardrow.combo .problem { color: var(--warn) } .cardrow.combo .problem.bad { color: var(--danger) }
+.cardrow .small.problem, .cardrow.combo .problem { color: var(--warn) } .cardrow.combo .problem.bad { color: var(--danger) }
 .cardrow.combo .acts { display: flex; flex: none }
 .cardrow.combo .iconbtn { width: 36px; height: 40px } .cardrow.combo .iconbtn:disabled { opacity: .3 }
 .cardrow.combo .iconbtn svg { width: 18px; height: 18px }

@@ -167,13 +167,16 @@ test('a whole-width page like Settings scrolls with the pointer over its side ma
   assert.doesNotMatch(app, /class: 'pagebody[^']*', style: '[^']*padding:/)
 })
 
-test('Settings is one card per group: coding agents, notifications, appearance, debug, connection, and keeps every control', () => {
+test('Settings is one card per group: coding agents, the Assistant and its routing model, notifications, appearance, debug, connection, and keeps every control', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
   const fn = (name: string) => { const at = app.indexOf(`function ${name}(`); assert.ok(at >= 0, name); return app.slice(at, app.indexOf('\n}\n', at)) }
   const settings = fn('openSettings')
   const sections = [...settings.matchAll(/class: 'section' \}, '([^']+)'/g)].map((m) => m[1])
-  assert.deepEqual(sections, ['Runtimes', 'Notifications', 'Appearance', 'Debug', 'Connection'])
   const has = (where: string, label: string, ...needles: string[]) => { for (const n of needles) assert.ok(where.includes(n), `${n} in ${label}`) }
+  assert.deepEqual(sections, ['Runtimes', 'Assistant', 'Notifications', 'Appearance', 'Debug', 'Connection'])
+  // the Assistant's own runtime and model, and next to it the routing model: any runtime + model, saved on the hub
+  has(settings, 'Settings', "'/router-model'", 'routerSheet(router,', "'Routing'", 'router.problem', "PATCH', '/chats/assistant'")
+  has(fn('routerSheet'), 'Routing sheet', 'RV.engineChoices(engines)', 'RV.modelChoices(engines, engine)', "PUT', '/router-model'", "'Use the default'", 'ROUTER_MODEL')
   // one row per agent (Claude Code, Codex, added ones), each opening its own page; adding goes through one sheet
   has(settings, 'Settings', 'openAgentSetup(v.agent)', 'builtInState(v,', 'registryRows(registry)', 'registryPlugins(registry)', "'Add a runtime'", 'openAddAgent(')
   has(fn('openAddAgent'), 'Add a runtime', 'openAgentSetup(v.agent)', 'AGENT_PRESETS', "'Another runtime'", 'openAgentEditor(null')

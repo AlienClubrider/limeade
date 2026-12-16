@@ -32,7 +32,9 @@ Open **Settings** (the gear):
 1. **Runtimes**: Claude Code and Codex show here once installed, green when ready. **Add a runtime**
    installs a missing one, or adds another such as Gemini CLI. Each runtime signs in on its own page, with a
    link (your subscription) or an API key. Limeade never copies their sign-ins.
-2. **Notifications**: turn them on for this browser.
+2. **Assistant**: its runtime and model, and the small model that routes your messages to their jobs (any
+   runtime; by default the Assistant's runtime on its fastest model).
+3. **Notifications**: turn them on for this browser.
 
 Then say hello on the **Assistant** page. A new install gets a default Assistant role in Claude Code and
 Codex (unless you already have one), and a **designer** role for UI work (with Anthropic's `frontend-design`
