@@ -1560,3 +1560,26 @@ test('router mode: an Assistant turn woken only by a worker report he already re
   assert.equal(h.notices.items.length, 0)
   assert.equal(h.c.get('assistant').messages.at(-1)!.quiet, true)
 })
+
+test('router mode: the Assistant reply lands exactly as it streamed, links and all', async () => {
+  const said = 'Four shots are ready for you to look at. They show the new bubble in light and dark. ' +
+    'Each one is linked below. ' +
+    ['a', 'b', 'c', 'd'].map((n) => `[${n}.png](/srv/shots/${n}.png)`).join(' ')
+  const claude = new FakeEngine(async (r) => {
+    r.onEvent({ type: 'text', text: said.slice(0, 40) })
+    r.onEvent({ type: 'text', text: said.slice(40) })
+    return { text: said, sessionId: 's' } as TurnResult
+  })
+  const { c } = setup({ claude })
+  const deltas: string[] = []
+  c.on('delta', (e: { chatId: string; text: string }) => { if (e.chatId === 'assistant') deltas.push(e.text) })
+  // What main.ts handed in before: a rewording of the reply by the role's talk rules. It must not touch it.
+  ;(c as unknown as { setRouter: (...a: unknown[]) => void }).setRouter(async () => {}, undefined, async () => 'Reworded, links gone.')
+  await c.routerToAssistant('show me the shots')
+  while (!claude.calls.length) await new Promise((r) => setTimeout(r, 5))
+  await idle(c, 'assistant')
+  const reply = c.get('assistant').messages.at(-1)!
+  assert.equal(reply.text, said)
+  assert.equal(deltas.join(''), reply.text)
+  assert.equal((reply.text.match(/\]\(\/srv\/shots\//g) ?? []).length, 4)
+})

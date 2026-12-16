@@ -623,8 +623,7 @@ if (workers instanceof HubWorkers) {
     const workerSlugs = () => new Set(conversations.workerChats().map((c) => c.worker!.slug))
     await router.restore()
     conversations.setRouter((text) => router.handle(text), (e) =>
-      e.kind === 'reported' && workerSlugs().has(e.slug) && (/^(?:needs-decision|failed|blocked):/.test(e.text) || (/^done:/.test(e.text) && e.text.includes(CLOSES))),
-      (text) => router.inRoleVoice(text))
+      e.kind === 'reported' && workerSlugs().has(e.slug) && (/^(?:needs-decision|failed|blocked):/.test(e.text) || (/^done:/.test(e.text) && e.text.includes(CLOSES))))
     conversations.on('message', ({ chatId, message }: { chatId: string; message: Message }) => {
       if (chatId === 'assistant') return
       const chat = conversations.workerChats().find((c) => c.id === chatId)
