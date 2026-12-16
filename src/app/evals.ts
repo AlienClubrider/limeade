@@ -230,10 +230,12 @@ export class EvalRunner {
     const mine = transcript.filter((m) => m.role === 'assistant' && m.text.trim())
     const replies = mine.map((m) => m.text)
     const replyAt = mine.map((m) => Date.parse(m.at) || 0)
+    const users = transcript.filter((m) => m.role === 'user')
+    const steered = users.length === sentAt.length ? users.map((m) => !!m.steered) : undefined
     const events = threadEvents(transcript)
     const records = hub.workerRecords()
     const obs = this.observe(checks, hub, {
-      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt, events,
+      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt, ...(steered ? { steered } : {}), events,
       proofs: records.proofs, end, ...(error ? { error } : {}),
     })
     obs.chat = transcript.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text.trim()).map((m) => ({ role: m.role as 'user' | 'assistant', text: m.text, quiet: !!m.quiet }))

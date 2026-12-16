@@ -61,3 +61,22 @@ test('activity line: router steps then the Assistant turn, newest last; gone whe
   // An Assistant turn of its own (worker news), no router steps.
   assert.equal(jobs.now(jobs.activity(undefined, [], { busy: true, writing: false, line })), 'Assistant: Thinking…')
 })
+
+test('router: mid-turn, a message no rule sends to a job goes into the Assistant\'s running turn at once, no classifier wait', async () => {
+  const chats = [] as unknown as ChatState[]
+  let classified = 0
+  const sent: string[] = []
+  const router = new AssistantRouter({
+    workerChats: () => chats, sendTo: async () => {}, say: async () => {}, roles: async () => [], folder: () => '/tmp', logFile: null,
+    startWorker: async () => ({ slug: 'w1', chatId: 'w1' }),
+    classify: async () => { classified++; return '{"new": "Short answer", "role": "general"}' },
+    toAssistant: async (text) => void sent.push(text),
+    assistantSteerable: () => true,
+  })
+  const d = await router.decide('Also keep it short, 3 bullets max', [])
+  assert.deepEqual(d, { route: { kind: 'assistant' }, reason: 'rule:steer' })
+  assert.equal(classified, 0)
+  assert.equal(whyWords('rule:steer'), 'into its running turn')
+  // Plain new work still starts its own job.
+  assert.equal((await router.decide('Write a haiku into haiku.md', [])).route.kind, 'new')
+})

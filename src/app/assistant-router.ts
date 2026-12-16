@@ -24,6 +24,8 @@ interface Deps {
   /** His message as a real Assistant turn (what only the Assistant's tools can do). */
   /** A real Assistant turn on his message; the note (his jobs right now) is for it only. */
   toAssistant?: (text: string, note?: string) => Promise<void>
+  /** The Assistant's turn is running and takes messages as it runs: what isn't clearly a job's goes into it at once. */
+  assistantSteerable?: () => boolean
   /** The files in a folder (null: not a folder), so a relayed reply can link each file. */
   listFolder?: (path: string) => Promise<string[] | null>
   home?: string
@@ -238,6 +240,9 @@ export class AssistantRouter {
     if (!this.d.toAssistant) return this.decideJobFirst(text, jobs)
     const ruled = routeAssistantFirst(text, jobs)
     if (ruled) return ruled
+    // Mid-turn, the classifier's seconds could let the turn end first and his message wait for a turn of its own:
+    // it steers the running turn now, as before the router (the Assistant hands it on to a job if it's that job's).
+    if (this.d.assistantSteerable?.()) return { route: { kind: 'assistant' }, reason: 'rule:steer' }
     const waiting = waitingJobs(jobs)
     const roles = await this.d.roles().catch(() => [])
     const a = opensAnswerPrompt(text, waiting, roles)

@@ -19,6 +19,7 @@ export function whyWords(reason: string): string {
     'rule:assistant': 'only the Assistant can do it',
     'rule:meta': 'about Limeade',
     'rule:to-you': 'said to the Assistant',
+    'rule:steer': 'into its running turn',
     'rule:status': 'you asked how jobs stand',
     'rule:move': 'you said it was for another job',
     'rule:work': 'new work',

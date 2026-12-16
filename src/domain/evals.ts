@@ -276,6 +276,8 @@ export interface Observation {
   /** Timed runs: when each message was said and when each reply came (epoch ms, parallel to `replies`). */
   sentAt?: number[]
   replyAt?: number[]
+  /** Timed runs: which messages went into a running turn (parallel to `sentAt`); that turn's reply answers them too. */
+  steered?: boolean[]
   /** Timed runs: the event lines the user saw in the thread (a worker's report or done), with when they came (epoch ms). */
   events?: { at: number; text: string }[]
   /** Per worker that called done: how many of its checks passed. */
@@ -358,10 +360,12 @@ function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
     // Each message takes its own reply: the first one after it not already taken by an earlier message.
     const free = [...at].sort((a, b) => a - b)
     const silent: number[] = []
+    const within = (r: number, t: number) => r >= t && r - t <= c.answered.withinSecs * 1000
     sent.forEach((t, i) => {
       const k = free.findIndex((r) => r >= t)
-      if (k >= 0 && free[k]! - t <= c.answered.withinSecs * 1000) free.splice(k, 1)
-      else silent.push(i + 1)
+      if (k >= 0 && within(free[k]!, t)) free.splice(k, 1)
+      // Sent into a running turn: the reply that turn gives (taken by an earlier message) answers it too.
+      else if (!(o.steered?.[i] && at.some((r) => within(r, t)))) silent.push(i + 1)
     })
     return r(sent.length > 0 && !silent.length, silent.length ? `no reply within ${c.answered.withinSecs} s to message ${silent.join(', ')}` : `all ${sent.length} answered`)
   }

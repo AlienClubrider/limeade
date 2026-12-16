@@ -1556,6 +1556,47 @@ test('router mode: routed to the Assistant, the chat never reads idle between th
   assert.equal(busy.indexOf(false), busy.length - 1, `busy went false mid-turn: ${busy}`)
 })
 
+test('router mode: a message routed to the Assistant mid-turn steers that turn, never queues (the owner, 2026-12-16)', async () => {
+  const claude = new SteerEngine()
+  const { c } = setup({ claude })
+  const routed: Promise<void>[] = []
+  c.setRouter((text) => { const p = c.routerToAssistant(text, '(his jobs: none)'); routed.push(p); return p })
+  await c.send('assistant', 'look into it')
+  await turnStarted(claude)
+  claude.turn.onEvent({ type: 'text', text: 'Found the first part.' })
+  const follow = await c.send('assistant', 'and the second part?')
+  await Promise.all(routed)
+  // Into the running turn, with the router's note for the Assistant; nothing waits, no "I'll answer after" line.
+  assert.deepEqual(claude.steered, [{ id: follow.id, prompt: 'and the second part?\n\n(his jobs: none)' }])
+  assert.deepEqual(c.get('assistant').waiting, [])
+  claude.turn.onEvent({ type: 'text', text: 'Second part done.' })
+  claude.finish({ text: 'Second part done.', sessionId: 's' })
+  await idle(c, 'assistant')
+  assert.deepEqual(c.get('assistant').messages.map((m) => [m.role, m.text]), [
+    ['user', 'look into it'],
+    ['assistant', 'Found the first part.'],
+    ['user', 'and the second part?'],
+    ['assistant', 'Second part done.'],
+  ])
+  assert.equal(c.get('assistant').messages[2]!.steered, true)
+  assert.equal(claude.calls.length, 1)
+})
+
+test('router mode: a runtime that cannot steer runs his mid-turn message next, and says so', async () => {
+  let release!: () => void
+  const claude = new FakeEngine((r) => r.prompt.includes('first thing') ? new Promise<TurnResult>((res) => (release = () => res({ text: 'One.', sessionId: 's' } as TurnResult))) : Promise.resolve({ text: 'Two.', sessionId: 's' } as TurnResult))
+  const { c } = setup({ claude })
+  c.setRouter((text) => c.routerToAssistant(text))
+  await c.send('assistant', 'first thing')
+  while (!release) await new Promise((r) => setTimeout(r, 1))
+  await c.send('assistant', 'second thing')
+  await new Promise((r) => setTimeout(r, 5))
+  assert.match(c.get('assistant').messages.at(-1)!.text, /as soon as I finish/)
+  release()
+  await idle(c, 'assistant')
+  assert.equal(claude.calls.length, 2)
+})
+
 test('router mode: a worker reply marked [quiet] shows without the marker and never buzzes; router lines are quiet', async () => {
   const { c, notices } = setup()
   await c.routerReply('Shop codes', '[quiet] Still running the slow suite.', null)

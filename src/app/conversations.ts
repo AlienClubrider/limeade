@@ -648,8 +648,8 @@ export class Conversations extends EventEmitter {
    * so the thread reads in the order things happened. If the turn ends without taking it in, it runs as
    * a turn of its own after.
    */
-  private async steerIn(id: string, message: Message, files: readonly StoredAttachment[], steer: Steer) {
-    const took = steer({ id: message.id, prompt: message.text, ...(files.length ? { attachments: files } : {}) })
+  private async steerIn(id: string, message: Message, files: readonly StoredAttachment[], steer: Steer, prompt = message.text) {
+    const took = steer({ id: message.id, prompt, ...(files.length ? { attachments: files } : {}) })
     const live = this.live.get(id)
     let part: Message | null = null
     let carried = ''
@@ -664,9 +664,11 @@ export class Conversations extends EventEmitter {
       this.live.set(id, { ...live, messageId: part ? randomUUID() : live.messageId, text: carried, steps: [], cut })
     }
     const next = this.live.get(id)
+    message = { ...message, steered: true }
     await this.save(id, (c) => ({
       ...c,
-      messages: [...c.messages, ...(part ? [part] : []), message],
+      // (Router mode: his message is in the chat already; it moves below the reply so far.)
+      messages: [...c.messages.filter((m) => m.id !== message.id), ...(part ? [part] : []), message],
       ...(c.liveTurn && next ? { liveTurn: { ...c.liveTurn, replyId: next.messageId, ...(next.cut ? { cut: next.cut } : {}) } } : {}),
     }))
     // `before`: wherever his message already is on screen (the app adds it when the send returns).
@@ -674,7 +676,7 @@ export class Conversations extends EventEmitter {
     this.emit('message', { chatId: id, message })
     if (part && carried) this.emit('live', { chatId: id, messageId: next!.messageId, text: carried, steps: [] })
     void took.then((ok) => {
-      if (!ok) void this.enqueue(id, 'chat', message.text, [], message.id, [...files])
+      if (!ok) void this.enqueue(id, 'chat', prompt, [], message.id, [...files])
     })
   }
 
@@ -853,14 +855,23 @@ export class Conversations extends EventEmitter {
     this.assistantOnly = assistantOnly ?? null
   }
 
+  /** The Assistant's turn is running and takes his messages as it runs, with nothing of his waiting behind it. */
+  assistantSteerable(): boolean {
+    return this.steers.has(ASSISTANT_ID) && !this.waiting(ASSISTANT_ID).length
+  }
+
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */
   async routerToAssistant(text: string, note = ''): Promise<void> {
     const message = this.assistant().messages.findLast((m) => m.role === 'user' && m.text === text.trim())
-    // Never silence: mid-turn, it answers only when that turn ends, so he's told it's next.
+    const prompt = note ? `${text}\n\n${note}` : text
+    // A turn is running and nothing of his waits behind it: his message goes into that turn (steering), as in any chat.
+    const steer = this.steers.get(ASSISTANT_ID)
+    if (message && steer && this.assistantSteerable()) return this.steerIn(ASSISTANT_ID, message, [], steer, prompt)
+    // A runtime that can't steer: it answers only when that turn ends, so he's told it's next (never silence).
     if (this.running.has(ASSISTANT_ID) || this.queuedFor(ASSISTANT_ID) || this.starting.has(ASSISTANT_ID)) await this.routerSay('assistant', "Got it, I'll answer this as soon as I finish what I'm on.")
     // Not awaited: the turn runs on its own, like any message of his.
     // (The note, what the router knows about his jobs right now, is for the Assistant only; his message shows as he wrote it.)
-    void this.enqueue(ASSISTANT_ID, 'chat', note ? `${text}\n\n${note}` : text, [], message?.id)
+    void this.enqueue(ASSISTANT_ID, 'chat', prompt, [], message?.id)
   }
 
   /** A line from the router into the Assistant's chat. */

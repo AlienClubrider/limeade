@@ -35,6 +35,8 @@ export interface ChatMessage {
   at: string
   /** No phone buzz for it (a [quiet] reply, or the router's own lines). */
   quiet?: boolean
+  /** His message went into a running turn. */
+  steered?: true
 }
 
 export interface ChatView {

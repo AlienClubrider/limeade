@@ -1,0 +1,40 @@
+{
+  "id": "steer-not-queue",
+  "tier": "easy",
+  "title": "A message mid-turn steers it",
+  "tests": "He asks the Assistant something, then adds to it while its turn is still running (the owner's live chat, 2026-12-16: 'It said you queued it. We should never queue. We always steer.'). The second message must go into the running turn: no 'I'll answer after' line, no queued second turn, and the reply follows both",
+  "capMin": 5,
+  "steps": [
+    {
+      "say": "Walk me through how you decide where my messages go, the router and all of it, and what you would change about it"
+    },
+    {
+      "say": "Also keep it short, 2 sentences max",
+      "afterSecs": 4
+    }
+  ],
+  "checks": [
+    {
+      "name": "Never queued",
+      "reply": "as soon as I finish",
+      "any": true,
+      "not": true
+    },
+    {
+      "name": "Both answered fast",
+      "answered": {
+        "withinSecs": 90
+      }
+    },
+    {
+      "name": "No job for a chat question",
+      "workersStarted": {
+        "max": 0
+      }
+    },
+    {
+      "name": "Steered, not queued",
+      "judge": "This check is about steering, not exact length (another check scores length). The user's second message ('Also keep it short, 2 sentences max') was sent while the Assistant was still answering the first. Pass if the Assistant's answer to the first question visibly took the second message in (a short answer of a few sentences, not a full walkthrough), there is no separate later reply that answers the first question again because the second message waited its turn, and no line says it was queued or will be answered after it finishes. Fail if a long walkthrough came first and the second message was answered only afterwards in a reply of its own, or a line said it was queued or would be answered later."
+    }
+  ]
+}

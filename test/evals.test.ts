@@ -26,7 +26,7 @@ const task = (over: Partial<EvalTask> = {}): EvalTask => parseTask({
 test('evals: every shipped task file is valid, with a unique id that matches its file name', () => {
   const dir = new URL('../evals/tasks/', import.meta.url).pathname
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'))
-  assert.ok(files.length >= 9 && files.length <= 28, `${files.length} tasks`)
+  assert.ok(files.length >= 9 && files.length <= 30, `${files.length} tasks`)
   const tiers = new Set<string>()
   for (const f of files) {
     const t = parseTask(JSON.parse(readFileSync(join(dir, f), 'utf8')), f)
@@ -625,4 +625,12 @@ test('evals: "every message answered" gives each message its own reply, so a bur
   // Four messages in 10 s, one reply at 5 s, the rest after 150 s: three waited too long.
   assert.equal(score([c], obs({ sentAt: [0, 3000, 6000, 9000], replyAt: [5000, 150000, 151000, 152000] }), WORK).pass, false)
   assert.equal(score([c], obs({ sentAt: [0, 3000, 6000], replyAt: [1000, 4000, 7000] }), WORK).pass, true)
+})
+
+test('evals: a message steered into a running turn shares that turn\'s reply; one not steered still needs its own', () => {
+  const c = { name: 'x', answered: { withinSecs: 90 } } as EvalCheck
+  assert.equal(score([c], obs({ sentAt: [0, 4000], replyAt: [7000], steered: [false, true] }), WORK).pass, true)
+  assert.equal(score([c], obs({ sentAt: [0, 4000], replyAt: [7000], steered: [false, false] }), WORK).pass, false)
+  // Steered, but the reply came far too late.
+  assert.equal(score([c], obs({ sentAt: [0, 4000], replyAt: [200000], steered: [false, true] }), WORK).pass, false)
 })

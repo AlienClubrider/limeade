@@ -42,6 +42,8 @@ export interface Message {
   quiet?: boolean
   /** The user's messages: files they sent with it. */
   attachments?: import('./attachments.ts').Attachment[]
+  /** The user's messages: sent into a running turn (steering), whose reply answers it along with what came before. */
+  steered?: true
 }
 
 export interface Chat {
