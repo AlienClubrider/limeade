@@ -153,7 +153,7 @@ export function createHub(o: HttpOptions): Server {
   const c = o.conversations
   const text = o.text ?? new InsightsText({ chat: (id) => c.get(id), files: o.files })
 
-  for (const ev of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'chat', 'inbox']) {
+  for (const ev of ['message', 'delta', 'live', 'step', 'busy', 'activity', 'approval', 'approval_done', 'notice', 'chat', 'inbox']) {
     c.on(ev, (data) => broadcast(ev, data))
   }
   for (const ev of ['pull', 'local_models']) o.machineModels?.on(ev, (data) => broadcast(ev, data))

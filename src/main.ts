@@ -649,6 +649,7 @@ if (workers instanceof HubWorkers) {
       roles: async () => (await shared.agents()).filter((a) => a.id !== 'assistant').map((a) => a.id),
       folder: () => workDir,
       logFile: join(stateDir, 'router-log.jsonl'),
+      activity: (s) => conversations.routerStep(s),
     })
     // Worker news the user already saw as its labelled reply (a done whose proof passed, a question, a failure or
     // block it explained) wakes no Assistant turn; stuck, no-proof and approval news still does.

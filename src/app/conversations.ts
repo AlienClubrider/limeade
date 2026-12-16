@@ -21,6 +21,7 @@ import { offeredChoices } from '../ports.ts'
 import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
 import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.ts'
 import { nearlyFull } from '../domain/context-budget.ts'
+import type { ActivityStep } from '../domain/router-activity.ts'
 
 /** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
 interface TurnTrace {
@@ -165,6 +166,8 @@ export interface ChatState extends Chat {
   waiting?: string[]
   /** The running turn so far, so a page that (re)loads mid-reply shows all of it. */
   live?: LiveText
+  /** The Assistant's chat in router mode: the router's steps on his latest message (while it's busy). */
+  activity?: (ActivityStep & { at: string })[]
 }
 
 interface LiveText {
@@ -251,6 +254,7 @@ interface Deps {
  *  'live'     { chatId, messageId, text, steps } a running turn so far (picked up after a hub restart)
  *  'step'     { chatId, messageId, step }       a tool call in a running turn
  *  'busy'     { chatId, busy }
+ *  'activity' { chatId, steps }                the router's steps on his latest message (the Assistant's chat)
  *  'approval' PendingApproval
  *  'approval_done' { id, decision }             answered, or 'expired' when its turn ended
  *  'turn_failed' { chatId, model, error }     a turn ended with an error (the sign-in check looks for auth errors)
@@ -353,7 +357,8 @@ export class Conversations extends EventEmitter {
     const live = this.live.get(id)
     // A monitor's thread: replies kept before tags were dropped show without them too.
     if (chat.monitor) chat = { ...chat, messages: chat.messages.map((m) => (m.role === 'assistant' ? { ...m, text: withoutRunTag(m.text) } : m)) }
-    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id) || (id === ASSISTANT_ID && this.routing > 0), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}) }
+    const activity = id === ASSISTANT_ID && this.routerSteps.length ? { activity: [...this.routerSteps] } : {}
+    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id) || (id === ASSISTANT_ID && this.routing > 0), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}), ...activity }
   }
 
   pendingApprovals(): PendingApproval[] {
@@ -558,7 +563,7 @@ export class Conversations extends EventEmitter {
       next.title = titleFrom(patch.title, 80)
       next.renamed = true
     }
-    const { busy: _busy, ...plain } = next as ChatState
+    const { busy: _busy, activity: _activity, ...plain } = next as ChatState
     await this.d.store.save(plain)
     this.tellChatList(plain)
     return { ...plain, busy: chat.busy }
@@ -616,6 +621,7 @@ export class Conversations extends EventEmitter {
       await this.save(id, (c) => ({ ...c, messages: [...c.messages, message] }))
       this.emit('message', { chatId: id, message })
       // Busy while it routes (a role pick or a new worker can take seconds after the ack), so nothing looks idle.
+      this.routerSteps = []
       this.routing++
       this.emitBusy(id, true)
       void this.router(message.text).catch((err) => console.error(`router: ${(err as Error).message}`)).finally(() => {
@@ -831,6 +837,13 @@ export class Conversations extends EventEmitter {
   private routing = 0
   /** Router mode: worker news the user already saw (its labelled reply) wakes no Assistant turn. */
   private quietEvent: ((e: FleetEvent) => boolean) | null = null
+  /** Router mode: what the router did with his latest message, for the activity line; cleared when the chat goes idle. */
+  private routerSteps: (ActivityStep & { at: string })[] = []
+  routerStep(s: ActivityStep): void {
+    this.routerSteps = [...this.routerSteps, { ...s, at: this.now().toISOString() }].slice(-20)
+    this.emit('activity', { chatId: ASSISTANT_ID, steps: this.routerSteps })
+  }
+
   setRouter(route: (text: string) => Promise<void>, quiet?: (e: FleetEvent) => boolean): void {
     this.router = route
     this.quietEvent = quiet ?? null
@@ -922,6 +935,7 @@ export class Conversations extends EventEmitter {
 
   /** 'busy', with the messages still waiting, so the app shows the running reply above them. */
   private emitBusy(id: string, busy: boolean) {
+    if (id === ASSISTANT_ID && !busy) this.routerSteps = []
     this.emit('busy', { chatId: id, busy, waiting: this.waiting(id) })
   }
 

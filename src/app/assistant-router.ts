@@ -9,6 +9,7 @@ import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
 import { linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
+import { routedStep, type ActivityStep } from '../domain/router-activity.ts'
 
 interface Deps {
   workerChats: () => ChatState[]
@@ -35,6 +36,8 @@ interface Deps {
   folder: () => string
   /** The routing log (JSONL), one line per decision with its reason. */
   logFile: string | null
+  /** A step for the Assistant chat's activity line (reading his message, where it went and why). */
+  activity?: (s: ActivityStep) => void
   now?: () => number
 }
 
@@ -248,8 +251,10 @@ export class AssistantRouter {
 
   async handle(text: string): Promise<void> {
     const t0 = (this.d.now ?? Date.now)()
+    this.d.activity?.({ who: 'Router', text: 'Reading your message' })
     const jobs = await this.jobs()
     const d = await this.decide(text, jobs)
+    this.d.activity?.(routedStep(d, jobs))
     let to: string | null = null
     try {
       switch (d.route.kind) {
@@ -265,6 +270,7 @@ export class AssistantRouter {
           }
           d.route = { kind: 'new', title: titleOf(text) }
           d.reason += ':needs-work'
+          this.d.activity?.(routedStep(d, jobs))
           to = await this.startJob(text, d)
           break
         case 'assistant':

@@ -23,7 +23,35 @@
     return [r.role, r.now].filter(Boolean).join(' · ')
   }
 
-  const api = { rows, label, detail }
+  /**
+   * The Assistant chat's activity line: the router's steps on his latest message, then the Assistant turn's
+   * steps, newest last. Each row: who, what (the newest one as it happens, "…"), why. Empty when idle.
+   * `line` is stepLine.line; `writing`: the turn is writing its reply.
+   */
+  function activity(routerSteps, steps, { busy, writing, line }) {
+    if (!busy) return []
+    const out = (routerSteps || []).map((s) => ({ who: s.who || 'Router', text: s.text, why: s.why || '' }))
+    const sent = out.at(-1)?.text || ''
+    ;(steps || []).forEach((s, i) => {
+      const last = i === steps.length - 1 && !writing
+      const l = line(s, !last)
+      const verb = l.kind === 'cmd' ? (last ? 'Running' : 'Ran') : ''
+      out.push({ who: 'Assistant', text: verb ? `${verb} ${l.text}` : l.text, why: '', kind: l.kind, ...(verb ? { verb, cmd: l.text } : {}) })
+    })
+    // A turn of the Assistant's own with no step yet is thinking; one the router sent to a job isn't the Assistant's.
+    if (writing) out.push({ who: 'Assistant', text: 'Writing reply', why: '' })
+    else if (!(steps || []).length && (!out.length || sent === '→ Assistant')) out.push({ who: 'Assistant', text: 'Thinking', why: '' })
+    if (out.length) out[out.length - 1].now = true
+    return out
+  }
+
+  /** The collapsed line: the newest step, "Router: → Shop codes", "Assistant: Running npm test…". */
+  function now(rows) {
+    const r = rows.at(-1)
+    return r ? `${r.who}: ${r.text}${r.now && !r.text.startsWith('→') ? '…' : ''}` : ''
+  }
+
+  const api = { rows, label, detail, activity, now }
   if (typeof window !== 'undefined') window.runningJobs = api
   if (typeof module !== 'undefined') module.exports = api
 })()

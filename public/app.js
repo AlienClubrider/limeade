@@ -45,6 +45,7 @@ const ICON = {
   folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>',
   chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
   term: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/>',
+  route: '<circle cx="6" cy="19" r="2.5"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="2.5"/>',
   person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>',
   play: '<path d="M8 5.5v13l10.5-6.5z"/>',
@@ -411,7 +412,7 @@ function connect() {
     // EventSource retries on its own; if it gave up (e.g. Access signed out), try again later.
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 5000)
   }
-  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights', 'experiment', 'playground']) {
+  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'activity', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights', 'experiment', 'playground']) {
     es.addEventListener(name, (e) => {
       let data = {}
       try { data = JSON.parse(e.data) } catch {}
@@ -434,6 +435,10 @@ function onEvent(name, d) {
   if (name === 'playground') return void document.dispatchEvent(new CustomEvent('playground', { detail: d }))
   if (name === 'inbox') { setInbox(d.items || []); return }
   if (name === 'chat') return chatChanged(d)
+  if (name === 'activity') {
+    if (d.chatId === 'assistant' && S.assistant.chat) { S.assistant.chat.activity = d.steps || []; paintActivity() }
+    return
+  }
   if (name === 'approval_done') {
     for (const V of [S.assistant, S.openChat]) if (V) { V.approvals = V.approvals.filter((a) => a.id !== d.id); paintConvo(V) }
     return
@@ -623,6 +628,7 @@ function applyEvent(V, name, d) {
     ;(V.liveSteps[d.messageId] ||= []).push(d.step)
   } else if (name === 'busy') {
     V.chat.busy = !!d.busy
+    if (!V.chat.busy) delete V.chat.activity
     if (d.waiting) V.chat.waiting = d.waiting
     if (!V.chat.busy) liveTurn.settle(V)
   } else if (name === 'approval') {
@@ -708,6 +714,7 @@ function queuedShown(V) {
 /** The running turn at the bottom of a thread: what it's doing and what it has said so far. */
 function paintLive(V) {
   const A = V
+  if (V === S.assistant) paintActivity()
   if (!V.live) return
   if (!(A.chat.busy || Object.keys(A.streaming).length)) return V.live.replaceChildren()
   if (V.live.dataset.queued !== String(queuedShown(V))) return paintConvo(V) // a waiting message's label changes
@@ -728,6 +735,42 @@ function paintLive(V) {
   // A step that runs on: repaint now and then so its time keeps counting.
   clearTimeout(V.tick)
   if (running?.since) V.tick = setTimeout(() => liveSoon(V), 15000)
+}
+
+/**
+ * Over the Assistant's composer while its chat is busy: one line, what the router and the Assistant are doing
+ * now. Tapped (or swiped down to close), one row per step on his latest message, newest last. Gone when idle.
+ */
+function paintActivity() {
+  const box = $('#assistant-activity')
+  const A = S.assistant
+  if (!box || !A.chat) return
+  const ids = Object.keys(A.streaming).length ? Object.keys(A.streaming) : Object.keys(A.liveSteps)
+  const id = ids[ids.length - 1]
+  const steps = (id && A.liveSteps[id]) || []
+  const { writing } = liveTurn.liveView(A.streaming[id], steps, A.chat.busy)
+  const rows = window.runningJobs.activity(A.chat.activity, steps, { busy: A.chat.busy, writing, line: stepLine.line })
+  box.hidden = !rows.length
+  if (!rows.length) { box.classList.remove('open'); return box.replaceChildren() }
+  const open = box.classList.contains('open')
+  const toggle = () => { box.classList.toggle('open'); paintActivity() }
+  const last = rows[rows.length - 1]
+  const icon = (r) => svg(r.who === 'Router' ? ICON.route : ICON[STEP_ICON[r.kind] || 'chip'])
+  put(box,
+    h('button', { class: 'status-line live activity-now', 'aria-expanded': String(open), 'aria-label': `${window.runningJobs.now(rows)} Show steps`, onclick: toggle },
+      icon(last), h('span', { class: 'shimmer' }, h('b', {}, `${last.who}: `), window.runningJobs.now(rows).slice(last.who.length + 2)), svg(ICON[open ? 'chevD' : 'chevR'])),
+    open ? h('ol', { class: 'activity-rows', 'aria-label': 'Steps on your latest message' }, rows.map((r) => h('li', { class: r.now ? 'now' : '' },
+      icon(r), h('span', { class: 'line' }, h('b', {}, r.who), ' ', r.cmd ? [`${r.verb} `, h('span', { class: 'mono' }, r.cmd)] : r.text, r.why ? h('span', { class: 'why' }, ` · ${r.why}`) : null)))) : null)
+}
+// Swipe the open list down to close it.
+{
+  let y0 = null
+  const box = $('#assistant-activity')
+  box?.addEventListener('touchstart', (e) => { y0 = e.touches[0].clientY }, { passive: true })
+  box?.addEventListener('touchend', (e) => {
+    if (y0 !== null && e.changedTouches[0].clientY - y0 > 40 && box.classList.contains('open')) { box.classList.remove('open'); paintActivity() }
+    y0 = null
+  }, { passive: true })
 }
 
 /**
