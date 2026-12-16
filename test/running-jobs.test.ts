@@ -19,10 +19,10 @@ test('running jobs: only working workers, each with its role and latest step', (
   assert.equal(jobs.detail({ title: 'x', role: null, now: 'Working' }), 'Working')
 })
 
-test('running jobs: one line, naming the job for one and the count for more; nothing when none run', () => {
+test('running jobs: the icon says how many run, and nothing when none do', () => {
   const rs = jobs.rows(workers, roleName)
-  assert.equal(jobs.line(rs.slice(0, 1)), 'Shop codes · Running npm test')
-  assert.equal(jobs.line(rs), '2 jobs running · Shop codes: Running npm test')
-  assert.equal(jobs.line(jobs.rows([workers[1]], roleName)), '')
+  assert.equal(jobs.label(rs), '2 workers running')
+  assert.equal(jobs.label(rs.slice(0, 1)), '1 worker running')
+  assert.equal(jobs.label(jobs.rows([workers[1]], roleName)), 'Nothing running')
   assert.deepEqual(jobs.rows(null, roleName), [])
 })

@@ -1908,20 +1908,43 @@ async function loadWorkers() {
   paintBadges()
 }
 
-/** Above the Assistant's composer: one line while jobs run; tapped, one line per worker with its role and step. */
+/** The top bar's person icon, left of the bell: accent with a count while workers run, dimmed when none do. */
+function workersButton() {
+  return h('button', { class: 'workers-btn idle', id: 'workers-btn', 'aria-haspopup': 'dialog', onclick: openRunning },
+    svg(ICON.person), h('b', { class: 'badge', hidden: true }))
+}
+
 function paintRunning() {
-  const box = $('#running-jobs')
   const rs = window.runningJobs.rows(S.workers, roleName)
-  box.hidden = !rs.length
-  if (!rs.length) return box.replaceChildren()
-  const open = box.classList.contains('open')
-  const toggle = () => { box.classList.toggle('open'); paintRunning() }
-  put(box,
-    h('button', { class: 'status-line live', 'aria-expanded': String(open), onclick: toggle },
-      svg(ICON.person), h('span', { class: 'shimmer' }, `${window.runningJobs.line(rs)}…`), svg(ICON[open ? 'chevD' : 'chevR'])),
-    open ? h('div', { class: 'running-rows' }, rs.map((r) => h('button', {
-      class: 'running-row', onclick: () => openWorker(S.workers.find((w) => w.id === r.id)),
-    }, h('span', { class: 'state-dot st-working pulse' }), h('span', { class: 't' }, r.title), h('span', { class: 'd' }, window.runningJobs.detail(r))))) : null)
+  const btn = document.getElementById('workers-btn')
+  if (btn) {
+    btn.classList.toggle('idle', !rs.length)
+    btn.setAttribute('aria-label', window.runningJobs.label(rs))
+    btn.title = window.runningJobs.label(rs)
+    const badge = btn.querySelector('.badge')
+    badge.hidden = !rs.length
+    badge.textContent = rs.length > 9 ? '9+' : String(rs.length)
+  }
+  const list = document.getElementById('running-list')
+  if (list) put(list, rs.length ? rs.map((r) => h('button', {
+    class: 'worker-run', onclick: () => openFromRunning(S.workers.find((w) => w.id === r.id)),
+  }, h('span', { class: 'state-dot st-working pulse' }),
+  h('span', { class: 'line' }, h('span', { class: 't' }, r.title), h('span', { class: 'd' }, window.runningJobs.detail(r))),
+  svg(ICON.chevR))) : h('div', { class: 'note' }, 'Nothing running right now.'))
+}
+
+/** Tapped: one row per running worker (title, role, current step); a row opens that worker. */
+let runningSheet = null
+function openRunning() {
+  runningSheet = sheet('Running', null, h('div', { id: 'running-list' }))
+  paintRunning()
+}
+
+/** The sheet steps back in history as it closes: the worker opens after that, so Back from it returns here. */
+function openFromRunning(w) {
+  if (history.state?.sheet) addEventListener('popstate', () => setTimeout(() => openWorker(w)), { once: true })
+  else setTimeout(() => openWorker(w))
+  runningSheet?.close()
 }
 
 const STATE = { working: 'Working', needs: 'Needs you', idle: 'Idle', done: 'Done' }
@@ -3619,6 +3642,8 @@ function setTab(tab) {
   $('#view-toolbox').hidden = !isTool
   const actions = $('#top-actions')
   actions.replaceChildren()
+  // Running workers: on every page but Workers (it lists them) and Playground (its own tests).
+  if (tab !== 'workers' && tab !== 'playground') { actions.append(workersButton()); paintRunning() }
   if (isTool) actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New', onclick: () => openTool(null, S.toolKind) }, svg(ICON.plus)))
   if (tab === 'chat') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New chat', onclick: newChat }, svg(ICON.plus)))
   if (tab === 'playground') actions.append(h('button', { class: 'hbtn accent', 'aria-label': 'New test', onclick: () => window.newPlaygroundTest?.() }, svg(ICON.plus)))

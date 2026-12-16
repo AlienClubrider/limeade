@@ -60,16 +60,6 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 #thread { padding: 12px 18px; display: flex; flex-direction: column }
 #thread > *, #thread > .live-turn > * { flex-shrink: 0 } /* never squash a line when the thread overflows */
 .live-turn { display: contents } /* the running turn's lines sit in the thread like any other */
-/* the Assistant's running jobs: one quiet line over the composer; tapped, one line per worker */
-#running-jobs { padding: 0 18px; flex: none }
-#running-jobs .status-line { margin: 0; padding: 6px 0; max-width: 100%; background: none; border: 0; font: inherit; font-size: 14.5px; cursor: pointer }
-#running-jobs .status-line svg { flex: none; width: 15px; height: 15px }
-.running-rows { display: flex; flex-direction: column; padding-bottom: 6px }
-.running-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 0; background: none; border: 0; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer }
-.running-row .state-dot { margin-top: 0 }
-.running-row .t { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500 }
-.running-row .d { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted) }
-
 .badge { position: absolute; top: -5px; right: -10px; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; background: var(--live); color: #fff; font-size: 11px; font-weight: 600; line-height: 17px; text-align: center; font-style: normal }
 
 /* thread */
@@ -310,6 +300,20 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 /* the bell (Assistant page): things that need the user */
 .bell { position: relative; width: 40px; height: 40px; flex: none; display: grid; place-items: center; color: var(--muted) }
 .bell .badge { top: 3px; right: 1px }
+/* the running-workers icon, left of the bell: accent with a blue count while workers run (blue = busy, red = needs you) */
+.workers-btn { position: relative; width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 12px; color: var(--accent2) }
+.workers-btn .badge { top: 4px; right: 2px; background: var(--accent); box-shadow: 0 0 0 2px var(--bg2) }
+.workers-btn.idle { color: var(--faint) }
+.workers-btn:focus-visible, .bell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+/* its sheet: one line per worker, title gives way first so role and step stay readable; tap opens the worker */
+.worker-run { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding: 0 12px 0 20px; border-top: 1px solid var(--line); text-align: left; font-size: 14.5px }
+.worker-run .state-dot { margin-top: 0 }
+.worker-run .line { flex: 1; min-width: 0; display: flex; gap: 6px; white-space: nowrap }
+.worker-run .t { flex: 0 1 auto; max-width: 44%; overflow: hidden; text-overflow: ellipsis; font-weight: 600 }
+.worker-run .d { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted) }
+.worker-run > span:last-child { color: var(--faint); flex: none } .worker-run > span:last-child svg { width: 18px; height: 18px }
+#running-list { margin-top: 8px }
+#running-list .note { color: var(--muted); padding: 6px 20px 16px; font-size: 16px }
 .bell-row { display: flex; align-items: flex-start; border-bottom: 1px solid var(--line); transition: transform .15s, opacity .15s; touch-action: pan-y }
 .bell-main { flex: 1; min-width: 0; text-align: left; padding: 12px 8px 12px 20px }
 .bell-kind { color: var(--faint); font-size: 12.5px }
@@ -401,7 +405,6 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   /* the conversation: a readable column in the middle, composer under it */
   #thread { padding: 20px max(24px, calc((100% - var(--read)) / 2)) }
   #assistant-composer { width: 100%; max-width: calc(var(--read) + 24px); margin: 0 auto; padding-bottom: 8px }
-  #running-jobs { width: 100%; max-width: calc(var(--read) + 24px); margin: 0 auto; padding: 0 12px }
   .composer textarea { font-size: 16.5px }
   .bubble, .sent { margin-left: 15% }
   .sent { max-width: 85% }

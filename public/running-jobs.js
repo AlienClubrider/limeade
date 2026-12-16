@@ -1,5 +1,5 @@
-// The Assistant chat's "running jobs" line: since routing says nothing, this shows that his asks are being
-// worked on. One line for all running workers; tapped, one line per worker with its role and latest step.
+// The top bar's running-workers icon: since routing says nothing, it shows that his asks are being worked on.
+// A count while workers run; tapped, a sheet with one line per worker with its role and latest step.
 'use strict'
 ;(function () {
   /** Workers that are working now, as rows: job title, role name, and what it's doing right now. */
@@ -12,11 +12,10 @@
     }))
   }
 
-  /** The folded line: "Shop codes · Running npm test" for one, "2 jobs running · Shop codes: Running npm test" for more. */
-  function line(rs) {
-    if (!rs.length) return ''
-    const first = rs[0]
-    return rs.length === 1 ? `${first.title} · ${first.now}` : `${rs.length} jobs running · ${first.title}: ${first.now}`
+  /** The icon's spoken label: "2 workers running", "1 worker running", "Nothing running". */
+  function label(rs) {
+    if (!rs.length) return 'Nothing running'
+    return `${rs.length} worker${rs.length === 1 ? '' : 's'} running`
   }
 
   /** One worker's row when unfolded: "Developer · Running npm test" under its title. */
@@ -24,7 +23,7 @@
     return [r.role, r.now].filter(Boolean).join(' · ')
   }
 
-  const api = { rows, line, detail }
+  const api = { rows, label, detail }
   if (typeof window !== 'undefined') window.runningJobs = api
   if (typeof module !== 'undefined') module.exports = api
 })()
