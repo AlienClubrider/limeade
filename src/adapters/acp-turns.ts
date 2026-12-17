@@ -274,7 +274,7 @@ export class AcpTraceReader {
     if (!t.ended && (t.started ? input !== t.input && input !== '{}' : input !== '{}' || u.status === 'in_progress' || done)) {
       t.started = true
       t.input = input
-      out.push({ type: 'tool', at: t.at, id, name: tool.name, input: tool.input })
+      out.push({ type: 'tool', at: t.at, id, name: tool.name, input: tool.input, ...(input !== '{}' && at > t.at ? { inputAt: at } : {}) })
     }
     if (done && t.started && !t.ended) {
       t.ended = true

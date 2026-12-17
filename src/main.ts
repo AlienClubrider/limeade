@@ -512,6 +512,11 @@ const traces = new TraceCollector({
   recording: () => insights.settings().recording,
   records: new SessionFiles({ claudeHome: env.CLAUDE_CONFIG_DIR ? expandHome(env.CLAUDE_CONFIG_DIR, home) : join(home, '.claude'), codexHome: cfg.codexHome ?? join(home, '.codex') }),
   log: (line) => console.log(line),
+  detail: (id) => {
+    // Writes are queued: what this turn just wrote goes in first.
+    insights.store().flush()
+    return insights.store().traceDetail(id)
+  },
 })
 
 const conversations = new Conversations({
@@ -647,7 +652,7 @@ if (workers instanceof HubWorkers) {
       },
       say: (role, text) => conversations.routerSay(role, text),
       reply: (job, text, report) => conversations.routerReply(job, text, report),
-      toAssistant: (text, note) => conversations.routerToAssistant(text, note),
+      toAssistant: (text, note, routerMs) => conversations.routerToAssistant(text, note, routerMs),
       assistantSteerable: () => conversations.assistantSteerable(),
       home: homedir(),
       listFolder: async (p) => {

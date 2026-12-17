@@ -43,7 +43,8 @@ export type TraceSignal =
   | { type: 'ready'; at: number }
   /** The model's words (or thinking) came; `call` is its message id when the engine says it. */
   | { type: 'output'; at: number; thought?: boolean; call?: string }
-  | { type: 'tool'; at: number; id: string; name: string; input: Record<string, unknown> }
+  /** `inputAt`: when its input was last filled in, when that came after `at` (the model was still writing it). */
+  | { type: 'tool'; at: number; id: string; name: string; input: Record<string, unknown>; inputAt?: number }
   | { type: 'tool_end'; at: number; id: string; ok: boolean; exitCode?: number | null }
   /** Context in use after a model call, of the window. */
   | { type: 'usage'; at: number; used: number; size: number; model?: string }

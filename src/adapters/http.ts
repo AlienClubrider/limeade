@@ -43,6 +43,7 @@ import type { ControlPlane } from '../app/control-plane.ts'
 import { InsightsUnavailable, type Insights } from '../app/insights.ts'
 import { traceBatch } from '../domain/trace-batch.ts'
 import { QueryError, VIEWS, VIEW_NAMES, MEASURE_FNS, groupByFields, parseSince } from '../domain/traces.ts'
+import { spawnedHops, turnTiming } from '../domain/turn-timing.ts'
 import type { InsightsBoards } from '../app/insights-boards.ts'
 import type { Scorecards } from '../app/insights-scores.ts'
 import { claudeOnAcp } from './engine-choice.ts'
@@ -687,7 +688,9 @@ export function createHub(o: HttpOptions): Server {
         const t = ins.store().traceDetail(p[1]!, { text })
         if (!t) throw new HubError(404, 'No such trace')
         const scorecard = o.scores && t.trace.kind === 'job' ? o.scores.scorecard(p[1]!, { text }) : null
-        return json(res, 200, o.scores ? { ...t, scorecard } : t)
+        // An Assistant turn's hops (router, model calls, tools, the workers it started), for its timing line.
+        const timing = t.trace.kind === 'turn' ? turnTiming(t.spans, spawnedHops(t.links, p[1]!, (id) => ins.store().traceDetail(id)?.spans ?? null)) : null
+        return json(res, 200, o.scores ? { ...t, scorecard, timing } : { ...t, timing })
       }
       // Phase 2 (§12): checks, the judge and thumbs.
       const sc = o.scores

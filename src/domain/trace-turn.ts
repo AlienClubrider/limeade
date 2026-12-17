@@ -102,7 +102,7 @@ export class TurnTrace {
     this.signals = true
     switch (s.type) {
       case 'output': return this.output(s.at, s.call)
-      case 'tool': return this.toolStart(s.at, s.id, s.name, s.input)
+      case 'tool': return this.toolStart(s.at, s.id, s.name, s.input, s.inputAt)
       case 'tool_end': return this.toolEnd(s.at, s.id, s.ok ? 'ok' : 'error', s.exitCode ?? null)
       case 'usage': return this.onUsage(s.used, s.size, s.model)
       case 'tokens':
@@ -204,11 +204,11 @@ export class TurnTrace {
     this.write({ traceId: this.ctx.traceId, spanId: llm.spanId, end: llm.end, status: 'ok' })
   }
 
-  private toolStart(at: number, id: string, name: string, input: Record<string, unknown>) {
+  private toolStart(at: number, id: string, name: string, input: Record<string, unknown>, inputAt?: number) {
     const known = this.running.get(id)
     // Said again with its input filled in: only what it is changes.
     if (known) {
-      const fields = this.toolFields(name, input)
+      const fields = this.withWriteMs(this.toolFields(name, input), known.start, inputAt)
       known.detail = fields.detail ?? null
       return this.write({ traceId: this.ctx.traceId, spanId: known.spanId, ...fields })
     }
@@ -220,7 +220,7 @@ export class TurnTrace {
     }
     this.owedFrom = null
     const spanId = this.id(`tool:${id}`)
-    const fields = this.toolFields(name, input)
+    const fields = this.withWriteMs(this.toolFields(name, input), at, inputAt)
     this.running.set(id, { spanId, start: at, detail: fields.detail ?? null })
     this.write({ traceId: this.ctx.traceId, spanId, parentId: this.ctx.spanId, kind: 'TOOL', start: at, end: null, status: 'unset', ...fields })
   }
@@ -232,6 +232,15 @@ export class TurnTrace {
       op: skill ? 'skill' : 'tool', name: skill ?? toolSpanName(name, input), tool: name, category: toolCategory(name, input), detail: toolDetail(name, input),
       ...(skill ? { skill } : {}), ...(typeof sub === 'string' && sub ? { attrs: { subagent: sub } } : {}),
     }
+  }
+
+  /**
+   * How long the model was still writing the call's input after naming the tool (a long brief or file is
+   * model time, not the tool's): attrs.writeMs, for the turn's timing line.
+   */
+  private withWriteMs(fields: Partial<SpanInput>, start: number, inputAt?: number): Partial<SpanInput> {
+    if (inputAt === undefined || inputAt <= start) return fields
+    return { ...fields, attrs: { ...fields.attrs, writeMs: inputAt - start } }
   }
 
   private toolEnd(at: number, id: string, status: SpanStatus, exitCode: number | null) {

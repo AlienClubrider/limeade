@@ -23,7 +23,8 @@ interface Deps {
   assistantRole?: () => Promise<string | null>
   /** His message as a real Assistant turn (what only the Assistant's tools can do). */
   /** A real Assistant turn on his message; the note (his jobs right now) is for it only. */
-  toAssistant?: (text: string, note?: string) => Promise<void>
+  /** `routerMs`: how long routing it took (from his message to here), for the turn's timing line. */
+  toAssistant?: (text: string, note?: string, routerMs?: number) => Promise<void>
   /** The Assistant's turn is running and takes messages as it runs: what isn't clearly a job's goes into it at once. */
   assistantSteerable?: () => boolean
   /** The files in a folder (null: not a folder), so a relayed reply can link each file. */
@@ -297,7 +298,7 @@ export class AssistantRouter {
           to = await this.startJob(text, d)
           break
         case 'assistant':
-          if (this.d.toAssistant) await this.d.toAssistant(text, jobs.length ? `(For you, not from him: his jobs right now, from their reports. Use them to answer him directly; never wait for a job to finish before replying.\n${statusText(jobs)})` : '')
+          if (this.d.toAssistant) await this.d.toAssistant(text, jobs.length ? `(For you, not from him: his jobs right now, from their reports. Use them to answer him directly; never wait for a job to finish before replying.\n${statusText(jobs)})` : '', (this.d.now ?? Date.now)() - t0)
           else await this.d.say('assistant', "That's for the Assistant itself, which isn't reachable here.")
           break
         case 'job': {

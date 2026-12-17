@@ -275,6 +275,8 @@ export class Conversations extends EventEmitter {
   private live = new Map<string, LiveText>()
   /** Running turns that take his messages as they run (steering), by chat. */
   private steers = new Map<string, Steer>()
+  /** His Assistant messages the router handed on: how long routing took, until their turn is traced. */
+  private routed = new Map<string, number>()
 
   constructor(deps: Deps) {
     super()
@@ -862,8 +864,13 @@ export class Conversations extends EventEmitter {
   }
 
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */
-  async routerToAssistant(text: string, note = ''): Promise<void> {
+  async routerToAssistant(text: string, note = '', routerMs?: number): Promise<void> {
     const message = this.assistant().messages.findLast((m) => m.role === 'user' && m.text === text.trim())
+    if (message && routerMs !== undefined) {
+      this.routed.set(message.id, routerMs)
+      // One steered into a running turn never starts one of its own: keep only the latest few.
+      for (const k of this.routed.keys()) if (this.routed.size > 20) this.routed.delete(k)
+    }
     const prompt = note ? `${text}\n\n${note}` : text
     // A turn is running and nothing of his waits behind it: his message goes into that turn (steering), as in any chat.
     const steer = this.steers.get(ASSISTANT_ID)
@@ -1255,6 +1262,15 @@ export class Conversations extends EventEmitter {
     }
   }
 
+  /** His message's time and the router's on it, for an Assistant turn's timing line (read once). */
+  private asked(chat: Chat, promptId: string | null): Pick<TurnStart, 'askedAt' | 'routerMs'> {
+    if (!promptId) return {}
+    const at = Date.parse(chat.messages.find((m) => m.id === promptId)?.at ?? '')
+    const routerMs = this.routed.get(promptId)
+    this.routed.delete(promptId)
+    return { ...(Number.isFinite(at) ? { askedAt: at } : {}), ...(routerMs !== undefined ? { routerMs } : {}) }
+  }
+
   /** Insights: the Assistant's and workers' turns are traced (plain chats aren't). */
   private traceTurn(chat: Chat, o: Omit<TurnStart, 'chatId' | 'kind' | 'startedBy' | 'role' | 'worker' | 'effort'> & { source: Source }): TurnTap | null {
     const traces = this.d.traces
@@ -1267,6 +1283,7 @@ export class Conversations extends EventEmitter {
       effort: chat.effort,
       role: chat.kind === 'assistant' ? 'assistant' : chat.worker?.persona ?? null,
       startedBy: source === 'fleet' ? 'worker' : source === 'system' ? 'assistant' : 'user',
+      ...(chat.kind === 'assistant' ? this.asked(chat, o.promptId ?? null) : {}),
       first: !!chat.worker && !chat.messages.some((m) => m.role === 'assistant'),
       ...(chat.worker ? { worker: { slug: chat.worker.slug, title: chat.title, folder: chat.where?.folder ?? null, createdAt: Date.parse(chat.createdAt) || o.at } } : {}),
     })

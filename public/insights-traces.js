@@ -359,7 +359,8 @@
           opened ? runList(opened, from) : null,
           focusSpan ? whereWent(focusSpan, scoped) : null,
           focusSpan?.op === 'spawn' ? spawnMedian(focusSpan) : null,
-          !focusSpan && t.kind === 'turn' ? speedHint(t, spans) : null)
+          !focusSpan && t.kind === 'turn' ? speedHint(t, spans) : null,
+          !focusSpan && t.kind === 'turn' ? timingCard(data.timing) : null)
 
         function tapRow(r) {
           if (r.spans.length > 1) { opened = opened === r ? null : r; paint(); return }
@@ -485,6 +486,18 @@
       el.textContent = `Your median this week: ${TV.long(p50)}. Slowest: ${TV.long(max)}${Math.abs(max - mine) < 1000 ? ' (this one)' : ''}.`
     }).catch(() => {})
     return el
+  }
+
+  /**
+   * The turn's timing line, hop by hop (router, model calls with what each read, tools, the workers it
+   * started): whether the time is the model and its gateway, or Limeade's own steps.
+   */
+  function timingCard(timing) {
+    if (!timing?.line) return null
+    const [head, ...hops] = timing.line.split(' · ')
+    return h('div', { class: 'card tr-timing' },
+      h('div', { class: 'line1' }, h('b', {}, 'Timing'), h('span', { class: 'small' }, head)),
+      hops.map((x) => h('div', { class: 'small mono' }, x)))
   }
 
   /** One plain line on where an Assistant turn's time went, when the model is most of it. */

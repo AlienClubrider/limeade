@@ -12,7 +12,8 @@ import type { StatusLine } from '../domain/workers.ts'
 import type { FleetEvent } from '../domain/fleet.ts'
 import { maskSecrets } from '../domain/secret-mask.ts'
 import { TurnTrace } from '../domain/trace-turn.ts'
-import type { SpanInput, SpanStatus, StartedBy, TextRef, WaitingOn } from '../domain/traces.ts'
+import { spawnedHops, turnTiming } from '../domain/turn-timing.ts'
+import type { Span, SpanInput, TraceLink, SpanStatus, StartedBy, TextRef, WaitingOn } from '../domain/traces.ts'
 import type { EngineEvent, SessionRecords, TraceSignal, TraceSink } from '../ports.ts'
 
 const TITLE_MAX = 120
@@ -25,6 +26,8 @@ export interface TraceCollectorDeps {
   records?: SessionRecords
   now?: () => number
   log?: (line: string) => void
+  /** A trace as stored, for the timing line logged once an Assistant turn's tokens are in. */
+  detail?: (traceId: string) => { spans: Span[]; links: TraceLink[] } | null
 }
 
 /** A turn about to run, as the hub knows it. */
@@ -55,6 +58,9 @@ export interface TurnStart {
   experiment?: { traceId: string; title: string; folder: string | null; ref: TextRef | null }
   /** A worker's first turn (its brief). */
   first?: boolean
+  /** The Assistant's turns: when his message came, and how long the router took on it. */
+  askedAt?: number | null
+  routerMs?: number | null
   /** A turn picked up after a hub restart: its spans are rebuilt from the engine's replay. */
   resumed?: boolean
 }
@@ -199,7 +205,11 @@ export class TraceCollector {
     }
     const tracer = new TurnTrace({ traceId, spanId, parentId, engine, model: t.model, role: t.role ?? null, effort: t.effort ?? null }, (s) => this.span(s))
     const ref: TextRef | null = t.promptId ? { kind: 'message', chat: t.chatId, id: t.promptId } : null
-    const attrs = { startedBy: t.startedBy, ...(t.monitor ? { monitor: t.monitor.id, run: t.monitor.runId } : {}) }
+    const before = t.askedAt != null && t.at >= t.askedAt ? t.at - t.askedAt : null
+    const attrs = {
+      startedBy: t.startedBy, ...(t.monitor ? { monitor: t.monitor.id, run: t.monitor.runId } : {}),
+      ...(before != null ? { beforeMs: before } : {}), ...(t.routerMs != null ? { routerMs: t.routerMs } : {}),
+    }
     tracer.begin(t.at, { attrs, ...(ref ? { ref } : {}) })
     const live: Live = {
       tracer, start: t, traceId, spanId, job, first: true, waits: new Map(), attrs,
@@ -232,6 +242,11 @@ export class TraceCollector {
   }
 
   private onSignal(live: Live, s: TraceSignal) {
+    // The runtime is up (its session open): time before it is ours, not the model's.
+    if (s.type === 'ready' && live.attrs.upMs === undefined) {
+      live.attrs = { ...live.attrs, upMs: Math.max(0, s.at - live.start.at) }
+      this.span({ traceId: live.traceId, spanId: live.spanId, attrs: live.attrs })
+    }
     const spawn = live.first ? live.job?.spawn : null
     if (spawn && s.type === 'ready' && spawn.ready === null) {
       spawn.ready = s.at
@@ -249,6 +264,10 @@ export class TraceCollector {
     const sp = job.spawn
     sp.words = at
     const from = sp.ready ?? sp.created
+    if (this.d.log) {
+      const up = sp.ready != null ? ` · up ${((sp.ready - sp.created) / 1000).toFixed(1)}s` : ''
+      this.d.log(`timing: worker ${job.slug} made +${((sp.created - sp.start) / 1000).toFixed(1)}s${up} · first words ${((at - from) / 1000).toFixed(1)}s · ${((at - sp.start) / 1000).toFixed(1)}s from the Assistant turn's start`)
+    }
     this.span({ traceId: job.traceId, spanId: 'spawn/words', parentId: 'spawn', kind: 'CHAIN', op: 'step', name: 'First words', start: from, end: Math.max(at, from), status: 'ok' })
     this.span({ traceId: job.traceId, spanId: 'spawn', end: Math.max(at, sp.start), status: 'ok' })
   }
@@ -284,7 +303,10 @@ export class TraceCollector {
   /** Per-call tokens and a new session's start-up context, from the engine's own files. */
   private async extras(live: Live, sessionId: string | null) {
     const agent = live.start.agent
-    if (!sessionId || !agent || !this.d.records || !this.d.recording()) return live.tracer.finishTokens(null)
+    if (!sessionId || !agent || !this.d.records || !this.d.recording()) {
+      live.tracer.finishTokens(null)
+      return this.logTiming(live)
+    }
     try {
       const from = live.from && live.start.sessionId === sessionId ? await live.from : 0
       const rec = await this.d.records.read(agent, sessionId, from)
@@ -302,6 +324,20 @@ export class TraceCollector {
     } catch (err) {
       this.d.log?.(`insights: couldn't read ${agent}'s session record: ${(err as Error).message}`)
       live.tracer.finishTokens(null)
+    }
+    this.logTiming(live)
+  }
+
+  /** The Assistant turn's timing line (hub log), once its tokens are in. */
+  private logTiming(live: Live) {
+    if (live.start.kind !== 'assistant' || !this.d.detail || !this.d.log) return
+    try {
+      const d = this.d.detail(live.traceId)
+      if (!d) return
+      const timing = turnTiming(d.spans, spawnedHops(d.links, live.traceId, (id) => this.d.detail!(id)?.spans ?? null))
+      if (timing) this.d.log(`timing: ${live.traceId} ${timing.line}`)
+    } catch (err) {
+      this.d.log(`insights: couldn't work out the timing line: ${(err as Error).message}`)
     }
   }
 
@@ -436,3 +472,4 @@ export class TraceCollector {
     this.span({ traceId: a.live.traceId, spanId: a.spanId, end: this.now(), status: 'ok', attrs: { decision } })
   }
 }
+
