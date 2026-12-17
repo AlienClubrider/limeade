@@ -33,6 +33,9 @@ import { roleToolSet } from './domain/role-tools.ts'
 import { CliSignIn } from './adapters/agent-sign-in.ts'
 import { KeyFile, Keychain } from './adapters/agent-keys.ts'
 import { Agents } from './app/agents.ts'
+import { SlackWeb } from './adapters/slack-web.ts'
+import { SlackBridge, bridgedAssistant, type BridgeState } from './app/slack-bridge.ts'
+import { SLACK_SECRETS, slackSettings } from './domain/slack.ts'
 import { ChatFiles, FleetDir, HubFleetMode, InboxFile, JsonDoc, JsonKeyValue, NoticeFile } from './adapters/files.ts'
 import { UploadFiles } from './adapters/upload-files.ts'
 import { HomeFolderTree } from './adapters/home-folders.ts'
@@ -70,7 +73,7 @@ import { parseBacklog } from './domain/backlog.ts'
 import { ControlPlane, ControlTokens } from './app/control-plane.ts'
 import { ProofChecker } from './app/proof.ts'
 import { runCheck } from './adapters/check-runner.ts'
-import type { LimeadeServerFor, TurnRequest } from './ports.ts'
+import type { LimeadeServerFor, SecretStore, TurnRequest } from './ports.ts'
 import { Roles } from './app/roles.ts'
 import { RouterRole } from './app/router-role.ts'
 import { modelList } from './app/model-list.ts'
@@ -910,8 +913,32 @@ const limeadeServerFor: LimeadeServerFor = (c) => control?.serverFor(c) ?? null
 await monitors.load()
 monitors.start()
 
+// The Slack bridge (Settings › Slack, off by default): the Assistant chat mirrored into a Slack channel. Its tokens
+// are in a secret store of their own (never handed to agents, unlike the MCP keys).
+const slackSecrets: SecretStore = process.platform === 'darwin' ? new Keychain() : new KeyFile(join(configDir, 'slack-keys.json'))
+const slackTokens = async () => Object.fromEntries(await Promise.all(Object.values(SLACK_SECRETS).map(async (n) => [n, await slackSecrets.get(n)] as const)))
+let slackNow = slackSettings(settings.get(), await slackTokens())
+const slackBridge = new SlackBridge({
+  chat: bridgedAssistant(conversations),
+  store: new JsonDoc<BridgeState>(join(stateDir, 'slack-bridge.json')),
+  slack: (s) => new SlackWeb({ botToken: s.botToken, appToken: s.appToken, channel: s.channel, log: (line) => console.log(line) }),
+  home,
+  log: (line) => console.log(line),
+})
+await slackBridge.apply(slackNow)
+
 createHub({
   control,
+  slack: {
+    settings: () => slackNow,
+    status: () => slackBridge.status(),
+    change: async (patch) => {
+      for (const [k, v] of Object.entries(patch.settings)) await settings.set(k, v)
+      for (const [k, v] of Object.entries(patch.secrets)) await (v ? slackSecrets.set(k, v) : slackSecrets.remove(k))
+      slackNow = slackSettings(settings.get(), await slackTokens())
+      await slackBridge.apply(slackNow)
+    },
+  },
   access,
   devLogin: cfg.devLogin,
   trustedHosts: cfg.trustedHosts,
@@ -967,7 +994,7 @@ createHub({
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.once(sig, () => {
     console.log(`${sig}: handing running turns to the next hub`)
-    void Promise.race([conversations.close(), new Promise((r) => setTimeout(r, 10_000))]).finally(() => {
+    void Promise.race([slackBridge.stop().then(() => conversations.close()), new Promise((r) => setTimeout(r, 10_000))]).finally(() => {
       scores.stop()
       insights.stop()
       process.exit(0)

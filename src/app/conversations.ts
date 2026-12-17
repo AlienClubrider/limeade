@@ -595,7 +595,7 @@ export class Conversations extends EventEmitter {
   }
 
   /** The user's message. Recorded at once; the reply streams and lands when its turn has run. */
-  async send(id: string, text: unknown, attachments?: unknown): Promise<Message> {
+  async send(id: string, text: unknown, attachments?: unknown, via?: 'slack'): Promise<Message> {
     let ids: string[]
     try {
       ids = attachmentIds(attachments)
@@ -613,6 +613,7 @@ export class Conversations extends EventEmitter {
     const message: Message = {
       ...this.newMessage('user', 'chat', text.trim()),
       ...(files.length ? { attachments: files.map(({ path: _p, ...a }) => a) } : {}),
+      ...(via ? { via } : {}),
     }
     const title = chat.kind === 'chat' && !chat.renamed && chat.messages.length === 0 ? titleFrom(text || files[0]!.name) : chat.title
     // A turn is running and nothing of his waits behind it: his message goes into that turn (steering).

@@ -49,6 +49,7 @@ import { claudeOnAcp } from './engine-choice.ts'
 import { parseTextRef } from '../domain/trace-text.ts'
 import { InsightsText } from '../app/insights-text.ts'
 import { PlaygroundError, type Playground } from '../app/playground.ts'
+import { slackSettingsPatch, slackSettingsShown } from '../domain/slack.ts'
 
 export interface HttpOptions {
   key: string
@@ -69,6 +70,12 @@ export interface HttpOptions {
   registry?: AgentRegistry | null
   /** Hub settings (claudeAcp: 'off' runs Claude through the CLI instead of ACP; no longer in the app). */
   settings?: KeyValue | null
+  /** Settings › Slack: the Slack bridge's settings, whether it works, and a change to them (stored, then the bridge restarts). */
+  slack?: {
+    settings(): import('../domain/slack.ts').SlackSettings
+    status(): { on: boolean; problem: string | null; lastOk: string | null }
+    change(patch: { settings: Record<string, string>; secrets: Record<string, string> }): Promise<void>
+  } | null
   /** The router's classifier model (Settings › Assistant); null when the router is off. */
   router?: Pick<RouterModel, 'view' | 'set'> | null
   /** The router as a built-in role on the Roles page (its notes); null when the router is off. */
@@ -180,6 +187,8 @@ export function createHub(o: HttpOptions): Server {
       build: o.build ?? { version: o.version },
       ...(o.ollama ? { ollamaUrl: o.ollama.url() } : {}),
       ...(o.insights ? traceFields(o.insights) : {}),
+      // Whether each Slack token is set, never the token.
+      ...(o.slack ? { slack: { ...slackSettingsShown(o.slack.settings()), ...o.slack.status() } } : {}),
     }
   }
 
@@ -377,7 +386,7 @@ export function createHub(o: HttpOptions): Server {
       }
       if (route === '/settings' && m === 'GET') return json(res, 200, hubSettings())
       if (route === '/settings' && m === 'PUT') {
-        const body = await readJson(req, 1024)
+        const body = await readJson(req, 4096)
         if (body.ollamaUrl !== undefined) {
           if (!o.ollama) throw new HubError(400, 'Local models here go through LiteLLM; its machines are set on the server')
           const url = ollamaUrl(body.ollamaUrl)
@@ -392,6 +401,16 @@ export function createHub(o: HttpOptions): Server {
           } catch (err) {
             throw new HubError(400, (err as Error).message)
           }
+          return json(res, 200, hubSettings())
+        }
+        if (body.slack !== undefined && o.slack) {
+          let patch: ReturnType<typeof slackSettingsPatch>
+          try {
+            patch = slackSettingsPatch(body.slack)
+          } catch (err) {
+            throw new HubError(400, (err as Error).message)
+          }
+          await o.slack.change(patch)
           return json(res, 200, hubSettings())
         }
         const { claudeAcp } = body

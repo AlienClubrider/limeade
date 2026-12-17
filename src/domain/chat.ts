@@ -44,6 +44,8 @@ export interface Message {
   attachments?: import('./attachments.ts').Attachment[]
   /** The user's messages: sent into a running turn (steering), whose reply answers it along with what came before. */
   steered?: true
+  /** The user's messages: sent from Slack (the Slack bridge), not typed in Limeade. */
+  via?: 'slack'
 }
 
 export interface Chat {

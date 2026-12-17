@@ -1,0 +1,298 @@
+// The Slack bridge: the Assistant chat, mirrored into one Slack channel. His messages there go into the chat
+// exactly as if typed in Limeade (same router, steering and queue), marked "from Slack"; everything that lands
+// in the chat is posted there. 👀 on his Slack message while it's handled, ⚠️ when it failed. Plain code: no
+// model calls. Survives restarts: the event cursor, what was posted and what still wears 👀 are kept on disk.
+
+import { readFile } from 'node:fs/promises'
+import type { Attachment, StoredAttachment } from '../domain/attachments.ts'
+import type { Message } from '../domain/chat.ts'
+import {
+  chosenBlocks, eventKind, fileLink, fromSlackText, optionBlocks, outgoing, slackProblem,
+  type SlackEvent, type SlackSettings,
+} from '../domain/slack.ts'
+import type { SlackApi } from '../ports.ts'
+import { ASSISTANT_ID } from '../domain/chat.ts'
+import type { Conversations } from './conversations.ts'
+
+/** What the bridge needs of the Assistant chat (app/conversations.ts, for the chat with id "assistant"). */
+export interface BridgedChat {
+  /** 'message' { message }, 'busy' { busy }, 'failed' {}: the Assistant chat's events only. */
+  on(event: 'message', fn: (message: Message) => void): void
+  on(event: 'busy', fn: (busy: boolean) => void): void
+  on(event: 'failed', fn: () => void): void
+  busy(): boolean
+  send(text: string, attachmentIds: string[]): Promise<Message>
+  upload(name: string, content: Buffer): Promise<Attachment>
+  file(fileId: string): Promise<StoredAttachment>
+}
+
+/** Kept between restarts. */
+export interface BridgeState {
+  cursor: string | null
+  /** Limeade message id -> the Slack ts of its (first) post, newest last. */
+  posted: [string, string][]
+  /** Slack event ids already handled. */
+  seen: string[]
+  /** His Slack messages wearing 👀: their ts, and whether a reply has landed since. */
+  pending: { ts: string; replied: boolean }[]
+  /** Posts with option buttons: ts -> their text, to redraw once he picks. */
+  buttons: [string, string][]
+}
+
+export interface BridgeDeps {
+  chat: BridgedChat
+  store: StateStore
+  /** Slack for these settings. */
+  slack: (s: SlackSettings) => SlackApi
+  home: string
+  now?: () => number
+  log?: (line: string) => void
+  /** Waits between failed polls (tests: 0). */
+  backoffMs?: (failures: number) => number
+}
+
+export interface StateStore {
+  read(): BridgeState | null
+  write(s: BridgeState): void
+}
+
+const EYES = 'eyes'
+const WARN = 'warning'
+const MAX_FILES = 5
+const MAX_FILE_BYTES = 20 * 1024 * 1024
+const empty = (): BridgeState => ({ cursor: null, posted: [], seen: [], pending: [], buttons: [] })
+
+export class SlackBridge {
+  private s: SlackSettings | null = null
+  private api: SlackApi | null = null
+  private state: BridgeState
+  private run: AbortController | null = null
+  private loop: Promise<void> = Promise.resolve()
+  /** Posts go out one at a time, in the chat's order. */
+  private out: Promise<unknown> = Promise.resolve()
+  /** Message ids being posted right now (an event can come twice before the first post returns). */
+  private posting = new Set<string>()
+  private problem: string | null = null
+  private lastOk: string | null = null
+  private startedAt = 0
+
+  private d: BridgeDeps
+  constructor(d: BridgeDeps) {
+    this.d = d
+    this.state = { ...empty(), ...(d.store.read() ?? {}) }
+    d.chat.on('message', (m) => this.mirror(m))
+    d.chat.on('busy', (busy) => {
+      if (!busy) void this.settle()
+    })
+    d.chat.on('failed', () => void this.failed())
+  }
+
+  /** Starts, restarts or stops the bridge for these settings (at boot, and when Settings › Slack changes). */
+  async apply(s: SlackSettings): Promise<void> {
+    await this.stop()
+    this.s = s
+    this.problem = s.on ? slackProblem(s) : null
+    if (!s.on || this.problem) return
+    this.api = this.d.slack(s)
+    this.run = new AbortController()
+    this.startedAt = (this.d.now ?? Date.now)()
+    this.loop = this.poll(this.run.signal)
+  }
+
+  async stop(): Promise<void> {
+    this.run?.abort()
+    this.run = null
+    this.api?.close()
+    await this.loop
+    await this.out.catch(() => undefined)
+    this.api = null
+    this.lastOk = null
+  }
+
+  /** For Settings: on, and why not working when it isn't. */
+  status(): { on: boolean; problem: string | null; lastOk: string | null } {
+    return { on: !!this.s?.on, problem: this.problem, lastOk: this.lastOk }
+  }
+
+  /** Posts have all gone out (tests). */
+  async idle(): Promise<void> {
+    await this.out.catch(() => undefined)
+  }
+
+  // ---------- Slack -> the Assistant chat ----------
+
+  private async poll(signal: AbortSignal) {
+    let failures = 0
+    while (!signal.aborted) {
+      try {
+        // The first wait is short, so Settings says it's connected straight away.
+        const r = await this.api!.events(this.state.cursor, this.lastOk ? 30 : 1, signal)
+        for (const e of r.events) await this.take(e)
+        this.state.cursor = r.cursor ?? this.state.cursor
+        this.save()
+        failures = 0
+        this.problem = null
+        this.lastOk = new Date((this.d.now ?? Date.now)()).toISOString()
+      } catch (err) {
+        if (signal.aborted) return
+        failures++
+        this.problem = `Can't reach Slack: ${(err as Error).message}`
+        if (failures === 1 || failures % 20 === 0) this.d.log?.(`slack bridge: ${this.problem}`)
+        const wait = this.d.backoffMs?.(failures) ?? Math.min(60_000, 1000 * 2 ** Math.min(failures, 6))
+        await new Promise((r) => {
+          const t = setTimeout(r, wait)
+          signal.addEventListener('abort', () => { clearTimeout(t); r(null) }, { once: true })
+        })
+      }
+    }
+  }
+
+  private async take(e: SlackEvent) {
+    const s = this.s!
+    if (this.state.seen.includes(e.id)) return
+    this.state.seen = [...this.state.seen, e.id].slice(-300)
+    const kind = eventKind(e, s)
+    if (!kind) return
+    if (kind === 'choice') return this.choose(e)
+    // First start (no cursor yet): what was said before the bridge was turned on isn't his message to it.
+    if (this.state.cursor === null && Number(e.ts) * 1000 < this.startedAt - 60_000) return
+    await this.react(e.ts, EYES)
+    this.state.pending = [...this.state.pending, { ts: e.ts, replied: false }]
+    this.save()
+    try {
+      const ids: string[] = []
+      for (const f of (e.files ?? []).slice(0, MAX_FILES)) {
+        if (f.size > MAX_FILE_BYTES) throw new Error(`${f.name} is over 20 MB`)
+        const got = await this.api!.file(f.id)
+        ids.push((await this.d.chat.upload(f.name || got.name, got.content)).id)
+      }
+      const message = await this.d.chat.send(fromSlackText(e.text ?? ''), ids)
+      this.remember(message.id, e.ts)
+    } catch (err) {
+      await this.fail([e.ts], `Couldn't take that: ${(err as Error).message}`)
+    }
+  }
+
+  /** He tapped an option: the buttons give way to his answer, and the answer goes in as his message. */
+  private async choose(e: SlackEvent) {
+    const ts = e.item_ts || e.ts
+    const text = new Map(this.state.buttons).get(ts)
+    if (text === undefined) return // already answered, or not ours
+    this.state.buttons = this.state.buttons.filter(([t]) => t !== ts)
+    this.save()
+    await this.api!.update(this.s!.channel, ts, text || e.value!, chosenBlocks(text, e.value!)).catch((err: Error) => this.d.log?.(`slack bridge: ${err.message}`))
+    await this.react(ts, EYES)
+    this.state.pending = [...this.state.pending, { ts, replied: false }]
+    this.save()
+    try {
+      const message = await this.d.chat.send(e.value!, [])
+      this.remember(message.id, ts)
+    } catch (err) {
+      await this.fail([ts], `Couldn't take that: ${(err as Error).message}`)
+    }
+  }
+
+  // ---------- the Assistant chat -> Slack ----------
+
+  private mirror(m: Message) {
+    if (!this.api || !this.s || this.posting.has(m.id) || this.state.posted.some(([id]) => id === m.id)) return
+    this.posting.add(m.id)
+    const api = this.api
+    const s = this.s
+    this.out = this.out.then(async () => {
+      try {
+        await this.post(api, s, m)
+      } catch (err) {
+        this.d.log?.(`slack bridge: couldn't post a message: ${(err as Error).message}`)
+      } finally {
+        this.posting.delete(m.id)
+      }
+      if (m.role === 'assistant' || m.role === 'error') {
+        this.state.pending = this.state.pending.map((p) => ({ ...p, replied: true }))
+        this.save()
+        if (!this.d.chat.busy()) await this.settle()
+      }
+    })
+  }
+
+  private async post(api: SlackApi, s: SlackSettings, m: Message) {
+    const o = outgoing(m, s, (path) => fileLink(path, s, this.d.home))
+    if (!o) return
+    let first: string | null = null
+    for (const [i, part] of o.parts.entries()) {
+      const last = i === o.parts.length - 1
+      const ts = last && o.options.length ? await api.post(s.channel, part, optionBlocks(part, o.options)) : await api.post(s.channel, part)
+      first ??= ts
+      if (last && o.options.length) this.state.buttons = [...this.state.buttons, [ts, part] as [string, string]].slice(-50)
+    }
+    for (const id of o.files) {
+      const f = await this.d.chat.file(id)
+      first ??= ''
+      await api.upload(s.channel, f.name, await readFile(f.path))
+    }
+    this.remember(m.id, first ?? '')
+  }
+
+  // ---------- 👀 and ⚠️ ----------
+
+  /** The chat is idle: his messages that got a reply lose their 👀. */
+  private async settle() {
+    const done = this.state.pending.filter((p) => p.replied)
+    if (!done.length || !this.api) return
+    this.state.pending = this.state.pending.filter((p) => !p.replied)
+    this.save()
+    for (const p of done) await this.unreact(p.ts, EYES)
+  }
+
+  /** A turn failed: what was waiting gets ⚠️ instead of 👀 (the chat's own error line is mirrored as usual). */
+  private async failed() {
+    const all = this.state.pending.map((p) => p.ts)
+    if (all.length) await this.fail(all)
+  }
+
+  private async fail(ts: string[], line?: string) {
+    this.state.pending = this.state.pending.filter((p) => !ts.includes(p.ts))
+    this.save()
+    for (const t of ts) {
+      await this.unreact(t, EYES)
+      await this.react(t, WARN)
+    }
+    if (line && this.api && this.s) await this.api.post(this.s.channel, `:warning: ${line.replace(/\s+/g, ' ').slice(0, 300)}`).catch(() => undefined)
+  }
+
+  private async react(ts: string, emoji: string) {
+    await this.api?.react(this.s!.channel, ts, emoji).catch((err: Error) => this.d.log?.(`slack bridge: ${err.message}`))
+  }
+
+  private async unreact(ts: string, emoji: string) {
+    await this.api?.unreact(this.s!.channel, ts, emoji).catch((err: Error) => this.d.log?.(`slack bridge: ${err.message}`))
+  }
+
+  private remember(messageId: string, ts: string) {
+    this.state.posted = [...this.state.posted.filter(([id]) => id !== messageId), [messageId, ts] as [string, string]].slice(-1000)
+    this.save()
+  }
+
+  private save() {
+    try {
+      this.d.store.write(this.state)
+    } catch (err) {
+      this.d.log?.(`slack bridge: couldn't save its state: ${(err as Error).message}`)
+    }
+  }
+}
+
+/** The Assistant chat of these conversations, as the bridge sees it. */
+export function bridgedAssistant(c: Conversations): BridgedChat {
+  return {
+    on(event: 'message' | 'busy' | 'failed', fn: (x: any) => void) {
+      if (event === 'message') c.on('message', (e: { chatId: string; message: Message }) => e.chatId === ASSISTANT_ID && fn(e.message))
+      if (event === 'busy') c.on('busy', (e: { chatId: string; busy: boolean }) => e.chatId === ASSISTANT_ID && fn(e.busy))
+      if (event === 'failed') c.on('turn_failed', (e: { chatId: string }) => e.chatId === ASSISTANT_ID && fn(undefined))
+    },
+    busy: () => c.get(ASSISTANT_ID).busy,
+    send: (text, ids) => c.send(ASSISTANT_ID, text, ids, 'slack'),
+    upload: (name, content) => c.upload(ASSISTANT_ID, name, (async function* () { yield content })()),
+    file: (id) => c.attachment(ASSISTANT_ID, id),
+  }
+}

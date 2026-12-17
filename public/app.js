@@ -808,7 +808,9 @@ function liveSoon(V) {
 
 /** The user's message: their photos as thumbnails and other files as cards, then the text. */
 function userMessage(m, chatId, queued) {
-  const el = sentMessage(m, chatId)
+  let el = sentMessage(m, chatId)
+  // Sent from Slack (the Slack bridge), not typed here.
+  if (m.via === 'slack') el = h('div', { class: 'sent' }, el, h('div', { class: 'queued-note' }, 'From Slack'))
   return queued ? h('div', { class: 'sent queued' }, el, h('div', { class: 'queued-note' }, 'Queued after the reply above')) : el
 }
 
@@ -3155,6 +3157,17 @@ function openSettings() {
         router ? h('div', { class: 'hint' }, 'Routing passes each message to the job it\'s about, or starts one. If it fails, the Assistant answers.') : null,
       ]
     }
+    /** The Slack bridge: the Assistant chat mirrored into a Slack channel. */
+    function slackCard() {
+      const sl = hubSettings.slack
+      const line = !sl.on ? 'Off' : sl.problem || (sl.lastOk ? `On · channel ${sl.channel}` : 'Connecting…')
+      return [
+        h('div', { class: 'card' }, h('button', { class: 'cardrow', onclick: () => slackSheet(sl, (r) => { hubSettings = S.hub = r; paint() }) },
+          h('span', { class: `dot${sl.on ? (sl.problem ? ' bad' : sl.lastOk ? ' on' : '') : ''}` }),
+          h('span', { class: 'grow' }, h('div', {}, 'Slack bridge'), h('div', { class: 'small one' }, line)), svg(ICON.chevR))),
+        h('div', { class: 'hint' }, 'Your Assistant chat, mirrored in a Slack channel: talk to it from Slack and get Slack notifications.'),
+      ]
+    }
     let insightsStatus = null
     async function readInsights() {
       insightsStatus = await api('GET', '/insights/status').catch(() => null)
@@ -3171,6 +3184,7 @@ function openSettings() {
         assistantCard(),
         h('div', { class: 'section' }, 'Notifications'),
         notificationsCard(),
+        hubSettings?.slack ? [h('div', { class: 'section' }, 'Slack'), slackCard()] : null,
         h('div', { class: 'section' }, 'Appearance'),
         h('div', { class: 'card' }, toggle('Dark theme', dark, (v) => {
           document.documentElement.dataset.theme = v ? 'dark' : 'light'
@@ -3219,6 +3233,37 @@ function versionLine(build) {
   const date = build.committedAt ? new Date(build.committedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null
   const line = [`Limeade ${build.version}`, date, build.code].filter(Boolean).join(' · ')
   return h('button', { class: 'hint version', title: 'Copy', onclick: () => navigator.clipboard?.writeText(line).then(() => toast('Copied'), () => toast(line)) }, line)
+}
+
+/** Settings › Slack bridge: on or off, the Slack app's tokens (never shown back), the channel and who counts as you. */
+function slackSheet(sl, done) {
+  const field = (label, attrs) => {
+    const input = h('input', { maxlength: 500, autocapitalize: 'off', spellcheck: 'false', 'aria-label': label, ...attrs })
+    return [input, h('label', { class: 'field plain', style: 'display:block;margin:8px 16px' }, h('div', { class: 'small', style: 'margin:0 4px 4px' }, label), input)]
+  }
+  let on = sl.on
+  const sw = h('button', { class: 'cardrow', role: 'switch', 'aria-checked': String(on), onclick: () => { on = !on; sw.setAttribute('aria-checked', String(on)); sw.querySelector('.switch').classList.toggle('on', on) } },
+    h('span', { class: 'grow' }, 'Mirror the Assistant chat in Slack'), h('span', { class: 'switch' + (on ? ' on' : '') }))
+  const [bot, botRow] = field('Bot token (xoxb-…)', { type: 'password', placeholder: sl.botToken ? 'Saved' : '' })
+  const [app, appRow] = field('App token (xapp-…, for Socket Mode)', { type: 'password', placeholder: sl.appToken ? 'Saved' : '' })
+  const [channel, channelRow] = field('Channel id', { value: sl.channel, placeholder: 'C0123ABCD' })
+  const [users, usersRow] = field('Your Slack user id', { value: sl.users.join(', '), placeholder: 'U0123ABCD' })
+  const [name, nameRow] = field('Your name (labels what you type here)', { value: sl.name })
+  const [dir, dirRow] = field('Shared folder (optional)', { value: sl.filesDir, placeholder: '~/share' })
+  const [url, urlRow] = field('Its web address (optional)', { value: sl.filesUrl, placeholder: 'https://files.example.com' })
+  const save = async () => {
+    const slack = { on, channel: channel.value, users: users.value, name: name.value, filesDir: dir.value, filesUrl: url.value }
+    if (bot.value.trim()) slack.botToken = bot.value.trim()
+    if (app.value.trim()) slack.appToken = app.value.trim()
+    try {
+      done(await api('PUT', '/settings', { slack }))
+      el.close()
+      toast(on ? 'Saved. The bridge connects in a few seconds.' : 'Saved')
+    } catch (e) { toast(e.message) }
+  }
+  const el = sheet('Slack bridge', 'Needs a Slack app with Socket Mode on. Only your messages in that channel reach the Assistant.',
+    h('div', { class: 'card', style: 'margin:0 16px 8px' }, sw), botRow, appRow, channelRow, usersRow, nameRow, dirRow, urlRow,
+    h('div', { style: 'padding:10px 16px' }, h('button', { class: 'btn primary wide', onclick: save }, 'Save')))
 }
 
 /** Local models › Ollama address: where Ollama is (this computer's by default). */

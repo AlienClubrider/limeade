@@ -668,3 +668,21 @@ export interface Voice {
   /** MP3 bytes for the lines, in order, starting on the first line straight away. Aborting stops it. */
   speak(lines: readonly string[], signal: AbortSignal): AsyncIterable<Uint8Array>
 }
+
+/** Slack, as the Slack bridge uses it (adapters/slack-web.ts: Slack's Web API and Socket Mode). */
+export interface SlackApi {
+  /**
+   * Waits for events after `cursor` (null: from now) and returns as soon as some are there, else after `timeoutS`
+   * with none. The cursor it returns is where to go on from, also after a restart (missed messages are caught up).
+   */
+  events(cursor: string | null, timeoutS: number, signal: AbortSignal): Promise<{ cursor: string | null; events: import('./domain/slack.ts').SlackEvent[] }>
+  /** Posts a message; its ts. */
+  post(channel: string, text: string, blocks?: unknown[]): Promise<string>
+  update(channel: string, ts: string, text: string, blocks?: unknown[]): Promise<void>
+  react(channel: string, ts: string, emoji: string): Promise<void>
+  unreact(channel: string, ts: string, emoji: string): Promise<void>
+  upload(channel: string, filename: string, content: Buffer): Promise<void>
+  file(fileId: string): Promise<{ name: string; mimetype: string; content: Buffer }>
+  /** Lets go of the connection. */
+  close(): void
+}
