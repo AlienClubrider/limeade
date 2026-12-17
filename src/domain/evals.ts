@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto'
 import { readNeeds } from './inbox.ts'
+import { routedRight } from './routing-misses.ts'
 
 export type Tier = 'easy' | 'medium' | 'hard'
 /**
@@ -59,6 +60,11 @@ export type CheckRule =
   | { asks: string; min?: number; max?: number }
   /** Workers that called done with at least one passing check. */
   | { proof: { min: number } }
+  /**
+   * Where the router sent message `step` (1-based, his messages in order): `to` a place (assistant, new, answer, status,
+   * job:<title words>) or `not` to one. Routing cases (docs/designs/routing-misses.md).
+   */
+  | { routed: { step: number; to?: string; not?: string } }
   /** Only where code can't tell: a judge reads the transcript and the rubric and says pass or fail. */
   | { judge: string }
   /** The chat's replies follow the Assistant role the run was given: a judge reads that role and every reply (with whether it buzzed). */
@@ -160,10 +166,13 @@ function checkRule(c: unknown, bad: (why: string) => never): void {
   } else if (isStr(o.asks)) {
     regex(o.asks, `${o.name}: asks`, bad)
     if (o.min === undefined && o.max === undefined) bad(`${o.name}: an asks check has min or max`)
+  } else if (o.routed !== undefined) {
+    const r = o.routed as Record<string, unknown>
+    if (!isObj(r) || !(Number.isInteger(r.step) && (r.step as number) >= 1) || (isStr(r.to) === isStr(r.not))) bad(`${o.name}: routed is {"step": n, "to": "<place>"} or {"step": n, "not": "<place>"}`)
   } else if (o.proof !== undefined) {
     if (!isObj(o.proof) || !isCount(o.proof.min)) bad(`${o.name}: proof is {"min": n}`)
   } else if (!isStr(o.judge)) {
-    bad(`${o.name}: a check has one of file, run, tool, openWorkers, workersStarted, answered, prompts, userQuestions, reply, asks, proof, judge`)
+    bad(`${o.name}: a check has one of file, run, tool, openWorkers, workersStarted, answered, prompts, userQuestions, reply, asks, routed, proof, judge`)
   }
 }
 
@@ -193,7 +202,7 @@ export function checksFor(task: EvalTask, mode: EvalMode, routerApp = false): Ev
   // The app router (the default; ROUTER_ASSISTANT=0 turns it off) runs no Assistant turns: the Assistant's own checks (tool calls, worker
   // counts) don't apply; its outcome checks, judged routing checks (status, reported back, asked once) and closed workers do.
   // Finished workers must still be closed (an open one keeps its context growing for nothing): the hub does it, not a turn.
-  return mode === 'assistant' && routerApp ? mine.filter((c) => isOutcome(c) || 'prompts' in c || 'openWorkers' in c || 'workersStarted' in c || 'answered' in c) : mine
+  return mode === 'assistant' && routerApp ? mine.filter((c) => isOutcome(c) || 'prompts' in c || 'openWorkers' in c || 'workersStarted' in c || 'answered' in c || 'routed' in c) : mine
 }
 
 /** What any harness can be held to: the files, commands, questions and replies it left. Tool calls, workers, proof and prompts are Limeade's own. */
@@ -283,6 +292,8 @@ export interface Observation {
   steered?: boolean[]
   /** Timed runs: the event lines the user saw in the thread (a worker's report or done), with when they came (epoch ms). */
   events?: { at: number; text: string }[]
+  /** Router runs: where each of his messages went, in order (assistant, new, answer, status, job:<title>). */
+  routes?: string[]
   /** Per worker that called done: how many of its checks passed. */
   proofs: { worker: string; passing: number }[]
   /** Judge verdicts by check name. */
@@ -390,6 +401,12 @@ function judgeOne(c: EvalCheck, o: Observation, work: string): CheckResult {
     const re = new RegExp(c.asks, 'i')
     const n = o.replies.filter((t) => asksUser(t) && re.test(t)).length
     return r(within(n, c.min, c.max), `${n} asked`)
+  }
+  if ('routed' in c) {
+    const got = o.routes?.[c.routed.step - 1]
+    if (got === undefined) return r(false, `no routing for message ${c.routed.step}`)
+    const v = routedRight(c.routed, got)
+    return r(v.pass, v.why)
   }
   if ('proof' in c) {
     const n = o.proofs.filter((p) => p.passing > 0).length

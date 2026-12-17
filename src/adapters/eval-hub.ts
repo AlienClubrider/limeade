@@ -213,6 +213,32 @@ export class EvalHub {
     }
   }
 
+  /** Where the router sent each of his messages, in order (its log; a job by its chat's title). */
+  routes(): string[] {
+    let text = ''
+    try {
+      text = readFileSync(join(this.state, 'router-log.jsonl'), 'utf8')
+    } catch {
+      return []
+    }
+    const title = (id: string) => {
+      try {
+        return (JSON.parse(readFileSync(join(this.state, 'chats', `${id}.json`), 'utf8')) as { title?: string }).title ?? id
+      } catch {
+        return id
+      }
+    }
+    const out: string[] = []
+    for (const l of text.split('\n')) {
+      try {
+        const r = JSON.parse(l) as { route: string; to: string | null }
+        if (['held', 'answered'].includes(r.route)) continue
+        out.push(r.route === 'job' || r.route === 'move' ? `job:${title(r.to ?? '')}` : r.route)
+      } catch {}
+    }
+    return out
+  }
+
   /** Tool calls from the run's traces: the Assistant's turns' and its workers'. */
   tools(): ToolCall[] {
     const file = join(this.state, 'traces.db')

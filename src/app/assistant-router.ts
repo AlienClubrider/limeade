@@ -228,9 +228,9 @@ export class AssistantRouter {
     return this.d.sendTo(chatId, jobs.find((j) => j.chatId === chatId)?.finished ? followUp(text) : text)
   }
 
-  /** The routing call, with his notes when he has some; an answer they spoil is asked again without them. */
-  private async route(system: string, prompt: string): Promise<string> {
-    const notes = this.d.routingNotes?.() ?? ''
+  /** The routing call, with his notes when he has some; an answer they spoil is asked again without them. `notes`: others to try instead (a replay). */
+  private async route(system: string, prompt: string, notesInstead?: string): Promise<string> {
+    const notes = notesInstead ?? this.d.routingNotes?.() ?? ''
     if (!notes) return this.d.classify(system, prompt)
     // (A failed call isn't the notes' doing: it throws as it would without them, rather than wait twice.)
     const answer = await this.d.classify(withNotes(system, notes), prompt)
@@ -238,18 +238,22 @@ export class AssistantRouter {
   }
 
   /** Where a message goes: rules, then the classifier (a failure starts a new job, never a wrong one). */
-  async decide(text: string, jobs: RouterJob[]): Promise<RouteDecision> {
+  /**
+   * `replay` (a routing case, docs/designs/routing-misses.md): whether the Assistant had just asked him, as it stood
+   * then, and routing notes to try in place of his saved ones.
+   */
+  async decide(text: string, jobs: RouterJob[], replay?: { assistantAsked: boolean; notes?: string }): Promise<RouteDecision> {
     // No Assistant to hand to (a bare router in tests): the old job-first routing.
     if (!this.d.toAssistant) return this.decideJobFirst(text, jobs)
-    const ruled = routeAssistantFirst(text, jobs, this.d.assistantAsked?.(text) ?? false)
+    const ruled = routeAssistantFirst(text, jobs, replay ? replay.assistantAsked : this.d.assistantAsked?.(text) ?? false)
     if (ruled) return ruled
     // Mid-turn, the classifier's seconds could let the turn end first and his message wait for a turn of its own:
     // it steers the running turn now, as before the router (the Assistant hands it on to a job if it's that job's).
-    if (this.d.assistantSteerable?.()) return { route: { kind: 'assistant' }, reason: 'rule:steer' }
+    if (!replay && this.d.assistantSteerable?.()) return { route: { kind: 'assistant' }, reason: 'rule:steer' }
     const waiting = waitingJobs(jobs)
     const roles = await this.d.roles().catch(() => [])
     const a = opensAnswerPrompt(text, waiting, roles)
-    return readAssistantFirst(await this.route(a.system, a.prompt).catch(() => ''), text, waiting, roles)
+    return readAssistantFirst(await this.route(a.system, a.prompt, replay?.notes).catch(() => ''), text, waiting, roles)
   }
 
   /** Job-first routing (rules, then the classifier), kept for a router with no Assistant behind it. */
@@ -345,7 +349,8 @@ export class AssistantRouter {
     if (to) this.recent = [...this.recent.filter((x) => x !== to), to]
     if (d.route.kind !== 'status') this.earlier = [...this.earlier, { text, chatId: to }].slice(-6)
     if (d.route.kind === 'job' || d.route.kind === 'new') this.last = { text, chatId: to }
-    await this.log({ at: new Date(t0).toISOString(), text: text.slice(0, 600), route: d.route.kind, to, role: d.role ?? null, reason: d.reason, ms: (this.d.now ?? Date.now)() - t0 })
+    // (The jobs it chose from, so a miss found later has the exact list: docs/designs/routing-misses.md.)
+    await this.log({ at: new Date(t0).toISOString(), text: text.slice(0, 600), route: d.route.kind, to, role: d.role ?? null, reason: d.reason, ms: (this.d.now ?? Date.now)() - t0, jobs: jobs.map((j) => j.chatId) })
   }
 
   /** A new worker on his message, with his last few asks as background; its chat id. */

@@ -66,7 +66,7 @@ import { fleetDirProblem, parseOwnerMark, sharedOwner } from './domain/shared-ow
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers, CLOSES } from './app/workers.ts'
-import { forAssistantOnly, sawAsReply } from './domain/router.ts'
+import { forAssistantOnly, sawAsReply, showsToHim } from './domain/router.ts'
 import { owedHeader } from './domain/owed.ts'
 import { openItemLines } from './domain/carry-over.ts'
 import { parseBacklog } from './domain/backlog.ts'
@@ -88,6 +88,8 @@ import { EvalRecords } from './adapters/eval-records.ts'
 import { isAuthFailure } from './domain/claude-health.ts'
 import { TraceStore } from './adapters/trace-store.ts'
 import { Insights } from './app/insights.ts'
+import { RoutingMisses, type RouteReplay } from './app/routing-misses.ts'
+import { cleanNotes } from './domain/router-role.ts'
 import { Experiments } from './app/experiments.ts'
 import { Playground } from './app/playground.ts'
 import { keysUsed } from './domain/shared-config.ts'
@@ -626,6 +628,8 @@ const routerRole = new RouterRole({
   model: routerModel,
   roles: async () => (await shared.agents()).filter((a) => a.id !== 'assistant').map((a) => a.id),
 })
+// The live routing as a routing case's replay (docs/designs/routing-misses.md): set when the router is on.
+let replayRoute: RouteReplay | null = null
 // Every Assistant turn carries what it owes its workers.
 if (workers instanceof HubWorkers) {
   const hw = workers
@@ -675,6 +679,12 @@ if (workers instanceof HubWorkers) {
     // (An ask the Assistant started a worker for and must answer itself never showed to him: it still wakes the Assistant.)
     const workerChat = (slug: string) => conversations.workerChats().find((c) => c.worker!.slug === slug)
     await router.restore()
+    replayRoute = async (c, notes) => {
+      if (c.kind === 'relay') return showsToHim(c.relay?.ownJob ?? false, c.relay?.report ?? null) ? 'user' : 'assistant'
+      const jobs = c.jobs.map((j) => ({ chatId: j.id, title: j.title, said: j.said, busy: false, lastReply: j.lastReply, repliedAt: j.repliedAt, ...(j.finished ? { finished: true } : {}), ...(j.assistantJob ? { assistantJob: true } : {}) }))
+      const d = await router.decide(c.message, jobs, { assistantAsked: c.assistantAsked, ...(notes !== undefined ? { notes: cleanNotes(notes) } : {}) })
+      return d.route.kind === 'job' || d.route.kind === 'move' ? `job:${jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.title ?? '?'}` : d.route.kind
+    }
     conversations.setRouter((text) => router.handle(text), (e) => {
       const chat = workerChat(e.slug)
       return !!chat && sawAsReply(e, router.ownJob(chat), CLOSES)
@@ -933,6 +943,22 @@ const slackBridge = new SlackBridge({
 })
 await slackBridge.apply(slackNow)
 
+// Routing misses (docs/designs/routing-misses.md): tagged in Insights from the router log and chats every 10 minutes.
+const routingMisses = new RoutingMisses({
+  logFile: join(stateDir, 'router-log.jsonl'),
+  chatsDir: join(stateDir, 'chats'),
+  recordsDir: join(stateDir, 'routing-misses'),
+  casesDir: join(stateDir, 'evals', 'routing-cases'),
+  keep: (r) => {
+    try {
+      insights.store().addRoutingMiss(r)
+      insights.emit('insights', { at: Date.now(), traces: [] })
+    } catch {}
+  },
+  replay: replayRoute,
+})
+if (cfg.routerAssistant) routingMisses.start()
+
 createHub({
   control,
   slack: {
@@ -985,6 +1011,7 @@ createHub({
   boards: new InsightsBoards({ doc: new JsonDoc(join(stateDir, 'insights-boards.json')) }),
   claudeHealth,
   insights,
+  routingMisses,
   scores,
   experiments,
   playground,
@@ -1002,6 +1029,7 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
     console.log(`${sig}: handing running turns to the next hub`)
     void Promise.race([slackBridge.stop().then(() => conversations.close()), new Promise((r) => setTimeout(r, 10_000))]).finally(() => {
       scores.stop()
+      routingMisses.stop()
       insights.stop()
       process.exit(0)
     })

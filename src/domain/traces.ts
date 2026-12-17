@@ -221,8 +221,8 @@ export function dayBounds(day: string): [number, number] {
 // ---- Views and queries (boards, checks, the CLI) ----
 
 export type FieldType = 'text' | 'number' | 'time' | 'list'
-export type ViewName = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores' | 'evals'
-export const VIEW_NAMES: readonly ViewName[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores', 'evals']
+export type ViewName = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores' | 'evals' | 'routing'
+export const VIEW_NAMES: readonly ViewName[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores', 'evals', 'routing']
 
 const T = 'text' as const
 const N = 'number' as const
@@ -254,11 +254,13 @@ export const VIEWS: Record<ViewName, Record<string, FieldType>> = {
     suite: T, task: T, tier: T, model: T, mode: T, instructions: T, combo: T, start: TM, durationMs: N, pass: N, score: N, end: T,
     failed: T, tokensIn: N, tokensOut: N, llmCalls: N, workers: N, questions: N, record: T,
   },
+  // One routing miss (docs/designs/routing-misses.md), tagged routing-miss; week is the Monday it falls in.
+  routing: { key: T, start: TM, tag: T, signal: T, wentTo: T, shouldGo: T, rule: T, week: T, caseId: T, record: T },
 }
 
 /** The fields a view can be grouped by: its text fields, a job's skills, and day/hour (except daily: day). */
 export function groupByFields(view: ViewName): string[] {
-  const text = Object.entries(VIEWS[view]).filter(([k, t]) => t === 'text' && !['traceId', 'spanId', 'title', 'name', 'day', 'reason', 'failed', 'record'].includes(k)).map(([k]) => k)
+  const text = Object.entries(VIEWS[view]).filter(([k, t]) => t === 'text' && !['traceId', 'spanId', 'title', 'name', 'day', 'reason', 'failed', 'record', 'key', 'caseId'].includes(k)).map(([k]) => k)
   if (view === 'jobs') text.push('skill')
   return [...text, ...(view === 'daily' ? ['day'] : ['day', 'hour'])]
 }

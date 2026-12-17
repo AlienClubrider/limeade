@@ -13,6 +13,7 @@ import {
 } from '../domain/traces.ts'
 import type { CheckResult, JudgeScore, Thumbs } from '../domain/insights-checks.ts'
 import type { EvalRow } from '../domain/evals.ts'
+import type { MissRow } from '../domain/routing-misses.ts'
 
 const SCHEMA_VERSION = 2
 
@@ -63,6 +64,11 @@ CREATE TABLE IF NOT EXISTS eval_runs (
   end_reason TEXT NOT NULL, failed TEXT NOT NULL DEFAULT '', tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL,
   llm_calls INTEGER NOT NULL, workers INTEGER NOT NULL, questions INTEGER NOT NULL, record TEXT,
   PRIMARY KEY (suite, task, combo)
+);
+-- Routing misses (docs/designs/routing-misses.md): one row per missed message, no message text; kept until deleted.
+CREATE TABLE IF NOT EXISTS routing_misses (
+  key TEXT PRIMARY KEY, start_ms INTEGER NOT NULL, tag TEXT NOT NULL, signal TEXT NOT NULL, went_to TEXT NOT NULL,
+  should_go TEXT NOT NULL, rule TEXT NOT NULL, week TEXT NOT NULL, case_id TEXT NOT NULL, record TEXT
 );
 CREATE TABLE IF NOT EXISTS annotations (
   trace_id TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL, span_id TEXT, value REAL, label TEXT, reason TEXT,
@@ -137,6 +143,7 @@ const VIEW_SQL = {
     FROM annotations a JOIN traces t ON t.trace_id = a.trace_id WHERE a.source = 'check'`,
   evals: `SELECT suite, task, tier, model, mode, instructions, combo, start_ms AS start, duration_ms AS durationMs, pass, score,
     end_reason AS "end", failed, tokens_in AS tokensIn, tokens_out AS tokensOut, llm_calls AS llmCalls, workers, questions, record FROM eval_runs`,
+  routing: `SELECT key, start_ms AS start, tag, signal, went_to AS wentTo, should_go AS shouldGo, rule, week, case_id AS caseId, record FROM routing_misses`,
   scores: `SELECT t.trace_id AS traceId, t.title AS title, t.role AS role, t.engine AS engine, t.model AS model, t.project AS project,
     t.start_ms AS start, json_extract(j.data, '$.model') AS judge, CAST(j.version AS INTEGER) AS rubric, j.value AS score, th.value AS thumbs
     FROM traces t LEFT JOIN annotations j ON j.trace_id = t.trace_id AND j.source = 'judge' AND j.label = 'done'
@@ -391,6 +398,12 @@ export class TraceStore implements TraceSink {
       end_reason, failed, tokens_in, tokens_out, llm_calls, workers, questions, record) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(r.suite, r.task, r.tier, r.model, r.mode, r.instructions, r.combo, Math.round(r.start), Math.round(r.durationMs), r.pass ? 1 : 0, r.score,
         r.end, r.failed, Math.round(r.tokensIn), Math.round(r.tokensOut), Math.round(r.llmCalls), Math.round(r.workers), Math.round(r.questions), record)
+  }
+
+  /** A routing miss's row (seen again, e.g. after the weekly review filled in where it should go, it's replaced). */
+  addRoutingMiss(r: MissRow): void {
+    this.db.prepare(`INSERT OR REPLACE INTO routing_misses (key, start_ms, tag, signal, went_to, should_go, rule, week, case_id, record)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(r.key, Math.round(r.start), r.tag, r.signal, r.wentTo, r.shouldGo, r.rule, r.week, r.caseId, r.record)
   }
 
   status(): StoreStatus {

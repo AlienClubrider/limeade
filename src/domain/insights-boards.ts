@@ -3,7 +3,7 @@
 // Pure rules only. The query's fields are checked by the trace store when the panel runs (a bad one shows as
 // that panel's error), so a board stays valid when traces later learn new fields.
 
-export type View = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores' | 'evals'
+export type View = 'jobs' | 'turns' | 'spans' | 'skills' | 'daily' | 'checks' | 'scores' | 'evals' | 'routing'
 export type Chart = 'number' | 'line' | 'bar' | 'table' | 'stack' | 'jobs' | 'failing'
 
 /** The query a panel runs (DESIGN-insights.md §5). Only its shape is checked here. */
@@ -47,9 +47,9 @@ export const FAILING_ID = 'failing-checks'
 export const MAX_BOARDS = 50
 export const MAX_PANELS = 24
 
-const VIEWS: readonly View[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores', 'evals']
+const VIEWS: readonly View[] = ['jobs', 'turns', 'spans', 'skills', 'daily', 'checks', 'scores', 'evals', 'routing']
 const CHARTS: readonly Chart[] = ['number', 'line', 'bar', 'table', 'stack', 'jobs', 'failing']
-const GROUPS = ['role', 'engine', 'model', 'project', 'skill', 'tool', 'category', 'op', 'kind', 'status', 'outcome', 'day', 'hour', 'checks', 'check', 'result', 'judge', 'suite', 'task', 'tier', 'mode', 'instructions', 'combo', 'end']
+const GROUPS = ['role', 'engine', 'model', 'project', 'skill', 'tool', 'category', 'op', 'kind', 'status', 'outcome', 'day', 'hour', 'checks', 'check', 'result', 'judge', 'suite', 'task', 'tier', 'mode', 'instructions', 'combo', 'end', 'week', 'signal', 'wentTo', 'shouldGo', 'rule', 'tag']
 const ID = /^[a-z0-9-]{1,40}$/
 const MEASURE = /^(count|(sum|avg|min|max|p50|p90):[A-Za-z]{1,40})$/
 const FIELD = /^[A-Za-z]{1,40}$/
@@ -316,5 +316,20 @@ export const EVALS: Board = {
   ],
 }
 
+export const ROUTING_ID = 'routing'
+
+/** Routing misses (docs/designs/routing-misses.md): the hub tags them from the router log and chats. */
+export const ROUTING: Board = {
+  id: ROUTING_ID,
+  title: 'Routing',
+  panels: [
+    { id: 'this-week', title: 'Misses in the last 7 days', chart: 'number', query: { from: 'routing', measures: ['count'], since: '7d' } },
+    { id: 'weekly', title: 'Misses per week', chart: 'bar', note: 'week starting Monday, 90 days', query: { from: 'routing', measures: ['count'], by: 'week', since: '90d', order: { field: 'week', dir: 'asc' } } },
+    { id: 'signals', title: 'How they were spotted', chart: 'bar', note: '90 days', query: { from: 'routing', measures: ['count'], by: 'signal', since: '90d' } },
+    { id: 'rules', title: 'Which routing step missed', chart: 'bar', note: '90 days', query: { from: 'routing', measures: ['count'], by: 'rule', since: '90d' } },
+    { id: 'latest', title: 'Latest misses', chart: 'table', note: 'each is an eval case (limeade evals routing)', query: { from: 'routing', fields: ['start', 'signal', 'wentTo', 'shouldGo', 'rule', 'caseId'], since: '90d', limit: 30 } },
+  ],
+}
+
 /** The boards that ship, in the order they're listed. */
-export const BUILT_IN_BOARDS: readonly Board[] = [OVERVIEW, FAILING, EVALS]
+export const BUILT_IN_BOARDS: readonly Board[] = [OVERVIEW, FAILING, EVALS, ROUTING]

@@ -41,6 +41,7 @@ import type { SharedConfig } from '../app/shared-config.ts'
 import type { Monitors } from '../app/monitors.ts'
 import type { ControlPlane } from '../app/control-plane.ts'
 import { InsightsUnavailable, type Insights } from '../app/insights.ts'
+import type { RoutingMisses } from '../app/routing-misses.ts'
 import { traceBatch } from '../domain/trace-batch.ts'
 import { QueryError, VIEWS, VIEW_NAMES, MEASURE_FNS, groupByFields, parseSince } from '../domain/traces.ts'
 import { spawnedHops, turnTiming } from '../domain/turn-timing.ts'
@@ -93,6 +94,8 @@ export interface HttpOptions {
   monitors?: Monitors | null
   /** Traces, boards and queries behind Debug mode (DESIGN-insights.md). */
   insights?: Insights | null
+  /** Routing misses: tagged from the router log, their cases and the replay (docs/designs/routing-misses.md). */
+  routingMisses?: RoutingMisses | null
   /** Checks, judge scores and thumbs (DESIGN-insights.md §12). */
   scores?: Scorecards | null
   /** Insights › Experiments (DESIGN-experiments.md). */
@@ -515,6 +518,28 @@ export function createHub(o: HttpOptions): Server {
       }
       if (parts[0] === 'playground' && o.playground) return await playgroundRoute(o.playground, parts.slice(1).map(pathPart), m ?? '', url, req, res)
       if (parts[0] === 'insights' && parts[1] === 'experiments' && o.experiments) return await experimentsRoute(o.experiments, parts.slice(2).map(pathPart), m ?? '', url, req, res)
+      // Routing misses (docs/designs/routing-misses.md): scan (POST {since}), the cases, and their replay.
+      if (parts[0] === 'insights' && parts[1] === 'routing' && o.routingMisses && parts.length === 3) {
+        const rm = o.routingMisses
+        if (parts[2] === 'scan' && m === 'POST') {
+          const b = await readJson(req, SMALL) as { since?: unknown }
+          const since = parseSince(typeof b.since === 'string' ? b.since : '2d', Date.now())
+          if (since == null) throw new HubError(400, 'since is like "14d" or an ISO time')
+          return json(res, 200, await rm.scan(since))
+        }
+        if (parts[2] === 'cases' && m === 'GET') return json(res, 200, { cases: await rm.cases() })
+        if (parts[2] === 'replay' && m === 'POST') {
+          const b = await readJson(req, SMALL) as { cases?: unknown; notes?: unknown }
+          const only = Array.isArray(b.cases) ? b.cases.filter((x): x is string => typeof x === 'string') : undefined
+          if (b.notes !== undefined && typeof b.notes !== 'string') throw new HubError(400, 'notes is text: the routing notes to try instead of the saved ones')
+          try {
+            const results = await rm.replay(only, b.notes as string | undefined)
+            return json(res, 200, { results, passed: results.filter((r) => r.pass).length, total: results.length })
+          } catch (err) {
+            throw new HubError(409, (err as Error).message)
+          }
+        }
+      }
       if (parts[0] === 'insights' && o.insights) {
         const done = await insightsRoute(o.insights, parts.slice(1).map(pathPart), m ?? '', url, req, res, bearer !== undefined)
         if (done !== false) return

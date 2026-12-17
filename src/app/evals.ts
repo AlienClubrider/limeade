@@ -20,6 +20,8 @@ export interface RunHub {
   run(cmd: string): { exit: number; stdout: string }
   readWorkFile(rel: string): string | null
   tools(): Observation['tools']
+  /** Where the router sent each of his messages (routing cases); absent: not known. */
+  routes?(): string[]
   workerRecords(): { started: number; proofs: Observation['proofs'] }
   totals(): Totals
   hubLog(): string
@@ -236,7 +238,7 @@ export class EvalRunner {
     const events = threadEvents(transcript)
     const records = hub.workerRecords()
     const obs = this.observe(checks, hub, {
-      tools: hub.tools(), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt, replyQuiet, ...(steered ? { steered } : {}), events,
+      tools: hub.tools(), ...(hub.routes ? { routes: hub.routes() } : {}), workersStarted: records.started, openWorkers, prompts, replies, sentAt, replyAt, replyQuiet, ...(steered ? { steered } : {}), events,
       proofs: records.proofs, end, ...(error ? { error } : {}),
     })
     obs.chat = transcript.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text.trim()).map((m) => ({ role: m.role as 'user' | 'assistant', text: m.text, quiet: !!m.quiet }))

@@ -35,7 +35,7 @@ A worker is a **role** + a **runtime** + a **model**, fixed for the whole job.
 - **Runtime**: what runs it: Claude Code, Codex, or any agent that speaks ACP (Gemini CLI, OpenCode).
 - **Model**: `claude:opus`, a Codex model, `local:<name>` (Ollama) or `agent:<runtime>:<model>`.
 
-A role can list the combos it may use, in order; the first is the default, never quietly switched.
+A role can list its combos in order; the first is the default, never quietly switched.
 Ask the Assistant ("writers on the local model"), or `limeade roles`.
 
 - **Add a runtime**: ask the Assistant, or Settings › Runtimes › Add a runtime. A definition names its keys
@@ -64,8 +64,8 @@ means it's being handled.
 
 - **Control-plane MCP** (`limeade`): workers get `report`, `ask`, `done` and `brief`; the Assistant gets tools
   for workers, inbox, tasks, monitors, roles and runtimes. Runtimes without MCP use `fleet`.
-- **Insights** (Settings › Debug): traces of each turn and job (time, tokens, context, checks).
-  `limeade insights help`.
+- **Insights** (Settings › Debug): traces of each turn and job (time, tokens, context, checks)
+  and routing misses. `limeade insights help`.
 - **Playground**: try a role, runtime and model in a sandboxed folder and see its context and cost.
 
 ## Developing Limeade

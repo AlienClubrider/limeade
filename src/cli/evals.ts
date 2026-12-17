@@ -18,6 +18,7 @@ import {
   type EvalMode, type EvalRow, type EvalTask, type Instructions, type Tier,
 } from '../domain/evals.ts'
 import { EvalRunner } from '../app/evals.ts'
+import { noWorse } from '../domain/routing-misses.ts'
 
 const USAGE = `limeade evals: the same tasks, scored by code, across models, with and without the Assistant
   limeade evals tasks [--json]                       the task set (evals/tasks), easy to hard
@@ -28,6 +29,12 @@ const USAGE = `limeade evals: the same tasks, scored by code, across models, wit
       that many times, round by round. --cap-min lowers every run's time cap. --judge is the Claude model for judged checks (default opus). A rate limit stops the suite (exit 3).
       Takes minutes per run: start it from a worker, not inside an Assistant turn.
   limeade evals results [--suite <id>] [--json]      runs so far (newest suite when none is given)
+  limeade evals routing [--cases a,b] [--notes-file f] [--against before.json] [--json]
+                                                     replays every routing case (one per routing miss, kept private
+      in the hub's state) through the live routing in seconds, no throwaway hub: pass/fail per case. Exit 1 if any fails.
+      --notes-file tries those routing notes instead of the saved ones (nothing is saved). --against a
+      saved --json result: exit 0 only if every case that passed there still passes and no fewer pass.
+      A routing case also runs like a task: \`limeade evals run --tasks routing-…\` (never part of a run by default).
 Modes: assistant = the Assistant and its workers; solo = one plain chat with the same messages, no Assistant;
   openworker, infinitary = another harness given the same messages in a throwaway folder, held to the outcome
   checks only (files, commands, questions, replies; not tool calls, workers or proof). Their own setup:
@@ -82,6 +89,15 @@ function loadTasks(): EvalTask[] {
 
 const configDir = () => env.LIMEADE_CONFIG || join(homedir(), '.config/limeade')
 const hubUrl = () => env.LIMEADE_HUB || 'http://127.0.0.1:8797'
+
+/** The routing cases from the hub (private to it: they hold his messages); none when it doesn't answer. */
+async function routingCases(): Promise<EvalTask[]> {
+  try {
+    return ((await hub('GET', '/insights/routing/cases')).cases as unknown[]).map((c, i) => parseTask(c, `routing case ${i + 1}`))
+  } catch {
+    return []
+  }
+}
 
 async function hub(method: string, path: string, body?: unknown): Promise<any> {
   const key = readFileSync(join(configDir(), 'key'), 'utf8').trim()
@@ -190,10 +206,25 @@ async function main() {
   const { flags } = parseArgs(rest)
   if (!cmd || cmd === 'help' || cmd === '--help') return say(USAGE)
   if (cmd === 'tasks') {
-    const tasks = loadTasks()
+    const tasks = [...loadTasks(), ...(await routingCases())]
     if (flags.json) return say(JSON.stringify(tasks, null, 2))
     for (const t of tasks) say(`${t.tier.padEnd(6)} ${t.id.padEnd(20)} ${t.tests}`)
     return
+  }
+  if (cmd === 'routing') {
+    const notes = flags['notes-file'] ? readFileSync(flags['notes-file'], 'utf8') : undefined
+    const out = await hub('POST', '/insights/routing/replay', { cases: listFlag(flags.cases), ...(notes !== undefined ? { notes } : {}) })
+    if (flags.json) say(JSON.stringify(out, null, 2))
+    else {
+      for (const r of out.results as { id: string; pass: boolean; why: string }[]) say(`${r.pass ? 'pass' : 'FAIL'}  ${r.id}  ${r.why}`)
+      say(`${out.passed}/${out.total} routing cases pass`)
+    }
+    if (flags.against) {
+      const g = noWorse(JSON.parse(readFileSync(flags.against, 'utf8')).results, out.results)
+      if (!flags.json) say(g.ok ? `No worse: ${g.before} → ${g.after} pass` : `Worse: ${g.before} → ${g.after} pass${g.broke.length ? `; broke ${g.broke.join(', ')}` : ''}`)
+      return g.ok ? undefined : process.exit(1)
+    }
+    return out.passed === out.total ? undefined : process.exit(1)
   }
   if (cmd === 'results') {
     const q = (where: Record<string, unknown>) => hub('POST', '/insights/query', {
@@ -215,8 +246,10 @@ async function main() {
   }
   if (cmd !== 'run') fail(`unknown command "${cmd}"\n${USAGE}`, 2)
 
+  // Routing cases run only when named (each is one of his real routing misses).
   const all = loadTasks()
-  const byId = new Map(all.map((t) => [t.id, t]))
+  const cases = listFlag(flags.tasks).some((id) => id.startsWith('routing-')) ? await routingCases() : []
+  const byId = new Map([...all, ...cases].map((t) => [t.id, t]))
   const wanted = listFlag(flags.tasks)
   for (const id of wanted) if (!byId.has(id)) fail(`no task "${id}" (limeade evals tasks)`, 2)
   const tiers = listFlag(flags.tier) as Tier[]

@@ -35,6 +35,9 @@ Checks, the judge and scores (rules over finished worker jobs; a model's score; 
   limeade insights judge set '<settings JSON>'           {"model": "claude:haiku"|null, "roles": [...], "rubric": {"criteria": [...]}}
   limeade insights judge run <traceId> [--model <runtime:model>]
   limeade insights judge estimate <traceId>… [--model <runtime:model>]
+  limeade insights routing-misses [--since 14d] [--json] tag routing misses now (the hub also does every 10 min):
+      the "routing" view and Routing board; each miss's case is in the hub's state (limeade evals routing)
+  limeade insights routing-notes [set <file>]            the router's notes (Roles › Router), or replace them from a file
 A check: {"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}
 A query: {"from":"jobs","measures":["count","p50:durationMs"],"by":"role","since":"7d"}`
 
@@ -460,6 +463,22 @@ export async function main(argv: string[]): Promise<number> {
         return 0
       }
       throw new UsageError(USAGE)
+    }
+    case 'routing-misses': {
+      const r = await hub('POST', '/insights/routing/scan', { since: flags.since ?? '14d' })
+      out(r, (o: { misses: { caseId: string; signal: string; wentTo: string; shouldGo: string }[]; new: number }) =>
+        [...o.misses.map((m) => `${m.caseId}  went to ${m.wentTo}, should go to ${m.shouldGo}`), `${o.misses.length} routing misses (${o.new} new)`].join('\n'))
+      return 0
+    }
+    case 'routing-notes': {
+      if (words[0] === 'set') {
+        if (!words[1]) throw new UsageError('limeade insights routing-notes set <file>')
+        const { readFileSync } = await import('node:fs')
+        say((await hub('PUT', '/router-role', { notes: readFileSync(words[1], 'utf8') })).notes || '(none)')
+        return 0
+      }
+      say((await hub('GET', '/router-role')).notes || '(none)')
+      return 0
     }
     case 'scores': {
       if (!words[0]) throw new UsageError('limeade insights scores <traceId>  (ids come from: limeade insights traces --kind job)')
