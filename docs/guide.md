@@ -7,7 +7,8 @@
 The **Assistant** page is one conversation. The **router** (a built-in role on the Roles page) sends each
 message to its job (a new worker, the one on it, or a status answer) on a small model, set there or in
 Settings › Assistant (default: the Assistant runtime's fastest; `ROUTER_MODEL` wins). If it fails, the Assistant answers. Monitors,
-reminders and the backlog go to the Assistant (`ROUTER_ASSISTANT=0`: all of it). **Chats** are your own.
+reminders and the backlog go to the Assistant (`ROUTER_ASSISTANT=0`: all of it). Its reply of exactly `[silent]`
+shows nowhere; `[quiet]` ones don't buzz. **Chats** are your own.
 
 The shield chip sets when an agent asks first; approvals show as cards and notifications.
 
@@ -32,11 +33,11 @@ A worker is a **role** + a **runtime** + a **model**, fixed for the whole job.
 
 - **Role**: a `.md` file (**Roles** page): who the worker is and how it works. Limeade ships a
   **designer** (Opus); delete its first comment line to keep your edits.
-- **Runtime**: what runs it: Claude Code, Codex, or any agent that speaks ACP (Gemini CLI, OpenCode).
+- **Runtime**: what runs it: Claude Code, Codex, or any agent that speaks ACP.
 - **Model**: `claude:opus`, a Codex model, `local:<name>` (Ollama) or `agent:<runtime>:<model>`.
 
 A role can list its combos in order; the first is the default, never quietly switched.
-Ask the Assistant ("writers on the local model"), or `limeade roles`.
+Ask the Assistant, or `limeade roles`.
 
 - **Add a runtime**: ask the Assistant, or Settings › Runtimes › Add a runtime. A definition names its keys
   (`"${GEMINI_API_KEY}"`), never holds them. `limeade agents help`.
@@ -48,7 +49,7 @@ Ask the Assistant ("writers on the local model"), or `limeade roles`.
 ## Phone, settings and files
 
 Limeade listens only on this computer. For your phone, use [Tailscale](https://tailscale.com):
-`tailscale serve --bg 8797`, then `limeade phone <name>.ts.net`, and add that address to the Home Screen.
+`tailscale serve --bg 8797`, then `limeade phone <name>.ts.net`; add it to the Home Screen.
 
 Settings: `~/.config/limeade/limeade.env` (then `limeade restart`); chats, workers, traces:
 `~/.local/state/limeade/`. Nothing phones home; telemetry is off in the runtimes Limeade starts.

@@ -343,8 +343,9 @@ test('the default Assistant is generic: nothing about one person, box or homelab
   // offer to remember a rule became once and never a question, which evals showed the Assistant needed; 4,600
   // since a finished job ends on its outcome, not an offer, which stage 3 evals showed Haiku needed; 4,850 since
   // only what is for the user reaches their chat, never a worker's question to the Assistant or its progress; 4,950
-  // since a build with parts is split however small each part looks, which the build-with-parts eval showed Sonnet needed).
-  assert.ok(p.description && p.instructions.length < 4950)
+  // since a build with parts is split however small each part looks, which the build-with-parts eval showed Sonnet needed;
+  // 5,050 since routine events are answered with [silent], which shows nothing, so they stop reaching the user).
+  assert.ok(p.description && p.instructions.length < 5050)
 })
 
 test('a bundled skill is added to both agents, kept up to date, and left alone once the user makes it theirs', async () => {

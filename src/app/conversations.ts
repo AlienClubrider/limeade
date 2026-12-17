@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import {
-  ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, isEffort, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
+  ASSISTANT_ID, afterCut, openMarkdownFrom, dropDirectives, dropTags, isEffort, isSilent, isMode, notificationText, readQuiet, replySlot, turnParts, summarize, cleanTitle, titleFrom, titleRequest, trimThread,
   type Chat, type ChatSummary, type LiveTurn, type TurnCut, type Message, type QueuedTurn, type Source, type Step, type WorkerInfo,
 } from '../domain/chat.ts'
 import { eventMarker, eventsToWake, isHandled, noticeKindFor, noticeTitle, parseEventLine, stillRunningNote, stillUnhandled, wakeMessage, type FleetEvent } from '../domain/fleet.ts'
@@ -259,6 +259,7 @@ interface Deps {
  *  'approval' PendingApproval
  *  'approval_done' { id, decision }             answered, or 'expired' when its turn ended
  *  'turn_failed' { chatId, model, error }     a turn ended with an error (the sign-in check looks for auth errors)
+ *  'silent'   { chatId }                        a turn ended with a [silent] reply: handled, nothing shown
  *  'notice'   Notice
  *  'chat'     ChatSummary                       created, renamed or deleted (deleted: true)
  *  'inbox'    { items: InboxItem[] }            the bell changed
@@ -900,7 +901,7 @@ export class Conversations extends EventEmitter {
    * Assistant's own reply about it would have had (a question: the bell and "needs you"; else a done or reply).
    */
   async routerReply(job: string, text: string, report: { state: string; text: string } | null): Promise<void> {
-    if (!text.trim()) return
+    if (!text.trim() || isSilent(text)) return
     // The worker wrote it by the Assistant role's talk rules: its [quiet] means no buzz, [needs you] the bell.
     const { text: said, quiet } = readQuiet(text)
     const { text: body, needs } = readNeeds(said)
@@ -1343,6 +1344,11 @@ export class Conversations extends EventEmitter {
     // without a word to him, unless it needs him after all ([needs you], a question) or failed. This is the only
     // reply that is held: news of a job's result, failure or block always lands (quiet only if it says [quiet]).
     if (isAssistant && source === 'fleet' && this.assistantOnly && events.length && events.every(this.assistantOnly) && !needs && !result.error && !stopped) return
+    // A reply of exactly [silent] (routine fleet news): handled, with nothing in the thread, the bell or a buzz.
+    if (isAssistant && isSilent(dropDirectives(parts.reply)) && !result.error && !stopped) {
+      this.emit('silent', { chatId: id })
+      return
+    }
     const reply: Message = {
       ...this.newMessage('assistant', source, text || (stopped ? 'Stopped.' : '')),
       id: replyId,

@@ -56,8 +56,8 @@
    * by position. Later updates in one turn may carry them too. Code blocks and tags inside a sentence stay.
    * A tag still arriving in pieces ("…\n\n[qui") shows as nothing until it is whole.
    */
-  const TAG = /^([ \t]*)(\[(?:quiet|needs you)\][ \t]*)+/i
-  const TAG_NAMES = ['[quiet]', '[needs you]']
+  const TAG = /^([ \t]*)(\[(?:quiet|silent|needs you)\][ \t]*)+/i
+  const TAG_NAMES = ['[quiet]', '[silent]', '[needs you]']
   /**
    * An engine's control directives at the start of a line (#27), as the hub drops them (dropDirectives):
    * only these names; a line of its own goes, prose after one stays. One still arriving in pieces

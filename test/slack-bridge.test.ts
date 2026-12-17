@@ -284,6 +284,22 @@ test('his Slack message goes into the chat as typed, 👀 at once, and off when 
   }
 })
 
+test('a [silent] turn posts nothing to Slack and still takes the 👀 off', async () => {
+  const { b, slack, chat } = await bridge()
+  try {
+    slack.incoming.push(said('anything new?'))
+    await until(() => chat.sent.length === 1, 'the message in the chat')
+    chat.emit('silent')
+    chat.isBusy = false
+    chat.emit('busy', false)
+    await until(() => slack.of('unreact').length === 1, '👀 off')
+    await b.idle()
+    assert.deepEqual(slack.posts(), [])
+  } finally {
+    await b.stop()
+  }
+})
+
 test('👀 stays while the chat is still busy after a reply (a queued turn), and goes when it is idle', async () => {
   const { b, slack, chat } = await bridge()
   try {

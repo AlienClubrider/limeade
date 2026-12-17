@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { afterCut, openMarkdownFrom, turnParts, cliPermissionMode, dropDirectives, dropTags, notificationText, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
+import { afterCut, openMarkdownFrom, turnParts, cliPermissionMode, dropDirectives, dropTags, notificationText, isSilent, readQuiet, replySlot, statusLine, stepFor, titleFrom, cleanTitle } from '../src/domain/chat.ts'
 import { eventMarker, eventOrigin, eventState, eventsToWake, noticeKindFor, noticeTitle, parseEventLine, parseFleetMode, withOrigin, workerName } from '../src/domain/fleet.ts'
 import { errorIsReply } from '../src/domain/chat.ts'
 import { claudeGroup, claudeLabel, historyFor, LOCAL_HISTORY, localGroups, localLabel, parseModelId } from '../src/domain/models.ts'
@@ -38,6 +38,10 @@ test('titles and notification text', () => {
   assert.equal(notificationText('# Hello\nworld'), 'Hello')
   assert.deepEqual(readQuiet('[quiet] all fine'), { text: 'all fine', quiet: true })
   assert.deepEqual(readQuiet('hi'), { text: 'hi', quiet: false })
+  assert.deepEqual(readQuiet('[silent] but this matters'), { text: 'but this matters', quiet: true })
+  assert.equal(isSilent(' [Silent]\n'), true)
+  assert.equal(isSilent('[silent] but this matters'), false)
+  assert.equal(isSilent('all [silent]'), false)
 })
 
 test('models: ids, labels and groups', () => {

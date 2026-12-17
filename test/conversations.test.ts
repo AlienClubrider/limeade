@@ -1042,6 +1042,43 @@ test('[quiet] and [needs you] opening later updates of a reply never show; only 
   assert.equal(notices.items.length, 1) // not quiet: it still buzzes
 })
 
+test('a reply of exactly [silent] shows nothing, buzzes nothing and leaves the bell alone; the turn still ends', async () => {
+  for (const said of ['[silent]', '  [SILENT]\n']) {
+    const claude = new FakeEngine(async () => ({ text: said, sessionId: 's' }))
+    const { c, notices } = setup({ claude, fleetNotes: { kind: 'builtin' }, mode: 'app', events: ['1 2026-12-17T10:00:00Z deps reported: working: installing'] })
+    const silent: string[] = []
+    c.on('silent', (e: { chatId: string }) => silent.push(e.chatId))
+    const before = c.get('assistant').messages.filter((m) => m.role === 'assistant').length
+    await c.checkFleet()
+    await idle(c, 'assistant')
+    assert.equal(claude.calls.length, 1)
+    assert.equal(c.get('assistant').messages.filter((m) => m.role === 'assistant').length, before)
+    assert.equal(c.get('assistant').busy, false)
+    assert.equal(notices.items.length, 0)
+    assert.deepEqual(c.inboxItems(), [])
+    assert.deepEqual(silent, ['assistant'])
+  }
+})
+
+test('a reply that starts with [silent] and says more shows as [quiet]: in the thread, no buzz', async () => {
+  const claude = new FakeEngine(async () => ({ text: '[silent] The deploy finished but the smoke test is flaky.', sessionId: 's' }))
+  const { c, notices } = setup({ claude })
+  await c.send('assistant', 'go')
+  await idle(c, 'assistant')
+  const reply = c.get('assistant').messages.at(-1)!
+  assert.equal(reply.text, 'The deploy finished but the smoke test is flaky.')
+  assert.equal(reply.quiet, true)
+  assert.equal(notices.items.length, 0)
+})
+
+test('router mode: a worker reply of exactly [silent] adds nothing', async () => {
+  const { c, notices } = setup()
+  const before = c.get('assistant').messages.length
+  await c.routerReply('Shop codes', '[silent]', null)
+  assert.equal(c.get('assistant').messages.length, before)
+  assert.equal(notices.items.length, 0)
+})
+
 /** A turn that takes his messages as it runs (steering), driven step by step by the test. */
 class SteerEngine extends FakeEngine {
   turn!: TurnRequest

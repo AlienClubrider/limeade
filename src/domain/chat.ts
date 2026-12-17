@@ -293,7 +293,7 @@ const CLAUDE_FAILURE = /^(api error|prompt is too long|not logged in|invalid api
  * reply in the thread twice. Its own failure texts ("API Error: …") are never taken for a reply.
  */
 export function errorIsReply(error: string | undefined, reply: string): boolean {
-  const bare = (s: string) => s.replace(/\[(?:quiet|needs you)\]/gi, '').replace(/\s+/g, '')
+  const bare = (s: string) => s.replace(/\[(?:quiet|silent|needs you)\]/gi, '').replace(/\s+/g, '')
   const said = bare(reply)
   if (!error || !said || CLAUDE_FAILURE.test(reply.trim())) return false
   return bare(error.replace(/^\s*internal error:?/i, '')) === said
@@ -420,14 +420,20 @@ export function statusLine(steps: readonly Step[], running: boolean): string {
   return line.charAt(0).toUpperCase() + line.slice(1)
 }
 
-const QUIET = /^\s*\[quiet\]\s*/i
+// [silent] with more after it counts as [quiet], so nothing real is lost.
+const QUIET = /^\s*\[(?:quiet|silent)\]\s*/i
 
 /** Strips the assistant's [quiet] marker. */
 export function readQuiet(raw: string): { text: string; quiet: boolean } {
   return { text: raw.replace(QUIET, '').trim(), quiet: QUIET.test(raw) }
 }
 
-const TAGS_AT_START = /^([ \t]*)(\[(?:quiet|needs you)\][ \t]*)+/i
+/** A reply of exactly "[silent]" (any case): the turn is handled and nothing shows, buzzes or goes to Slack. */
+export function isSilent(raw: string): boolean {
+  return /^\[silent\]$/i.test(raw.trim())
+}
+
+const TAGS_AT_START = /^([ \t]*)(\[(?:quiet|silent|needs you)\][ \t]*)+/i
 
 /**
  * The assistant's "[quiet]" / "[needs you]" tags where a paragraph starts, as when it writes several

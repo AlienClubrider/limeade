@@ -18,10 +18,12 @@ import type { Conversations } from './conversations.ts'
 
 /** What the bridge needs of the Assistant chat (app/conversations.ts, for the chat with id "assistant"). */
 export interface BridgedChat {
-  /** 'message' { message }, 'busy' { busy }, 'failed' {}: the Assistant chat's events only. */
+  /** 'message' { message }, 'busy' { busy }, 'failed' {}, 'silent' {}: the Assistant chat's events only. */
   on(event: 'message', fn: (message: Message) => void): void
   on(event: 'busy', fn: (busy: boolean) => void): void
   on(event: 'failed', fn: () => void): void
+  /** A turn ended with a [silent] reply: handled, nothing to mirror. */
+  on(event: 'silent', fn: () => void): void
   busy(): boolean
   send(text: string, attachmentIds: string[]): Promise<Message>
   upload(name: string, content: Buffer): Promise<Attachment>
@@ -94,6 +96,11 @@ export class SlackBridge {
       if (!busy) void this.settle()
     })
     d.chat.on('failed', () => void this.failed())
+    // A [silent] reply counts as the answer: what was waiting loses its 👀 once the chat is idle.
+    d.chat.on('silent', () => {
+      this.state.pending = this.state.pending.map((p) => ({ ...p, replied: true }))
+      this.save()
+    })
   }
 
   /** Starts, restarts or stops the bridge for these settings (at boot, and when Settings › Slack changes). */
@@ -374,10 +381,11 @@ export class SlackBridge {
 /** The Assistant chat of these conversations, as the bridge sees it. */
 export function bridgedAssistant(c: Conversations): BridgedChat {
   return {
-    on(event: 'message' | 'busy' | 'failed', fn: (x: any) => void) {
+    on(event: 'message' | 'busy' | 'failed' | 'silent', fn: (x: any) => void) {
       if (event === 'message') c.on('message', (e: { chatId: string; message: Message }) => e.chatId === ASSISTANT_ID && fn(e.message))
       if (event === 'busy') c.on('busy', (e: { chatId: string; busy: boolean }) => e.chatId === ASSISTANT_ID && fn(e.busy))
       if (event === 'failed') c.on('turn_failed', (e: { chatId: string }) => e.chatId === ASSISTANT_ID && fn(undefined))
+      if (event === 'silent') c.on('silent', (e: { chatId: string }) => e.chatId === ASSISTANT_ID && fn(undefined))
     },
     busy: () => c.get(ASSISTANT_ID).busy,
     send: (text, ids) => c.send(ASSISTANT_ID, text, ids, 'slack'),
