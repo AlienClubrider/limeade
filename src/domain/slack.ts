@@ -19,10 +19,16 @@ export interface SlackSettings {
   /** Local files under `filesDir` are linked as `filesUrl` + the rest of the path (a folder served on the web). */
   filesDir: string
   filesUrl: string
+  /** His own signed-in Slack session (slack-session-mcp's session.json). When it's there, his Limeade-typed
+   * messages post as him, so Slack doesn't notify him of his own words; else the bot posts them. */
+  sessionFile: string
 }
 
+/** Where slack-session-mcp keeps his session, unless Settings says otherwise. */
+export const SLACK_SESSION_FILE = '~/.config/slack-session-mcp/session.json'
+
 const KEYS = {
-  on: 'slackOn', channel: 'slackChannel', users: 'slackUsers', name: 'slackName', filesDir: 'slackFilesDir', filesUrl: 'slackFilesUrl',
+  on: 'slackOn', channel: 'slackChannel', users: 'slackUsers', name: 'slackName', filesDir: 'slackFilesDir', filesUrl: 'slackFilesUrl', sessionFile: 'slackSessionFile',
 } as const
 /** The tokens' names in the secret store. */
 export const SLACK_SECRETS = { botToken: 'LIMEADE_SLACK_BOT_TOKEN', appToken: 'LIMEADE_SLACK_APP_TOKEN' } as const
@@ -37,6 +43,7 @@ export function slackSettings(kv: Readonly<Record<string, string>>, secrets: Rea
     name: kv[KEYS.name] || 'You',
     filesDir: kv[KEYS.filesDir] ?? '',
     filesUrl: kv[KEYS.filesUrl] ?? '',
+    sessionFile: kv[KEYS.sessionFile] || SLACK_SESSION_FILE,
   }
 }
 
@@ -65,7 +72,7 @@ export function slackSettingsPatch(body: unknown): { settings: Record<string, st
     if (typeof b.on !== 'boolean') throw new Error('on must be true or false')
     out[KEYS.on] = b.on ? 'on' : 'off'
   }
-  for (const k of ['channel', 'name', 'filesDir', 'filesUrl'] as const) {
+  for (const k of ['channel', 'name', 'filesDir', 'filesUrl', 'sessionFile'] as const) {
     const v = text(k)
     if (v !== undefined) out[KEYS[k]] = v
   }

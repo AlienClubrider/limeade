@@ -678,6 +678,9 @@ export interface SlackApi {
   events(cursor: string | null, timeoutS: number, signal: AbortSignal): Promise<{ cursor: string | null; events: import('./domain/slack.ts').SlackEvent[] }>
   /** Posts a message; its ts. `as`: under this name and picture instead of the bot's (needs chat:write.customize). */
   post(channel: string, text: string, blocks?: unknown[], as?: import('./domain/slack.ts').Persona): Promise<string>
+  /** Posts as this Slack user with his own signed-in session, so it's his own message (Slack doesn't notify him
+   * of it); its ts, or null when there's no session for him or Slack refuses it. */
+  postAsUser(channel: string, text: string, userId: string): Promise<string | null>
   /** Whether the bot token may post under another name and picture (it has chat:write.customize). */
   canPostAs(): Promise<boolean>
   /** A Slack user's display name and picture (users:read). */

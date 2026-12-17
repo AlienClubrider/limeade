@@ -37,6 +37,9 @@ export interface BridgeState {
   pending: { ts: string; replied: boolean }[]
   /** Posts with option buttons: ts -> their text, to redraw once he picks. */
   buttons: [string, string][]
+  /** The ts of his Limeade-typed messages the bridge posted as him: Slack sends them back as his, and they're
+   * not taken again. */
+  mine: string[]
 }
 
 export interface BridgeDeps {
@@ -60,7 +63,7 @@ const EYES = 'eyes'
 const WARN = 'warning'
 const MAX_FILES = 5
 const MAX_FILE_BYTES = 20 * 1024 * 1024
-const empty = (): BridgeState => ({ cursor: null, posted: [], seen: [], pending: [], buttons: [] })
+const empty = (): BridgeState => ({ cursor: null, posted: [], seen: [], pending: [], buttons: [], mine: [] })
 
 export class SlackBridge {
   private s: SlackSettings | null = null
@@ -74,6 +77,8 @@ export class SlackBridge {
   private posting = new Set<string>()
   /** His name and picture for his Limeade messages, once looked up; null when the bot can't post as him. */
   private him: Promise<Persona | null> | null = null
+  /** A post as him that hasn't got its ts back yet (Slack may send it back before then). */
+  private postingAsHim: Promise<unknown> = Promise.resolve()
   private problem: string | null = null
   private lastOk: string | null = null
   private startedAt = 0
@@ -157,6 +162,9 @@ export class SlackBridge {
     const kind = eventKind(e, s)
     if (!kind) return
     if (kind === 'choice') return this.choose(e)
+    // His Limeade-typed message, posted as him by the bridge: already in the chat.
+    await this.postingAsHim
+    if (this.state.mine.includes(e.ts)) return
     // First start (no cursor yet): what was said before the bridge was turned on isn't his message to it.
     if (this.state.cursor === null && Number(e.ts) * 1000 < this.startedAt - 60_000) return
     await this.react(e.ts, EYES)
@@ -219,6 +227,11 @@ export class SlackBridge {
   }
 
   private async post(api: SlackApi, s: SlackSettings, m: Message) {
+    if (m.role === 'user' && m.via !== 'slack' && s.users[0]) {
+      const p = this.postAsHim(api, s, m, s.users[0])
+      this.postingAsHim = p.catch(() => undefined)
+      if (await p) return
+    }
     const him = m.role === 'user' && m.via !== 'slack' ? await this.persona(api, s) : null
     const o = outgoing(m, s, (path) => fileLink(path, s, this.d.home), !!him)
     if (!o) return
@@ -238,6 +251,30 @@ export class SlackBridge {
       await api.upload(s.channel, f.name, await readFile(f.path))
     }
     this.remember(m.id, first ?? '')
+  }
+
+  /**
+   * His Limeade-typed message as his own Slack message, with his signed-in session, so Slack doesn't notify
+   * him of it. False when that can't be done (no session, refused): the bot posts it instead.
+   */
+  private async postAsHim(api: SlackApi, s: SlackSettings, m: Message, user: string): Promise<boolean> {
+    const o = outgoing(m, s, (path) => fileLink(path, s, this.d.home), true)
+    if (!o || !o.parts.length) return false
+    let first: string | null = null
+    for (const part of o.parts) {
+      let ts = await api.postAsUser(s.channel, part, user)
+      if (ts === null && first === null) return false
+      if (ts) this.state.mine = [...this.state.mine, ts].slice(-300)
+      else ts = await api.post(s.channel, part) // the session went away halfway: the bot posts the rest
+      first ??= ts
+    }
+    this.save()
+    for (const id of o.files) {
+      const f = await this.d.chat.file(id)
+      await api.upload(s.channel, f.name, await readFile(f.path))
+    }
+    this.remember(m.id, first ?? '')
+    return true
   }
 
   /** His name and picture, when the bot token may post under them (looked up once per start). */

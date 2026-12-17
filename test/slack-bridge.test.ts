@@ -20,7 +20,7 @@ const ME = 'U0ME'
 const CH = 'C0CHAN'
 const settings = (over: Partial<SlackSettings> = {}): SlackSettings => ({
   on: true, botToken: 'xoxb-1', appToken: 'xapp-1', channel: CH, users: [ME], name: 'Sam',
-  filesDir: '/Users/me/share', filesUrl: 'https://files.example.com', ...over,
+  filesDir: '/Users/me/share', filesUrl: 'https://files.example.com', sessionFile: '', ...over,
 })
 const msg = (over: Partial<Message>): Message => ({ id: 'm1', at: '', role: 'assistant', source: 'chat', text: 'hi', ...over })
 const wait = (ms = 10) => new Promise((r) => setTimeout(r, ms))
@@ -169,6 +169,16 @@ class FakeSlack implements SlackApi {
     return { cursor: events.length ? events.at(-1)!.ts : cursor, events }
   }
   customize = false
+  /** His session: null for none; else posts as him get ts from here. `hold` delays the answer (Slack's echo first). */
+  session: { user: string } | null = null
+  hold: Promise<void> | null = null
+  async postAsUser(channel: string, text: string, userId: string) {
+    if (!this.session || this.session.user !== userId) return null
+    const ts = `${++this.n}.0`
+    this.calls.push(['postAsUser', channel, text, ts])
+    await this.hold
+    return ts
+  }
   async post(channel: string, text: string, blocks?: unknown[], as?: Persona) {
     if (this.failPost) throw new Error('down')
     const ts = `${++this.n}.0`
@@ -314,6 +324,61 @@ test('when the bot may post as him, his Limeade messages go out under his name a
     const [his, reply] = slack.of('post')
     assert.deepEqual(his![5], { username: 'Sam', iconUrl: 'https://img/him.png' })
     assert.equal(reply![5], undefined)
+  } finally {
+    await b.stop()
+  }
+})
+
+test('with his session, his Limeade messages post as him; Slack sending them back is not taken again (no 👀, no duplicate)', async () => {
+  const slack = new FakeSlack()
+  slack.session = { user: ME }
+  let release = () => {}
+  slack.hold = new Promise<void>((r) => { release = r })
+  const store = memoryStore()
+  store.write({ cursor: '1.0', posted: [], seen: [], pending: [], buttons: [], mine: [] }) // running a while: events count
+  const { b, chat } = await bridge({ slack, store })
+  try {
+    chat.emit('message', msg({ id: 'u1', role: 'user', text: 'typed in **Limeade**' }))
+    await until(() => slack.of('postAsUser').length === 1, 'posted as him')
+    const ts = slack.of('postAsUser')[0]![3] as string
+    // Socket Mode delivers it as his message before the post has even returned.
+    slack.incoming.push(said('typed in *Limeade*', { id: `msg:${CH}:${ts}`, ts }))
+    await wait(30)
+    release()
+    await b.idle()
+    await wait(60)
+    assert.deepEqual(slack.of('postAsUser').map((c) => c[2]), ['typed in *Limeade*'], 'unlabelled, as he typed it')
+    assert.deepEqual(chat.sent, [], 'not fed back into the chat')
+    assert.deepEqual(slack.of('react'), [], 'no 👀')
+    assert.deepEqual(slack.posts(), [], 'the bot posted nothing')
+    assert.ok(store.read()!.mine.includes(ts))
+    // The Assistant's reply still comes from the bot (so it notifies).
+    chat.emit('message', msg({ id: 'a1', text: 'On it' }))
+    await b.idle()
+    assert.deepEqual(slack.posts(), [`<@${ME}> On it`])
+    // After a restart, history catch-up brings it back once more: still not taken.
+    await b.stop()
+    const again = await bridge({ slack, chat, store })
+    slack.incoming.push(said('typed in *Limeade*', { id: `msg:${CH}:${ts}:again`, ts }))
+    await wait(60)
+    assert.deepEqual(chat.sent, [])
+    await again.b.stop()
+  } finally {
+    await b.stop()
+  }
+})
+
+test('without a session for him, his Limeade messages fall back to the bot under his name', async () => {
+  const slack = new FakeSlack()
+  slack.session = { user: 'U0OTHER' }
+  slack.customize = true
+  const { b, chat } = await bridge({ slack })
+  try {
+    chat.emit('message', msg({ id: 'u1', role: 'user', text: 'typed in Limeade' }))
+    await b.idle()
+    assert.deepEqual(slack.of('postAsUser'), [])
+    assert.deepEqual(slack.posts(), ['typed in Limeade'])
+    assert.deepEqual(slack.of('post')[0]![5], { username: 'Sam', iconUrl: 'https://img/him.png' })
   } finally {
     await b.stop()
   }
@@ -467,7 +532,7 @@ class FakeSocket implements SocketLike {
 }
 
 async function fakeSlackWeb(history: object[] = []) {
-  const calls: { method: string; auth: string; body: Record<string, string> }[] = []
+  const calls: { method: string; auth: string; cookie: string; body: Record<string, string> }[] = []
   const uploads: string[] = []
   const server = createServer(async (req, res) => {
     let raw = ''
@@ -482,11 +547,11 @@ async function fakeSlackWeb(history: object[] = []) {
       return res.end(req.headers.authorization === 'Bearer xoxb-1' ? 'png-bytes' : '')
     }
     const body = Object.fromEntries(new URLSearchParams(raw))
-    calls.push({ method, auth: String(req.headers.authorization), body })
+    calls.push({ method, auth: String(req.headers.authorization), cookie: String(req.headers.cookie ?? ''), body })
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const answers: Record<string, object> = {
       'apps.connections.open': { ok: true, url: 'wss://fake' },
-      'chat.postMessage': { ok: true, ts: '2.0' },
+      'chat.postMessage': req.headers.authorization === 'Bearer xoxc-gone' ? { ok: false, error: 'invalid_auth' } : { ok: true, ts: '2.0' },
       'reactions.add': { ok: false, error: 'already_reacted' },
       'conversations.history': { ok: true, messages: history },
       'files.getUploadURLExternal': { ok: true, upload_url: `${base}/upload`, file_id: 'F9' },
@@ -538,6 +603,29 @@ test('Slack Web API: bot token on calls, app token only to open Socket Mode; upl
     assert.deepEqual(sock.sent, [JSON.stringify({ envelope_id: 'env1' })])
   } finally {
     slack.close()
+    web.close()
+  }
+})
+
+test('posting as him: his own session file and cookie, read on each post; none, someone else\'s or refused gives null', async () => {
+  const web = await fakeSlackWeb()
+  const dir = tempDir('limeade-slack-session-')
+  const file = join(dir, 'session.json')
+  const lines: string[] = []
+  const slack = new SlackWeb({ botToken: 'xoxb-1', appToken: 'xapp-1', channel: CH, api: web.api, sessionFile: file, log: (l) => lines.push(l) })
+  try {
+    assert.equal(await slack.postAsUser(CH, 'hi', ME), null, 'no session file')
+    writeFileSync(file, JSON.stringify({ token: 'xoxc-1', cookie: 'xoxd-a%2Fb', user_id: ME }))
+    assert.equal(await slack.postAsUser(CH, 'typed in Limeade', ME), '2.0')
+    const post = web.calls.at(-1)!
+    assert.deepEqual([post.method, post.auth, post.cookie, post.body.channel, post.body.text], ['chat.postMessage', 'Bearer xoxc-1', 'd=xoxd-a%2Fb', CH, 'typed in Limeade'])
+    assert.equal(post.body.username, undefined)
+    assert.equal(await slack.postAsUser(CH, 'hi', 'U0OTHER'), null, 'the session is someone else\'s')
+    writeFileSync(file, JSON.stringify({ token: 'xoxc-gone', cookie: 'xoxd-a', user_id: ME }))
+    assert.equal(await slack.postAsUser(CH, 'hi', ME), null, 'refused')
+    assert.match(lines.join('\n'), /invalid_auth/)
+    assert.ok(!lines.join('\n').includes('xoxc') && !lines.join('\n').includes('xoxd'), 'never logs the session')
+  } finally {
     web.close()
   }
 })

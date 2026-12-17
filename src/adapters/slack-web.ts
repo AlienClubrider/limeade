@@ -2,6 +2,7 @@
 // opened with the app token) for the events. No Slack SDK. Every event is acked at once; after a restart the
 // channel's history since the last message seen fills in what came while the hub was down.
 
+import { readFile } from 'node:fs/promises'
 import type { SlackApi } from '../ports.ts'
 import type { Persona, SlackEvent } from '../domain/slack.ts'
 
@@ -21,6 +22,8 @@ export class SlackWeb implements SlackApi {
     /** The bridged channel, for catching up on its history. */
     channel: string
     api?: string
+    /** His own Slack session file ({ token: xoxc-…, cookie: xoxd-…, user_id }), read on each post as him. */
+    sessionFile?: string
     socket?: (url: string) => SocketLike
     log?: (line: string) => void
   }
@@ -73,6 +76,31 @@ export class SlackWeb implements SlackApi {
       ...(as ? { username: as.username, ...(as.iconUrl ? { icon_url: as.iconUrl } : {}) } : {}),
     })
     return String(r.ts)
+  }
+
+  async postAsUser(channel: string, text: string, userId: string) {
+    let session: Record<string, unknown>
+    try {
+      session = JSON.parse(await readFile(this.o.sessionFile ?? '', 'utf8')) as Record<string, unknown>
+    } catch {
+      return null // no session here: the bot posts instead
+    }
+    const { token, cookie } = session
+    if (session.user_id !== userId || typeof token !== 'string' || !token.startsWith('xoxc-') || typeof cookie !== 'string' || !cookie) return null
+    try {
+      const res = await fetch(`${this.o.api ?? 'https://slack.com/api'}/chat.postMessage`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, Cookie: `d=${cookie}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ channel, text }),
+        signal: AbortSignal.timeout(30_000),
+      })
+      const r = (await res.json().catch(() => ({}))) as Record<string, any>
+      if (r.ok && r.ts) return String(r.ts)
+      this.o.log?.(`slack bridge: his session couldn't post (${String(r.error ?? `HTTP ${res.status}`)}); the bot posts instead`)
+    } catch (err) {
+      this.o.log?.(`slack bridge: his session couldn't post (${(err as Error).message}); the bot posts instead`)
+    }
+    return null
   }
 
   async canPostAs() {

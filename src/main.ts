@@ -921,7 +921,7 @@ let slackNow = slackSettings(settings.get(), await slackTokens())
 const slackBridge = new SlackBridge({
   chat: bridgedAssistant(conversations),
   store: new JsonDoc<BridgeState>(join(stateDir, 'slack-bridge.json')),
-  slack: (s) => new SlackWeb({ botToken: s.botToken, appToken: s.appToken, channel: s.channel, log: (line) => console.log(line) }),
+  slack: (s) => new SlackWeb({ botToken: s.botToken, appToken: s.appToken, channel: s.channel, sessionFile: s.sessionFile.replace(/^~(?=\/)/, home), log: (line) => console.log(line) }),
   home,
   log: (line) => console.log(line),
 })
