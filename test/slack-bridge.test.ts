@@ -86,6 +86,7 @@ test('what each chat message posts: his Limeade messages labelled, buzzing repli
   assert.equal(outgoing(msg({ role: 'user', text: 'from slack', via: 'slack' }), s, link), null)
   assert.deepEqual(outgoing(msg({ text: 'Done: **live**' }), s, link)?.parts, [`<@${ME}> Done: *live*`])
   assert.deepEqual(outgoing(msg({ text: 'Started it', quiet: true }), s, link)?.parts, ['Started it'])
+  assert.deepEqual(outgoing(msg({ text: 'Done: **live**' }), { ...s, channel: 'D0DM' }, link)?.parts, ['Done: *live*'])
   assert.deepEqual(outgoing(msg({ role: 'error', text: 'That didn\'t work: x' }), s, link)?.parts, [':warning: That didn\'t work: x'])
   assert.equal(outgoing(msg({ text: '  ' }), s, link), null)
   const files = outgoing(msg({ role: 'user', text: '', attachments: [{ id: 'f1', name: 'a.png', type: 'image/png', size: 3 }] }), s, link)

@@ -265,7 +265,7 @@ export function outgoing(m: Message, s: SlackSettings, link: (path: string) => s
   if (m.role === 'user' && !asHim) body = `*${escape(s.name)} (in Limeade):* ${body}`.trimEnd()
   if (m.role === 'error') body = `:warning: ${body}`
   const parts = splitText(body, m.role === 'event' ? SECTION_MAX : SLACK_MAX)
-  if (m.role === 'assistant' && !m.quiet && s.users[0]) parts[0] = `<@${s.users[0]}> ${parts[0] ?? ''}`.trimEnd()
+  if (m.role === 'assistant' && !m.quiet && s.users[0] && !s.channel.startsWith('D')) parts[0] = `<@${s.users[0]}> ${parts[0] ?? ''}`.trimEnd()
   const from = m.role === 'user' ? (asHim ? 'him' : 'assistant') : m.role === 'event' ? 'event' : 'assistant'
   return { parts, options, files, from }
 }
