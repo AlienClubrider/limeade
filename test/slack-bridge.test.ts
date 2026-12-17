@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { Conversations } from '../src/app/conversations.ts'
@@ -9,7 +9,7 @@ import { SlackBridge, bridgedAssistant, type BridgeState, type BridgedChat } fro
 import { SlackWeb, messageEvent, slackEvents, type SocketLike } from '../src/adapters/slack-web.ts'
 import { UploadFiles } from '../src/adapters/upload-files.ts'
 import {
-  chosenBlocks, eventBlocks, eventKind, fileLink, fromSlackText, optionBlocks, outgoing, readOptions, slackProblem, slackSettings,
+  chosenBlocks, eventBlocks, eventKind, fileLink, fromSlackText, mayUpload, optionBlocks, outgoing, readOptions, slackProblem, slackSettings,
   slackSettingsPatch, slackSettingsShown, splitText, toMrkdwn, SLACK_SECRETS, type Persona, type SlackEvent, type SlackSettings,
 } from '../src/domain/slack.ts'
 import type { Chat, Message } from '../src/domain/chat.ts'
@@ -53,6 +53,21 @@ test('local files link to the shared folder on the web when they are in it, else
   assert.equal(toMrkdwn('[the mockup](~/share/m.png)', link), '<https://files.example.com/m.png|the mockup>')
   assert.equal(toMrkdwn('[notes](/Users/me/notes.md)', link), 'notes (/Users/me/notes.md)')
   assert.equal(fileLink('/Users/me/share/a.png', { filesDir: '', filesUrl: '' }, '/Users/me'), '/Users/me/share/a.png')
+})
+
+test('a local file that goes along as an upload shows only its link text or name, never the path', () => {
+  const link = (p: string) => (p.endsWith('.md') ? null : p)
+  assert.equal(toMrkdwn('[Open the summary](/Users/me/notes/s.md)', link), 'Open the summary')
+  assert.equal(toMrkdwn('Saved to ~/notes/s.md.', link), 'Saved to s.md.')
+  assert.equal(toMrkdwn('[log](/Users/me/x.log)', link), 'log (/Users/me/x.log)')
+})
+
+test('only files under his home or /tmp may be uploaded, never settings, keys or secret-named files', () => {
+  const h = '/Users/me'
+  for (const ok of ['/Users/me/personal/videos/a.md', '/tmp/x/shot.png', '/Users/me/.claude/notes.md']) assert.equal(mayUpload(ok, h), true, ok)
+  for (const no of ['/etc/passwd', '/Users/other/a.md', '/Users/me/.config/op-token', '/Users/me/.ssh/id_ed25519.pub',
+    '/Users/me/.claude/settings.json', '/Users/me/.claude/x/.credentials.json', '/Users/me/dev/app/.env', '/Users/me/dev/app/.env.local',
+    '/tmp/api-key.txt', '/Users/me/TOKEN.md', '/Users/me/client_secret.json', '/Users/mex/a.md']) assert.equal(mayUpload(no, h), false, no)
 })
 
 test('long messages split under Slack\'s limit at paragraph ends, code blocks closed and reopened', () => {
@@ -241,11 +256,11 @@ function memoryStore() {
   return { read: () => (state ? structuredClone(state) : null), write: (s: BridgeState) => { state = structuredClone(s) } }
 }
 
-async function bridge(o: { slack?: FakeSlack; chat?: FakeChat; store?: ReturnType<typeof memoryStore>; s?: Partial<SlackSettings> } = {}) {
+async function bridge(o: { slack?: FakeSlack; chat?: FakeChat; store?: ReturnType<typeof memoryStore>; s?: Partial<SlackSettings>; home?: string } = {}) {
   const slack = o.slack ?? new FakeSlack()
   const chat = o.chat ?? new FakeChat()
   const store = o.store ?? memoryStore()
-  const b = new SlackBridge({ chat, store, slack: () => slack, home: '/Users/me', backoffMs: () => 5, now: () => 1e12 })
+  const b = new SlackBridge({ chat, store, slack: () => slack, home: o.home ?? '/Users/me', backoffMs: () => 5, now: () => 1e12 })
   await b.apply(settings(o.s))
   return { b, slack, chat, store }
 }
@@ -308,6 +323,45 @@ test('everything landing in the chat is posted: his Limeade messages, replies, e
     assert.deepEqual(slack.posts(), ['*Sam (in Limeade):* typed in Limeade', 'dark-theme finished', ":warning: That didn't work: boom"])
     assert.deepEqual(slack.of('post')[1]![3], [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'dark-theme finished' }] }])
     assert.deepEqual(slack.of('upload'), [['upload', 'f1.pdf', 'bytes of f1']])
+  } finally {
+    await b.stop()
+  }
+})
+
+test('a reply linking a local file outside the shared folder uploads it, with no raw path in the text', async () => {
+  const home = tempDir('limeade-slack-home-')
+  mkdirSync(join(home, 'notes'))
+  mkdirSync(join(home, '.ssh'))
+  writeFileSync(join(home, 'notes', 'sum.md'), '# summary')
+  writeFileSync(join(home, 'notes', 'api-token.txt'), 'xoxb')
+  writeFileSync(join(home, '.ssh', 'id'), 'private')
+  symlinkSync(join(home, '.ssh', 'id'), join(home, 'notes', 'id.txt'))
+  const { b, slack, chat } = await bridge({ home, s: { channel: 'D0DM' } })
+  try {
+    chat.reply({ id: 'r1', text: `[Open the summary](${home}/notes/sum.md), again ~/notes/sum.md; not ${home}/notes/api-token.txt, ${home}/.ssh/id, ~/notes/id.txt or ~/missing.md` })
+    await b.idle()
+    assert.deepEqual(slack.of('upload'), [['upload', 'sum.md', '# summary']])
+    const text = slack.posts()[0]!
+    assert.ok(text.startsWith('Open the summary, again sum.md; not '), text)
+    assert.ok(!text.includes(`${home}/notes/sum.md`), text)
+    // Messages that aren't the Assistant's don't send files along.
+    chat.emit('message', msg({ id: 'e1', role: 'event', text: `see ${home}/notes/sum.md` }))
+    await b.idle()
+    assert.equal(slack.of('upload').length, 1)
+  } finally {
+    await b.stop()
+  }
+})
+
+test('at most five files go along with one reply', async () => {
+  const home = tempDir('limeade-slack-home-')
+  const paths = [1, 2, 3, 4, 5, 6].map((i) => { writeFileSync(join(home, `f${i}.md`), `${i}`); return `${home}/f${i}.md` })
+  const { b, slack, chat } = await bridge({ home })
+  try {
+    chat.reply({ id: 'r1', text: paths.join(' ') })
+    await b.idle()
+    assert.equal(slack.of('upload').length, 5)
+    assert.ok(slack.posts()[0]!.endsWith(`f5.md ${home}/f6.md`))
   } finally {
     await b.stop()
   }

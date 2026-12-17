@@ -160,11 +160,30 @@ export function fileLink(path: string, s: Pick<SlackSettings, 'filesDir' | 'file
   return `<${s.filesUrl.replace(/\/+$/, '')}/${rest}|${path.split('/').pop()}>`
 }
 
+/** How a local path shows in Slack: a Slack link or plain text, or null when the file goes along as an upload
+ * (then only its link text, or its name, shows). */
+export type FileLink = (path: string) => string | null
+
+/** Never sent along: settings, keys and anything named like a secret. */
+const SECRET_NAME = /key|token|secret|\.env/i
+
+/**
+ * Whether a local file (its real, absolute path) may be uploaded into Slack with a reply: under his home or
+ * /tmp, and not his settings, keys or anything named like a secret.
+ */
+export function mayUpload(full: string, home: string): boolean {
+  const h = home.replace(/\/+$/, '')
+  if (!full.startsWith(`${h}/`) && !full.startsWith('/tmp/')) return false
+  if ([`${h}/.config/`, `${h}/.ssh/`].some((d) => full.startsWith(d))) return false
+  if (full.startsWith(`${h}/.claude/`) && full.endsWith('.json')) return false
+  return !SECRET_NAME.test(full.split('/').pop() ?? '')
+}
+
 const escape = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const LOCAL_PATH = /(^|[\s(])((?:~|\/home|\/Users|\/tmp)\/[^\s)<>`'"]+[^\s)<>`'".,;:!?])/g
 
 /** Markdown (as the Assistant writes it) as Slack mrkdwn. Code stays as it is; local file paths become links. */
-export function toMrkdwn(md: string, link: (path: string) => string): string {
+export function toMrkdwn(md: string, link: FileLink): string {
   const out: string[] = []
   let fence = false
   for (const raw of md.split('\n')) {
@@ -183,7 +202,7 @@ export function toMrkdwn(md: string, link: (path: string) => string): string {
   return out.join('\n')
 }
 
-function mrkdwnLine(line: string, link: (path: string) => string): string {
+function mrkdwnLine(line: string, link: FileLink): string {
   // Inline code is kept apart so nothing inside it changes.
   const codes: string[] = []
   const keep = (s: string) => `\u0000${codes.push(s) - 1}\u0000`
@@ -192,10 +211,14 @@ function mrkdwnLine(line: string, link: (path: string) => string): string {
   t = t.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label: string, target: string) => {
     if (/^(https?:|mailto:)/.test(target)) return keep(`<${target}|${escape(label)}>`)
     const l = link(target)
+    if (l === null) return keep(escape(label))
     return keep(l.startsWith('<') ? l.replace(/\|[^>]*>$/, `|${escape(label)}>`) : `${escape(label)} (${escape(target)})`)
   })
   t = t.replace(/https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/g, (url) => keep(`<${url}>`))
-  t = t.replace(LOCAL_PATH, (_, pre: string, path: string) => `${pre}${keep(link(path).startsWith('<') ? link(path) : escape(path))}`)
+  t = t.replace(LOCAL_PATH, (_, pre: string, path: string) => {
+    const l = link(path)
+    return `${pre}${keep(l === null ? escape(path.split('/').pop()!) : l.startsWith('<') ? l : escape(path))}`
+  })
   t = escape(t)
   const heading = /^\s{0,3}#{1,6}\s+(.*)$/.exec(t)
   if (heading) t = `\u0001${heading[1]!.replace(/\*\*/g, '')}\u0001`
@@ -261,7 +284,7 @@ export interface Persona {
  * an empty one). Replies that would buzz in Limeade (not [quiet]) @mention him, so Slack notifies him.
  * His Limeade messages carry the "<name> (in Limeade):" label only when they can't be posted under his name.
  */
-export function outgoing(m: Message, s: SlackSettings, link: (path: string) => string, asHim = false): Outgoing | null {
+export function outgoing(m: Message, s: SlackSettings, link: FileLink, asHim = false): Outgoing | null {
   if (m.via === 'slack') return null
   const files = m.role === 'user' ? (m.attachments ?? []).map((a) => a.id) : []
   let text = m.text.trim()

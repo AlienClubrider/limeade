@@ -3,12 +3,14 @@
 // in the chat is posted there. 👀 on his Slack message while it's handled, ⚠️ when it failed. Plain code: no
 // model calls. Survives restarts: the event cursor, what was posted and what still wears 👀 are kept on disk.
 
+import { realpathSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import type { Attachment, StoredAttachment } from '../domain/attachments.ts'
 import type { Message } from '../domain/chat.ts'
 import {
-  chosenBlocks, eventBlocks, eventKind, fileLink, fromSlackText, optionBlocks, outgoing, slackProblem,
-  type Persona, type SlackEvent, type SlackSettings,
+  chosenBlocks, eventBlocks, eventKind, fileLink, fromSlackText, mayUpload, optionBlocks, outgoing, slackProblem,
+  type FileLink, type Persona, type SlackEvent, type SlackSettings,
 } from '../domain/slack.ts'
 import type { SlackApi } from '../ports.ts'
 import { ASSISTANT_ID } from '../domain/chat.ts'
@@ -233,7 +235,16 @@ export class SlackBridge {
       if (await p) return
     }
     const him = m.role === 'user' && m.via !== 'slack' ? await this.persona(api, s) : null
-    const o = outgoing(m, s, (path) => fileLink(path, s, this.d.home), !!him)
+    const attach: string[] = []
+    const link: FileLink = (path) => {
+      const l = fileLink(path, s, this.d.home)
+      if (l !== path || m.role !== 'assistant') return l
+      const full = this.uploadable(path)
+      if (!full || (!attach.includes(full) && attach.length >= MAX_FILES)) return l
+      if (!attach.includes(full)) attach.push(full)
+      return null
+    }
+    const o = outgoing(m, s, link, !!him)
     if (!o) return
     let first: string | null = null
     for (const [i, part] of o.parts.entries()) {
@@ -250,7 +261,26 @@ export class SlackBridge {
       first ??= ''
       await api.upload(s.channel, f.name, await readFile(f.path))
     }
+    for (const full of attach) {
+      await api.upload(s.channel, full.split('/').pop()!, await readFile(full))
+        .catch((err: Error) => this.d.log?.(`slack bridge: couldn't upload ${full}: ${err.message}`))
+    }
     this.remember(m.id, first ?? '')
+  }
+
+  /** A local file a reply mentions, as its real path, when it may go along as an upload; else null. */
+  private uploadable(path: string): string | null {
+    try {
+      const home = this.d.home
+      const asked = resolve(path.startsWith('~/') ? `${home}${path.slice(1)}` : path)
+      const full = realpathSync(asked)
+      const st = statSync(full)
+      if (!st.isFile() || st.size > MAX_FILE_BYTES) return null
+      // Both the path as written and where it really leads must pass (a link can't smuggle out a key).
+      return mayUpload(asked, home) && mayUpload(full, realpathSync(home)) ? full : null
+    } catch {
+      return null
+    }
   }
 
   /**
