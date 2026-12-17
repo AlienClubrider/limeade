@@ -22,6 +22,7 @@ import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
 import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.ts'
 import { nearlyFull } from '../domain/context-budget.ts'
 import type { ActivityStep } from '../domain/router-activity.ts'
+import { assistantAskedLast } from '../domain/router.ts'
 
 /** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
 interface TurnTrace {
@@ -861,6 +862,12 @@ export class Conversations extends EventEmitter {
   /** The Assistant's turn is running and takes his messages as it runs, with nothing of his waiting behind it. */
   assistantSteerable(): boolean {
     return this.steers.has(ASSISTANT_ID) && !this.waiting(ASSISTANT_ID).length
+  }
+
+  /** Router mode: the Assistant's latest reply asked him something and no job asked since, so his message answers it. */
+  assistantAskedLast(text: string): boolean {
+    const asked = new Set((this.d.inbox?.all() ?? []).filter((i) => (i.kind === 'question' || i.kind === 'look') && i.messageId).map((i) => i.messageId!))
+    return assistantAskedLast(this.assistant().messages, text, (id) => asked.has(id))
   }
 
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */

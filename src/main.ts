@@ -654,6 +654,7 @@ if (workers instanceof HubWorkers) {
       reply: (job, text, report) => conversations.routerReply(job, text, report),
       toAssistant: (text, note, routerMs) => conversations.routerToAssistant(text, note, routerMs),
       assistantSteerable: () => conversations.assistantSteerable(),
+      assistantAsked: (text) => conversations.assistantAskedLast(text),
       home: homedir(),
       listFolder: async (p) => {
         const { readdir, stat } = await import('node:fs/promises')

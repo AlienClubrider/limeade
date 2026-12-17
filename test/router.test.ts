@@ -678,3 +678,35 @@ test('assistant-first: "In <folder>, add …" is new work (qwen, busy-day B)', a
   assert.equal(routeAssistantFirst('In /tmp/x/work/inventory, add a low-stock report: a script that lists items under 5.', [])?.route.kind, 'new')
   assert.equal(routeAssistantFirst('In shop, add discount codes', [])?.route.kind, 'new')
 })
+
+test('assistant-first: an answer to the Assistant\'s own question stays with it, whatever job titles its words share (2026-12-17)', async () => {
+  const { routeAssistantFirst, assistantAskedLast } = await import('../src/domain/router.ts')
+  const msg = (role: 'user' | 'assistant' | 'event', source: 'chat' | 'fleet' | 'system', text: string, id = Math.random().toString(36)) => ({ id, at: '2026-12-17T21:22:00Z', role, source, text })
+  const asked = msg('assistant', 'fleet', "Marketing made all its calls itself. I started three workers: a developer adding a QR code to Dice & Deck's printable PDFs, a scout and a writer for the next two weeks. One item needs you. Should the team send these from The Printing Pixel's Discord account, or will you send them from yours?")
+  const answer = "For the printing, no. For Rule Buddy I thought we said we're not going to message those people unless it was through email and then I would have you do it through the printing pixel. Is that what you mean or what do you mean by new channel?"
+  const jobs = [
+    job({ chatId: 'qr', title: 'Dice & Deck: QR on printables', busy: true, said: ['Dev request: Dice & Deck printables lead back to the app. Each PDF already ends with "Made by The Printing Pixel". There is no QR code.'] }),
+    job({ chatId: 'speed', title: 'Limeade: delegation speed', busy: true, said: ['time each step of a delegation'] }),
+  ]
+  // Before the fix: "For the printing, …" named the printables job.
+  assert.deepEqual(routeAssistantFirst(answer, jobs)?.route, { kind: 'job', chatId: 'qr' })
+  const chat = [msg('user', 'chat', 'What was the message from Christie\'s?'), msg('event', 'fleet', 'Marketing make the calls: done'), asked, msg('user', 'chat', answer)]
+  assert.equal(assistantAskedLast(chat, answer), true)
+  assert.deepEqual(routeAssistantFirst(answer, jobs, true), { route: { kind: 'assistant' }, reason: 'rule:answers-assistant' })
+  // A bare "ok" answers it too, rather than getting "I'm here."
+  assert.equal(routeAssistantFirst('ok', jobs, true)?.route.kind, 'assistant')
+  // Still reaches a job when he says so.
+  assert.deepEqual(routeAssistantFirst('tell the printables job to use a bigger code', jobs, true)?.route, { kind: 'job', chatId: 'qr' })
+  assert.equal(routeAssistantFirst('that was for the delegation speed job', jobs, true)?.route.kind, 'move')
+  // Marked [needs you] (in the bell) without a question mark counts as asking.
+  const look = msg('assistant', 'chat', 'The draft is ready for you to read.', 'look1')
+  assert.equal(assistantAskedLast([look, msg('user', 'chat', answer)], answer), false)
+  assert.equal(assistantAskedLast([look, msg('user', 'chat', answer)], answer, (id) => id === 'look1'), true)
+  // A job's question shown after it, or a router line that asks, takes over; a quiet router line doesn't.
+  assert.equal(assistantAskedLast([asked, msg('assistant', 'system', '[Dice & Deck: QR on printables] Which corner should the code go in?'), msg('user', 'chat', answer)], answer), false)
+  assert.equal(assistantAskedLast([asked, msg('assistant', 'system', '→ **Dice & Deck** has it.'), msg('user', 'chat', answer)], answer), true)
+  // Only his next message: once he has replied, it's no longer an answer to that question.
+  assert.equal(assistantAskedLast([asked, msg('user', 'chat', 'yours'), msg('user', 'chat', answer)], answer), false)
+  // The Assistant's last reply didn't ask: the usual rules.
+  assert.equal(assistantAskedLast([msg('assistant', 'chat', 'Done. The rule is in the playbook.'), msg('user', 'chat', answer)], answer), false)
+})

@@ -25,6 +25,8 @@ interface Deps {
   /** A real Assistant turn on his message; the note (his jobs right now) is for it only. */
   /** `routerMs`: how long routing it took (from his message to here), for the turn's timing line. */
   toAssistant?: (text: string, note?: string, routerMs?: number) => Promise<void>
+  /** His message answers the Assistant's own latest question (no job asked him since): it goes to the Assistant. */
+  assistantAsked?: (text: string) => boolean
   /** The Assistant's turn is running and takes messages as it runs: what isn't clearly a job's goes into it at once. */
   assistantSteerable?: () => boolean
   /** The files in a folder (null: not a folder), so a relayed reply can link each file. */
@@ -239,7 +241,7 @@ export class AssistantRouter {
   async decide(text: string, jobs: RouterJob[]): Promise<RouteDecision> {
     // No Assistant to hand to (a bare router in tests): the old job-first routing.
     if (!this.d.toAssistant) return this.decideJobFirst(text, jobs)
-    const ruled = routeAssistantFirst(text, jobs)
+    const ruled = routeAssistantFirst(text, jobs, this.d.assistantAsked?.(text) ?? false)
     if (ruled) return ruled
     // Mid-turn, the classifier's seconds could let the turn end first and his message wait for a turn of its own:
     // it steers the running turn now, as before the router (the Assistant hands it on to a job if it's that job's).

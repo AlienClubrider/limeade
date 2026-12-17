@@ -4,6 +4,8 @@
 // app/assistant-router.ts. Builds on the eval router's rules (domain/eval-router.ts).
 
 import { FOR_USER, isForUser } from './control-tools.ts'
+import { endsWithQuestion } from './inbox.ts'
+import type { Message } from './chat.ts'
 import { asksHim, jobNamed, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
 
 export type { Route, RouterJob }
@@ -248,8 +250,19 @@ const TELL = /^\s*(?:tell|ask)\s+(?:the\s+)?(.{2,60}?)(?:\s+(?:job|worker|one))?
  * never runs long work in its own turn and stays free to answer); a bigger piece (an app, a feature, several parts) is the
  * Assistant's to plan, so it can split it across workers. Small talk is answered at once. Null: the classifier.
  */
-export function routeAssistantFirst(text: string, jobs: readonly RouterJob[]): RouteDecision | null {
+export function routeAssistantFirst(text: string, jobs: readonly RouterJob[], assistantAsked = false): RouteDecision | null {
   const waiting = waitingJobs(jobs)
+  // The Assistant's last reply asked him something and no job asked since: this is his answer to it, whatever job
+  // titles its words share ("For the printing, no." after "send these from The Printing Pixel's account or yours?").
+  // Only "that was for X" and "tell the X job to …" still reach a job.
+  if (assistantAsked) {
+    const r = ruleRoute(text, jobs)
+    if (r?.kind === 'move') return { route: r, reason: 'rule:move' }
+    const t = TELL.exec(text)
+    const j = t && jobNamed(t[1]!.replace(STOP, ' '), jobs)
+    if (j) return { route: { kind: 'job', chatId: j.chatId }, reason: `rule:named "${t[1]!.trim()}"` }
+    return { route: { kind: 'assistant' }, reason: 'rule:answers-assistant' }
+  }
   if (SMALL_TALK.test(text) && !waiting.length) return { route: { kind: 'answer' }, reason: 'rule:small-talk' }
   if (PASTED.test(text) && !/^\d{1,6}$/.test(text.trim()) && /[a-z]/i.test(text) && /\d/.test(text)) return pastedTo(jobs)
   const r = ruleRoute(text, jobs)
@@ -276,6 +289,27 @@ export function routeAssistantFirst(text: string, jobs: readonly RouterJob[]): R
   const more = /^\s*(?:also|and|then|plus)[,]?\s+(.*)$/is.exec(text)?.[1]
   if (more && WORK.test(more) && !isQuestion(more) && namesNewFile(more, jobs)) return { route: { kind: 'new', title: titleOf(text) }, reason: 'rule:more-work' }
   return null
+}
+
+/**
+ * Did the Assistant's latest reply ask him something (ends with a question, or went to the bell: `asked`) with no
+ * job's question shown to him after it and nothing else of his since? `messages`: the Assistant chat, his new
+ * message (`text`) last. Router lines and job replies are the hub's (source 'system'); the Assistant's own aren't.
+ */
+export function assistantAskedLast(messages: readonly Message[], text: string, asked: (messageId: string) => boolean = () => false): boolean {
+  let skipped = false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    if (m.role === 'user') {
+      if (!skipped && m.text.trim() === text.trim()) { skipped = true; continue }
+      return false
+    }
+    if (m.role !== 'assistant') continue
+    const asks = endsWithQuestion(m.text) || asked(m.id)
+    if (m.source === 'system') { if (asks) return false; continue }
+    return asks
+  }
+  return false
 }
 
 /** Assistant-first: does his message answer a waiting job's question, ask for new work, or (anything else) go to the Assistant? */
