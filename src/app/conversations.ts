@@ -235,6 +235,8 @@ interface Deps {
   limeadeServer?: LimeadeServerFor
   /** A worker's turn limit (longer than a chat's: a worker may work for hours); the engine's when absent. */
   workerTurnTimeoutMs?: number
+  /** A fresh Assistant session past this many tokens of context (dispatch mode: 60k, a small context answers fast). */
+  assistantContextCap?: number
   /** Workers' chats send notifications too; off (the default): their news goes only to the Assistant. */
   workersNotify?: boolean
   /** Insights: the Assistant's and workers' turns as traces. */
@@ -599,7 +601,7 @@ export class Conversations extends EventEmitter {
   }
 
   /** The user's message. Recorded at once; the reply streams and lands when its turn has run. */
-  async send(id: string, text: unknown, attachments?: unknown, via?: 'slack'): Promise<Message> {
+  async send(id: string, text: unknown, attachments?: unknown, via?: 'slack', replyTo?: string): Promise<Message> {
     let ids: string[]
     try {
       ids = attachmentIds(attachments)
@@ -618,6 +620,7 @@ export class Conversations extends EventEmitter {
       ...this.newMessage('user', 'chat', text.trim()),
       ...(files.length ? { attachments: files.map(({ path: _p, ...a }) => a) } : {}),
       ...(via ? { via } : {}),
+      ...(id === ASSISTANT_ID && replyTo && this.get(id).messages.some((m) => m.id === replyTo && m.job) ? { replyTo } : {}),
     }
     const title = chat.kind === 'chat' && !chat.renamed && chat.messages.length === 0 ? titleFrom(text || files[0]!.name) : chat.title
     // A turn is running and nothing of his waits behind it: his message goes into that turn (steering).
@@ -629,7 +632,8 @@ export class Conversations extends EventEmitter {
       this.routerSteps = []
       this.routing++
       this.emitBusy(id, true)
-      void this.router(message.text).catch((err) => console.error(`router: ${(err as Error).message}`)).finally(() => {
+      const job = message.replyTo ? chat.messages.find((m) => m.id === message.replyTo)?.job ?? null : null
+      void this.router(message.text, job).catch((err) => console.error(`router: ${(err as Error).message}`)).finally(() => {
         this.routing--
         this.emitBusy(id, this.get(id).busy)
       })
@@ -839,7 +843,7 @@ export class Conversations extends EventEmitter {
 
   /** What the Assistant owes its workers, as the header put on each of its turns ('' for nothing). */
   /** The router Assistant (app/assistant-router.ts): his messages to the Assistant go to it instead of an Assistant turn. */
-  private router: ((text: string) => Promise<void>) | null = null
+  private router: ((text: string, replyTo?: string | null) => Promise<void>) | null = null
   /** Router mode: messages being routed right now (the Assistant chat shows busy meanwhile). */
   private routing = 0
   /** Router mode: worker news the user already saw (its labelled reply) wakes no Assistant turn. */
@@ -854,7 +858,7 @@ export class Conversations extends EventEmitter {
   /** Router mode: worker news only for the Assistant (a question to it, a waiting line): no line in his chat, and its turn's reply stays out too. */
   private assistantOnly: ((e: FleetEvent) => boolean) | null = null
 
-  setRouter(route: (text: string) => Promise<void>, quiet?: (e: FleetEvent) => boolean, assistantOnly?: (e: FleetEvent) => boolean): void {
+  setRouter(route: (text: string, replyTo?: string | null) => Promise<void>, quiet?: (e: FleetEvent) => boolean, assistantOnly?: (e: FleetEvent) => boolean): void {
     this.router = route
     this.quietEvent = quiet ?? null
     this.assistantOnly = assistantOnly ?? null
@@ -863,6 +867,11 @@ export class Conversations extends EventEmitter {
   /** The Assistant's turn is running and takes his messages as it runs, with nothing of his waiting behind it. */
   assistantSteerable(): boolean {
     return this.steers.has(ASSISTANT_ID) && !this.waiting(ASSISTANT_ID).length
+  }
+
+  /** The Assistant's own latest reply (its turns, not the router's lines or relayed worker replies), '' when none. */
+  assistantLastReply(): string {
+    return this.assistant().messages.findLast((m) => m.role === 'assistant' && m.source !== 'system' && m.text.trim())?.text ?? ''
   }
 
   /** Router mode: the Assistant's latest reply asked him something and no job asked since, so his message answers it. */
@@ -900,12 +909,12 @@ export class Conversations extends EventEmitter {
    * Router mode: a worker's reply in the Assistant's chat, labelled with its job, with the bell item and buzz the
    * Assistant's own reply about it would have had (a question: the bell and "needs you"; else a done or reply).
    */
-  async routerReply(job: string, text: string, report: { state: string; text: string } | null): Promise<void> {
+  async routerReply(job: string, text: string, report: { state: string; text: string } | null, jobChat?: string): Promise<void> {
     if (!text.trim() || isSilent(text)) return
     // The worker wrote it by the Assistant role's talk rules: its [quiet] means no buzz, [needs you] the bell.
     const { text: said, quiet } = readQuiet(text)
     const { text: body, needs } = readNeeds(said)
-    const message = { ...this.newMessage('assistant', 'system', `[${job}] ${body}`), ...(quiet ? { quiet: true } : {}) }
+    const message = { ...this.newMessage('assistant', 'system', `[${job}] ${body}`), ...(quiet ? { quiet: true } : {}), ...(jobChat ? { job: jobChat } : {}) }
     await this.addMessage(ASSISTANT_ID, message)
     text = body
     const asks = report?.state === 'needs-decision' || (!report && needs === 'question')
@@ -1157,7 +1166,7 @@ export class Conversations extends EventEmitter {
     // Handed events it neither acked nor acted on (send, restart or stop of their worker): once more next turn.
     if (isAssistant && events.length && !this.closing) this.reshow.push(...(await this.unhandled(events).catch(() => [])))
     const full = context as { used: number; size: number } | null
-    if (watchContext && !handingOff && !this.closing && full && nearlyFull(full.used, full.size)) await this.handOff(Math.round((100 * full.used) / full.size))
+    if (watchContext && !handingOff && !this.closing && full && nearlyFull(full.used, full.size, this.d.assistantContextCap)) await this.handOff(Math.round((100 * full.used) / full.size))
     return !!finished && !(finished as AgentResult).error
   }
 

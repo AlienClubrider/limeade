@@ -130,7 +130,7 @@ export class EvalHub {
       // A local-model run measures one model, and the machine never loads a second: every worker on the Assistant's.
       ...(this.o.localOnly ? { WORKERS_ON_ASSISTANT_MODEL: '1' } : {}),
       // The router Assistant (the default) or, with ROUTER_ASSISTANT=0 on the eval runner, the old one.
-      ROUTER_ASSISTANT: process.env.ROUTER_ASSISTANT === '0' ? '0' : '1',
+      ROUTER_ASSISTANT: ['0', '1'].includes(process.env.ROUTER_ASSISTANT ?? '') ? process.env.ROUTER_ASSISTANT! : 'dispatch',
       ...(process.env.ROUTER_MODEL ? { ROUTER_MODEL: process.env.ROUTER_MODEL } : {}),
       WORK_DIR: this.work,
       CHAT_HOME: this.home,

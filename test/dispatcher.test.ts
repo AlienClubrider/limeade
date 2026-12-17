@@ -1,0 +1,128 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { dispatchPrompt, hisWords, quotedChat, quoteIn, readDispatch, splitNote } from '../src/domain/dispatcher.ts'
+import { AssistantRouter } from '../src/app/assistant-router.ts'
+import type { ChatState } from '../src/app/conversations.ts'
+import type { RouterJob } from '../src/domain/router.ts'
+
+const job = (over: Partial<RouterJob> = {}): RouterJob => ({ chatId: 'c1', title: 'Contacts CSV', said: ['turn contacts.json into contacts.csv'], busy: false, lastReply: '', ...over })
+const two = [job(), job({ chatId: 'c2', title: 'Shop logo', said: ['redo the shop logo'], busy: true })]
+const msg = 'For the CSV use semicolons, and also write a haiku about rain into rain.md'
+
+test('dispatch: a split into a job and new work, each in his words; bad job numbers become new work', () => {
+  const parts = readDispatch('{"parts":[{"to":1,"text":"For the CSV use semicolons"},{"to":"new","text":"write a haiku about rain into rain.md","title":"Rain haiku","role":"writer"}]}', msg, two, ['writer'])
+  assert.deepEqual(parts, [
+    { to: 'job', chatId: 'c1', text: 'For the CSV use semicolons' },
+    { to: 'new', title: 'Rain haiku', role: 'writer', text: 'write a haiku about rain into rain.md' },
+  ])
+  assert.equal(readDispatch('{"parts":[{"to":9,"text":"x"}]}', 'x', two, [])![0]!.to, 'new')
+  assert.equal(readDispatch('{"parts":[{"to":"new","text":"x","role":"wizard"}]}', 'x', two, ['writer'])![0]!.to, 'new')
+  assert.equal((readDispatch('{"parts":[{"to":"new","text":"x","role":"wizard"}]}', 'x', two, ['writer'])![0] as { role?: string }).role, undefined)
+})
+
+test('dispatch: one part always carries his whole message; a rewritten part in a split is unreadable', () => {
+  assert.deepEqual(readDispatch('{"parts":[{"to":"answer","text":"what is 2+2"}]}', 'quick: what is 2+2?', [], []), [{ to: 'answer', text: 'quick: what is 2+2?' }])
+  assert.equal(readDispatch('{"parts":[{"to":1,"text":"Change delimiter to semicolon please"},{"to":"new","text":"haiku rain"}]}', msg, two, []), null)
+  assert.equal(readDispatch('not json', msg, two, []), null)
+  assert.equal(readDispatch('{"parts":[]}', msg, two, []), null)
+})
+
+test('dispatch: a finished job gets only his reply to its last word; anything else sent there goes to the Assistant', () => {
+  const jobs = [job({ finished: true, repliedAt: 1 }), job({ chatId: 'c2', title: 'Shop logo', said: ['redo the shop logo'], finished: true, repliedAt: 2 })]
+  assert.deepEqual(readDispatch('{"parts":[{"to":1,"text":"x"}]}', 'x', jobs, []), [{ to: 'assistant', text: 'x' }])
+  assert.deepEqual(readDispatch('{"parts":[{"to":2,"text":"x"}]}', 'x', jobs, []), [{ to: 'job', chatId: 'c2', text: 'x' }])
+  // Naming a file the finished job made keeps it there.
+  assert.deepEqual(readDispatch('{"parts":[{"to":1,"text":"in contacts.csv add a header"}]}', 'in contacts.csv add a header', jobs, []), [{ to: 'job', chatId: 'c1', text: 'in contacts.csv add a header' }])
+})
+
+test('dispatch: two parts for the same job are one message to it', () => {
+  const parts = readDispatch('{"parts":[{"to":2,"text":"make the logo green"},{"to":2,"text":"and bigger"}]}', 'make the logo green and bigger', two, [])
+  assert.deepEqual(parts, [{ to: 'job', chatId: 'c2', text: 'make the logo green\n\nand bigger' }])
+})
+
+test('dispatch prompt: jobs numbered with state and open question; his words check', () => {
+  const p = dispatchPrompt('yes', [job({ report: { state: 'needs-decision', text: 'Commas or semicolons?' } }), two[1]!])
+  assert.match(p, /1\. Contacts CSV \(waiting on his answer\): .*it asked him: Commas or semicolons\?/)
+  assert.match(p, /2\. Shop logo \(working\)/)
+  assert.ok(hisWords('use semicolons', msg))
+  assert.ok(!hisWords('switch the delimiter', msg))
+  assert.equal(splitNote(msg, 'x', 1), '')
+  assert.match(splitNote(msg, 'x', 2), /^\n\n\(His whole message, for context/)
+})
+
+test('quote: a quoted line of a worker reply finds that worker', () => {
+  assert.equal(quoteIn('> Should I use commas?\nsemicolons'), 'Should I use commas?')
+  assert.equal(quoteIn('> just a quote'), null)
+  assert.equal(quoteIn('no quote here'), null)
+  const chats = [{ id: 'a', replies: ['[Logo] Here is the **new logo**.'] }, { id: 'b', replies: ['Should I use commas or semicolons?'] }]
+  assert.equal(quotedChat('Should I use commas', chats), 'b')
+  assert.equal(quotedChat('Here is the new logo', chats), 'a')
+  assert.equal(quotedChat('nothing like this', chats), null)
+})
+
+function hub(answer: string) {
+  const chats: ChatState[] = [
+    { id: 'c1', title: 'Contacts CSV', worker: { slug: 'c1' }, messages: [{ id: 'u', at: '', role: 'user', source: 'chat', text: 'turn contacts.json into contacts.csv' }, { id: 'r', at: '', role: 'assistant', source: 'chat', text: 'Commas or semicolons for the CSV?' }] },
+  ] as unknown as ChatState[]
+  const said: string[] = []
+  const sent: { chatId: string; text: string }[] = []
+  const toAssistant: string[] = []
+  const briefs: string[] = []
+  let calls = 0
+  let n = 0
+  const router = new AssistantRouter({
+    workerChats: () => chats,
+    sendTo: async (chatId, text) => void sent.push({ chatId, text }),
+    startWorker: async (o) => {
+      briefs.push(o.brief)
+      const id = `w${++n}`
+      chats.push({ id, title: o.title, worker: { slug: id }, messages: [] } as unknown as ChatState)
+      return { slug: id, chatId: id }
+    },
+    say: async (_r, text) => void said.push(text),
+    toAssistant: async (text) => void toAssistant.push(text),
+    classify: async () => { calls++; return answer },
+    dispatch: () => true,
+    roles: async () => ['writer'],
+    folder: () => '/tmp',
+    logFile: null,
+  })
+  return { router, said, sent, toAssistant, briefs, calls: () => calls }
+}
+
+const quietly = async (f: () => Promise<void>) => {
+  const orig = console.log
+  console.log = () => {}
+  try { await f() } finally { console.log = orig }
+}
+
+test('dispatcher: one call splits a message; the job gets its part, a new worker its own with the whole as context, the Assistant one turn', async () => {
+  const h = hub('{"parts":[{"to":1,"text":"For the CSV use semicolons"},{"to":"new","text":"write a haiku about rain into rain.md","title":"Rain haiku"},{"to":"assistant","text":"remind me at 5 to call mum"}]}')
+  await quietly(() => h.router.handle(`${msg}, and remind me at 5 to call mum`))
+  assert.equal(h.calls(), 1)
+  assert.deepEqual(h.sent, [{ chatId: 'c1', text: 'For the CSV use semicolons' }])
+  assert.equal(h.briefs.length, 1)
+  assert.match(h.briefs[0]!, /^write a haiku about rain into rain\.md\n\n\(His whole message, for context/)
+  assert.deepEqual(h.toAssistant, ['remind me at 5 to call mum'])
+})
+
+test('dispatcher: a reply to a worker message or a quote of it goes there with no model call; unreadable goes to the Assistant', async () => {
+  const h = hub('garbage')
+  await quietly(async () => {
+    await h.router.handle('semicolons', { replyTo: 'c1' })
+    await h.router.handle('> Commas or semicolons\nsemicolons please')
+  })
+  assert.equal(h.calls(), 0)
+  assert.equal(h.sent.length, 2)
+  assert.ok(h.sent.every((s) => s.chatId === 'c1'))
+  await quietly(() => h.router.handle('build me a thing and another thing'))
+  assert.deepEqual(h.toAssistant, ['build me a thing and another thing'])
+})
+
+test('context cap: a fresh Assistant session past the cap in tokens, whatever its window', async () => {
+  const { nearlyFull } = await import('../src/domain/context-budget.ts')
+  assert.equal(nearlyFull(61_000, 1_000_000, 60_000), true)
+  assert.equal(nearlyFull(59_000, 1_000_000, 60_000), false)
+  assert.equal(nearlyFull(59_000, 1_000_000), false)
+  assert.equal(nearlyFull(160_000, 200_000), true)
+})

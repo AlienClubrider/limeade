@@ -544,6 +544,7 @@ const conversations = new Conversations({
   titler: { claude: claudeCli, local: localModels },
   machineName: cfg.machineName,
   workerTurnTimeoutMs: cfg.workerTurnTimeoutMs,
+  ...(cfg.assistantContextCap ? { assistantContextCap: cfg.assistantContextCap } : {}),
   workersNotify: cfg.workersNotify,
   traces,
   monitorPrimer: (id): string | null => monitors.primer(id),
@@ -655,7 +656,7 @@ if (workers instanceof HubWorkers) {
         return { slug: w.id, chatId: w.chatId }
       },
       say: (role, text) => conversations.routerSay(role, text),
-      reply: (job, text, report) => conversations.routerReply(job, text, report),
+      reply: (job, text, report, chatId) => conversations.routerReply(job, text, report, chatId),
       toAssistant: (text, note, routerMs) => conversations.routerToAssistant(text, note, routerMs),
       assistantSteerable: () => conversations.assistantSteerable(),
       assistantAsked: (text) => conversations.assistantAskedLast(text),
@@ -668,6 +669,8 @@ if (workers instanceof HubWorkers) {
       assistantRole: () => shared.instructions('assistant', 'claude'),
       // Any runtime + model (app/router-model.ts): ROUTER_MODEL, else Settings, else the Assistant's runtime's smallest.
       classify: (system, prompt) => routerModel.classify(system, prompt),
+      dispatch: () => cfg.dispatcher,
+      assistantLast: () => conversations.assistantLastReply(),
       routingNotes: () => routerRole.notes(),
       roles: async () => (await shared.agents()).filter((a) => a.id !== 'assistant').map((a) => a.id),
       folder: () => workDir,
@@ -682,10 +685,11 @@ if (workers instanceof HubWorkers) {
     replayRoute = async (c, notes) => {
       if (c.kind === 'relay') return showsToHim(c.relay?.ownJob ?? false, c.relay?.report ?? null) ? 'user' : 'assistant'
       const jobs = c.jobs.map((j) => ({ chatId: j.id, title: j.title, said: j.said, busy: false, lastReply: j.lastReply, repliedAt: j.repliedAt, ...(j.finished ? { finished: true } : {}), ...(j.assistantJob ? { assistantJob: true } : {}) }))
-      const d = await router.decide(c.message, jobs, { assistantAsked: c.assistantAsked, ...(notes !== undefined ? { notes: cleanNotes(notes) } : {}) })
-      return d.route.kind === 'job' || d.route.kind === 'move' ? `job:${jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.title ?? '?'}` : d.route.kind
+      // In dispatch mode a message may split: each part's place, joined with " + ".
+      const parts = await router.plan(c.message, jobs, null, { assistantAsked: c.assistantAsked, ...(notes !== undefined ? { notes: cleanNotes(notes) } : {}) })
+      return parts.map(({ d }) => d.route.kind === 'job' || d.route.kind === 'move' ? `job:${jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.title ?? '?'}` : d.route.kind).join(' + ')
     }
-    conversations.setRouter((text) => router.handle(text), (e) => {
+    conversations.setRouter((text, replyTo) => router.handle(text, { replyTo }), (e) => {
       const chat = workerChat(e.slug)
       return !!chat && sawAsReply(e, router.ownJob(chat), CLOSES)
     }, (e) => {

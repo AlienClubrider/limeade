@@ -36,6 +36,7 @@ const ICON = {
   shield: '<path d="M12 3l7 3v6c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6z"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  replyTo: '<path d="M10 8L5 13l5 5"/><path d="M5 13h9a5 5 0 0 0 5-5V6"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/>',
@@ -855,6 +856,8 @@ function reply(m) {
     // Nothing to copy or read aloud without text: no buttons and no blank space under the activity line.
     m.text ? h('div', { class: 'reply-actions' },
       h('button', { 'aria-label': 'Copy', onclick: () => navigator.clipboard?.writeText(m.text).then(() => toast('Copied')) }, svg(ICON.copy)),
+      // A worker's reply in the Assistant chat: his answer to it goes straight to that worker.
+      m.job ? h('button', { 'aria-label': 'Reply to this worker', onclick: () => replyToJob(m) }, svg(ICON.replyTo)) : null,
       h('button', { 'aria-label': 'Read aloud', class: speaking === m.id ? 'on' : '', onclick: () => speak(m) }, svg(speaking === m.id ? ICON.stop : ICON.speak)),
     ) : null,
   )
@@ -1168,7 +1171,9 @@ const assistantComposer = composer({
     if (shown) { chat.busy = true; if (S.hub?.router && !files.length) chat.activity = [{ who: 'Router', text: 'Reading your message' }]; paintActivity() }
     let m
     try {
-      m = await api('POST', '/chats/assistant/messages', { text, ...(files.length ? { attachments: files.map((a) => a.id) } : {}) })
+      const replyTo = S.replyTo?.id
+      m = await api('POST', '/chats/assistant/messages', { text, ...(files.length ? { attachments: files.map((a) => a.id) } : {}), ...(replyTo ? { replyTo } : {}) })
+      if (replyTo) { S.replyTo = null; paintComposerChips() }
     } catch (e) {
       if (shown && S.assistant.chat === chat) { chat.busy = false; delete chat.activity; paintActivity() }
       throw e
@@ -1207,10 +1212,18 @@ function paintComposerChips() {
     paintComposerChips()
   }).catch((e) => toast(e.message))
   const mode = MODES.find((m) => m[0] === chat.mode) || MODES[2]
+  const to = S.replyTo
   assistantComposer.setChips([
+    ...(to ? [h('button', { class: 'chip', 'aria-label': 'Stop replying to this worker', onclick: () => { S.replyTo = null; paintComposerChips() } }, svg(ICON.replyTo), h('span', {}, `To ${to.title}`), svg(ICON.close))] : []),
     modelChip(chat.model, chat.effort, (model, effort, agent) => update({ model, effort, agent }), true, chat.agent || 'claude', roleName('assistant')),
     modeChip(mode[3], () => modeSheet(chat.mode, (m) => update({ mode: m }))),
   ])
+}
+/** Reply to a worker's message: his next message goes to that worker (tap the chip to cancel). */
+function replyToJob(m) {
+  S.replyTo = { id: m.id, title: (/^\[([^\]]+)\]/.exec(m.text)?.[1] || 'this worker').slice(0, 40) }
+  paintComposerChips()
+  assistantComposer.querySelector('textarea')?.focus()
 }
 /** The mode chip: shield and one short word, never cut. */
 function modeChip(label, onclick) {

@@ -4,7 +4,7 @@ Limeade is an agent control plane that runs on your own computer and opens in yo
 coding-agent **runtimes** (Claude Code, Codex, Gemini CLI, OpenCode, or any agent that speaks ACP, the
 Agent Client Protocol) and local models in [Ollama](https://ollama.com).
 
-You talk to one **Assistant**. It does small things itself and hands bigger jobs to **workers**. A worker is
+You talk to one **Assistant**. Send several asks in one message and each goes at once to the worker on it or a new one; the Assistant answers questions and decisions itself. A worker is
 a **role** (a `.md` file: who it is and how it works) + a **runtime** + a **model**. A worker finishes with
 proof (the checks it ran, files, what it didn't check) that Limeade checks before the Assistant tells you. **Monitors** run jobs on a schedule or when something changes.
 

@@ -160,7 +160,7 @@ export function quickAnswerSystem(talk: string): string {
 }
 
 /** Marks the router's own wrapping in a worker's chat, so the job list shows only his words. */
-export const BRIEF_SPLIT = /\n\n(?:Earlier in his chat he said|\(From the user,|\(A follow-up from the user)/
+export const BRIEF_SPLIT = /\n\n(?:Earlier in his chat he said|\(From the user,|\(A follow-up from the user|\(His whole message, for context)/
 
 /** His message to a job the hub had closed (its done passed): it opens again in the same conversation. */
 export function followUp(text: string): string {

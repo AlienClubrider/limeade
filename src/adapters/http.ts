@@ -311,9 +311,9 @@ export function createHub(o: HttpOptions): Server {
           return json(res, 200, { ok: true })
         }
         if (parts[2] === 'messages' && m === 'POST') {
-          const { text, attachments } = await readJson(req, SMALL)
+          const { text, attachments, replyTo } = await readJson(req, SMALL)
           if (!turns.tryTake()) throw new HubError(429, 'Too many messages this hour')
-          return json(res, 202, await c.send(id, text, attachments))
+          return json(res, 202, await c.send(id, text, attachments, undefined, typeof replyTo === 'string' ? replyTo : undefined))
         }
         // A file for the next message: the raw bytes as the body, its name in ?name=.
         if (parts[2] === 'attachments' && parts.length === 3 && m === 'POST') {

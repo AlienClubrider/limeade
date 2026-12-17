@@ -34,6 +34,10 @@ export interface HubConfig {
   workersOnAssistantModel: boolean
   /** The Assistant chat routes each message to a worker (app/assistant-router.ts); ROUTER_ASSISTANT=0: the old Assistant, every message a turn. */
   routerAssistant: boolean
+  /** The router as the dispatcher (the default; ROUTER_ASSISTANT=1 is the router before it, 0 no router): one call splits his message and each part goes at once. */
+  dispatcher: boolean
+  /** A fresh Assistant session past this many tokens (ASSISTANT_CONTEXT_CAP; dispatch mode default 60000, 0 for none). */
+  assistantContextCap?: number
   /** The router classifier's model when ROUTER_MODEL is set (it wins over Settings): a model id or Claude alias. */
   routerModel?: string
   /** More folders every agent Limeade runs may use besides its own (Claude Code's --add-dir). */
@@ -109,6 +113,13 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     workersNotify: env.WORKERS_NOTIFY === '1',
     workersOnAssistantModel: env.WORKERS_ON_ASSISTANT_MODEL === '1',
     routerAssistant: env.ROUTER_ASSISTANT !== '0',
+    // The dispatcher is the default (A/B 2026-12-17: docs/designs/dispatcher.md); ROUTER_ASSISTANT=1: the router before it.
+    dispatcher: env.ROUTER_ASSISTANT === undefined || env.ROUTER_ASSISTANT === '' || env.ROUTER_ASSISTANT === 'dispatch',
+    ...(() => {
+      const dispatch = env.ROUTER_ASSISTANT === undefined || env.ROUTER_ASSISTANT === '' || env.ROUTER_ASSISTANT === 'dispatch'
+      const cap = env.ASSISTANT_CONTEXT_CAP !== undefined ? Number(env.ASSISTANT_CONTEXT_CAP) : dispatch ? 60_000 : 0
+      return cap > 0 ? { assistantContextCap: cap } : {}
+    })(),
     ...(env.ROUTER_MODEL?.trim() ? { routerModel: env.ROUTER_MODEL.trim() } : {}),
     agentAddDirs: list(env.AGENT_ADD_DIRS).map((d) => expandHome(d, home)),
     proofDirs: list(env.PROOF_DIRS).map((d) => expandHome(d, home)),

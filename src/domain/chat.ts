@@ -46,6 +46,10 @@ export interface Message {
   steered?: true
   /** The user's messages: sent from Slack (the Slack bridge), not typed in Limeade. */
   via?: 'slack'
+  /** The user's messages in the Assistant chat: the id of the job reply he replied to. */
+  replyTo?: string
+  /** A worker's reply relayed into the Assistant chat: that worker's chat id (a reply to it goes straight there). */
+  job?: string
 }
 
 export interface Chat {

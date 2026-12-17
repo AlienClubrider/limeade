@@ -1,0 +1,136 @@
+// The dispatcher (ROUTER_ASSISTANT=dispatch): one fast model call splits his message into its separate asks and
+// says where each goes: the job already on it, a new worker, a quick answer, or the Assistant (only what needs its
+// tools or what he is deciding). Limeade then runs each part itself, with no Assistant turn in between.
+// Pure rules here; the hub side is app/assistant-router.ts. Design: docs/designs/dispatcher.md.
+
+import { FOR_USER } from './control-tools.ts'
+import { questionIn, titleOf, type RouterJob } from './eval-router.ts'
+
+/** One part of his message and where it goes. `text` is his own words for that part. */
+export type DispatchPart =
+  | { to: 'job'; chatId: string; text: string }
+  | { to: 'new'; title: string; role?: string; text: string }
+  | { to: 'answer'; text: string }
+  | { to: 'assistant'; text: string }
+
+export function dispatchSystem(roles: readonly string[]): string {
+  return (
+    'You are the dispatcher in the user\'s one chat. He often sends several asks in one message. Split it into its separate asks and say where each goes. ' +
+    'Reply with JSON only, no prose: {"parts":[{"to": <where>, "text": "<his words for this part>", "title": "<2-5 word title, new only>", "role": "<new only>"}]}. ' +
+    '"to" is one of: a job number from the list (the job already on that thing: it continues, changes, answers or asks about that job\'s work); ' +
+    `"new" (work no listed job is on: a new worker does it; role from: ${roles.join('; ') || 'none'}; "general" when none clearly fits); ` +
+    '"answer" (a quick question answerable right now from general knowledge alone: arithmetic, a definition, a settled fact; small talk; never when it needs his files, apps, accounts, the web or anything current); ' +
+    '"assistant" (only these: a reminder, a schedule or recurring job, the backlog, stopping or restarting workers, a question or comparison across several jobs, a note or preference with nothing to do yet, or a reply to what the Assistant itself last told him: his answer, a follow-up question, a remark on it). ' +
+    'Rules: copy his words for each part exactly, keeping words the part needs from the rest of the message (the app, file or folder it is about). ' +
+    'Most messages are one ask, however long or rambling: then reply with one part. Split only when he clearly asks for two or more different things that different workers could do. Steps of one piece of work ("do X, then test it and deploy") and his thinking out loud around one ask stay one part. ' +
+    'Work on something a working job is doing goes to that job, even if he doesn\'t name it; a pronoun follow-up ("make it bigger") goes to the job whose reply he read last (marked). ' +
+    'A finished job gets only a fix to what it made or a question about its own result; new work on a related topic is "new". ' +
+    'A short reply while a job waits on his answer answers that job. A request for work, even phrased as "can you…?" or "have someone…", is work, not a question. ' +
+    'A question about one job\'s own progress or result goes to that job; a question about how things work, or anything that follows up what the Assistant itself last told him, goes to "assistant" even when a job\'s topic is related.'
+  )
+}
+
+/** His message and the open jobs (numbered, most recently talked to last), for the one dispatch call. */
+export function dispatchPrompt(text: string, jobs: readonly RouterJob[], assistantLast = ''): string {
+  const newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
+  const list = jobs.map((j, i) => {
+    const q = j.report?.state === 'needs-decision' ? j.report.text.replace(FOR_USER, '').trim().slice(0, 200) : questionIn(j.lastReply)
+    const state = j.busy ? ' (working)' : j.finished ? ' (finished)' : q ? ' (waiting on his answer)' : ''
+    const read = newest > 0 && j.repliedAt === newest ? ' (its reply is the last thing he read)' : ''
+    const told = !q && j.lastReply.trim() ? ` — it last said: ${j.lastReply.replace(/\s+/g, ' ').trim().slice(0, 200)}` : ''
+    return `${i + 1}. ${j.title}${state}${read}: he asked ${j.said.map((s) => s.replace(/\s+/g, ' ').slice(0, 240)).join(' / ')}${q ? ` — it asked him: ${q}` : told}`
+  })
+  const said = assistantLast.replace(/\s+/g, ' ').trim().slice(0, 400)
+  return [jobs.length ? 'Open jobs (last = most recently talked to):' : 'No open jobs.', ...list, ...(said ? ['', `The Assistant itself last told him: ${said}`] : []), '', `His message: ${text}`].join('\n')
+}
+
+const tokens = (s: string) => (s.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+
+/** Is `part` his words (most of its words are in his message)? A model that rewrote him fails this. */
+export function hisWords(part: string, message: string): boolean {
+  const have = new Set(tokens(message))
+  const t = tokens(part)
+  return t.length > 0 && t.filter((w) => have.has(w)).length / t.length >= 0.7
+}
+
+/**
+ * The dispatcher's answer as parts, or null when it is unreadable (the caller hands the whole message to the
+ * Assistant). A part not in his words falls back to his whole message when it is the only part; a bad job number
+ * makes that part new work.
+ */
+export function readDispatch(answer: string, text: string, jobs: readonly RouterJob[], roles: readonly string[]): DispatchPart[] | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(/\{[\s\S]*\}/.exec(answer)?.[0] ?? '')
+  } catch {
+    return null
+  }
+  const list = (raw as { parts?: unknown })?.parts
+  if (!Array.isArray(list) || !list.length) return null
+  const parts: DispatchPart[] = []
+  for (const p of list as { to?: unknown; text?: unknown; title?: unknown; role?: unknown }[]) {
+    let words = typeof p?.text === 'string' && p.text.trim() ? p.text.trim() : ''
+    if (!words || !hisWords(words, text)) {
+      if (list.length > 1) return null
+      words = text.trim()
+    }
+    if (list.length === 1) words = text.trim()
+    const to = p.to
+    const n = typeof to === 'number' ? to : typeof to === 'string' && /^\d+$/.test(to.trim()) ? Number(to) : NaN
+    // A finished job takes only his reply to what it last told him (its reply is the last he read); anything else the
+    // model sends to a closed job is the Assistant's to place (a misroute to an old job is worse than a slower answer).
+    const newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
+    const closed = Number.isInteger(n) && n >= 1 && n <= jobs.length && jobs[n - 1]!.finished && !(newest > 0 && jobs[n - 1]!.repliedAt === newest) && !namesItsFile(words, jobs[n - 1]!)
+    if (closed) parts.push({ to: 'assistant', text: words })
+    else if (Number.isInteger(n) && n >= 1 && n <= jobs.length) parts.push({ to: 'job', chatId: jobs[n - 1]!.chatId, text: words })
+    else if (to === 'answer') parts.push({ to: 'answer', text: words })
+    else if (to === 'assistant') parts.push({ to: 'assistant', text: words })
+    else {
+      const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim().slice(0, 60) : titleOf(words)
+      const role = typeof p.role === 'string' && roles.includes(p.role) ? p.role : undefined
+      parts.push({ to: 'new', title, text: words, ...(role ? { role } : {}) })
+    }
+  }
+  // Two parts for the same job are one message to it.
+  const merged: DispatchPart[] = []
+  for (const p of parts) {
+    const same = merged.find((m) => m.to === p.to && (p.to !== 'job' || (m as { chatId: string }).chatId === p.chatId) && p.to !== 'new')
+    if (same) same.text = `${same.text}\n\n${p.text}`
+    else merged.push(p)
+  }
+  return merged
+}
+
+/** He names a file that job worked on ("in hello.txt, add…"): it is that job's work, finished or not. */
+export function namesItsFile(text: string, job: RouterJob): boolean {
+  const files = (text.match(/[\w.-]+\.[a-z]{1,5}\b/gi) ?? []).map((f) => f.toLowerCase())
+  const known = `${job.title} ${job.said.join(' ')} ${job.lastReply}`.toLowerCase()
+  return files.some((f) => known.includes(f))
+}
+
+/** A new worker's brief note when his message had other parts: the whole message, as background. */
+export function splitNote(text: string, part: string, n: number): string {
+  return n > 1 && part.trim() !== text.trim() ? `\n\n(His whole message, for context only; other workers have the other parts: ${text.slice(0, 1500)})` : ''
+}
+
+/** A typed quote at the top of his message ("> a line of its reply" then his words): the quoted lines, or null. */
+export function quoteIn(text: string): string | null {
+  const lines = text.split('\n')
+  const q: string[] = []
+  for (const l of lines) {
+    if (/^\s*>/.test(l)) q.push(l.replace(/^\s*>\s?/, ''))
+    else break
+  }
+  const rest = lines.slice(q.length).join('\n').trim()
+  const quote = q.join(' ').replace(/\s+/g, ' ').trim()
+  return quote.length >= 8 && rest ? quote : null
+}
+
+const plain = (s: string) => s.replace(/[*_`#>\[\]()]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+/** The chat whose reply he quoted (its newest reply containing the quote), or null. */
+export function quotedChat(quote: string, chats: readonly { id: string; replies: readonly string[] }[]): string | null {
+  const q = plain(quote).replace(/(?:…|\.\.\.)$/, '').trim()
+  if (q.length < 8) return null
+  return chats.find((c) => c.replies.some((r) => plain(r).includes(q)))?.id ?? null
+}

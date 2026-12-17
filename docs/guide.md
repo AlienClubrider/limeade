@@ -4,10 +4,10 @@
 
 ## The Assistant and chats
 
-The **Assistant** page is one conversation. The **router** (a built-in role on the Roles page) sends each
-message to its job (a new worker, the one on it, or a status answer) on a small model, set there or in
-Settings › Assistant (default: the Assistant runtime's fastest; `ROUTER_MODEL` wins). If it fails, the Assistant answers. Monitors,
-reminders and the backlog go to the Assistant (`ROUTER_ASSISTANT=0`: all of it). Its reply of exactly `[silent]`
+The **Assistant** page is one conversation. The **router** (Roles page) splits each message into its asks
+and sends each to the worker on it, a new worker or a quick answer, on a small model (Settings › Assistant;
+`ROUTER_MODEL` wins). Tap ↩ on a worker's reply to answer it. Questions, decisions and monitors go to the
+Assistant, fresh past 60k tokens. `ROUTER_ASSISTANT=1`: the old router; `0`: no router. A reply of exactly `[silent]`
 shows nowhere; `[quiet]` ones don't buzz. **Chats** are your own.
 
 The shield chip sets when an agent asks first; approvals show as cards and notifications.
