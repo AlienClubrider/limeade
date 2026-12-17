@@ -238,13 +238,23 @@ export interface Outgoing {
   options: string[]
   /** His Limeade uploads, by id, to send along. */
   files: string[]
+  /** Who it's from in Slack: him (posted under his name and picture, so it isn't folded into the Assistant's
+   * posts), an event line (a small grey context block, like Limeade's), or the Assistant. */
+  from: 'him' | 'event' | 'assistant'
+}
+
+/** How his Limeade-typed messages can look in Slack: under his own name and picture when the bot may do that. */
+export interface Persona {
+  username: string
+  iconUrl?: string
 }
 
 /**
  * An Assistant-chat message as Slack messages, or null when it isn't mirrored (his own message from Slack,
  * an empty one). Replies that would buzz in Limeade (not [quiet]) @mention him, so Slack notifies him.
+ * His Limeade messages carry the "<name> (in Limeade):" label only when they can't be posted under his name.
  */
-export function outgoing(m: Message, s: SlackSettings, link: (path: string) => string): Outgoing | null {
+export function outgoing(m: Message, s: SlackSettings, link: (path: string) => string, asHim = false): Outgoing | null {
   if (m.via === 'slack') return null
   const files = m.role === 'user' ? (m.attachments ?? []).map((a) => a.id) : []
   let text = m.text.trim()
@@ -252,12 +262,17 @@ export function outgoing(m: Message, s: SlackSettings, link: (path: string) => s
   let options: string[] = []
   if (m.role === 'assistant' || m.role === 'event') ({ text, options } = readOptions(text))
   let body = text ? toMrkdwn(text, link) : ''
-  if (m.role === 'user') body = `*${escape(s.name)} (in Limeade):* ${body}`.trimEnd()
+  if (m.role === 'user' && !asHim) body = `*${escape(s.name)} (in Limeade):* ${body}`.trimEnd()
   if (m.role === 'error') body = `:warning: ${body}`
-  if (m.role === 'event') body = `_${body.replace(/\n/g, '_\n_')}_`
-  const parts = splitText(body)
+  const parts = splitText(body, m.role === 'event' ? SECTION_MAX : SLACK_MAX)
   if (m.role === 'assistant' && !m.quiet && s.users[0]) parts[0] = `<@${s.users[0]}> ${parts[0] ?? ''}`.trimEnd()
-  return { parts, options, files }
+  const from = m.role === 'user' ? (asHim ? 'him' : 'assistant') : m.role === 'event' ? 'event' : 'assistant'
+  return { parts, options, files, from }
+}
+
+/** An event line as Slack shows it: a small grey context block, like Limeade's event line. */
+export function eventBlocks(text: string): unknown[] {
+  return [{ type: 'context', elements: [{ type: 'mrkdwn', text }] }]
 }
 
 /** A message with option buttons: its text in sections, then one button per option. */

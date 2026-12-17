@@ -4270,10 +4270,13 @@ drawer.addEventListener('touchend', () => {
 
 /** Lets a run of page openers put their pages back without new history entries. */
 function reopen(open) {
-  reopening = true
+  // Forward: the page's history entry is there already. Coming back on start-up: it isn't (the app opened
+  // straight onto it), so it gets one, and Back has the list under it to return to.
+  reopening = !restoring
   try { open() } finally { reopening = false }
   return true
 }
+let restoring = false
 const found = (p) => p.then((x) => x || null, () => null)
 /**
  * Each page kind: puts that page back, or says false when what it showed is gone (a deleted worker).
@@ -4339,7 +4342,10 @@ async function restoreRoute(r) {
   // Old links: the Toolbox page is Skills now; the Workers page is gone, its workers open over the Assistant.
   let ok = S.tab === r.tab || (r.tab === 'toolbox' && S.tab === 'skill') || (r.tab === 'workers' && S.tab === 'assistant')
   if (ok && r.tab === 'playground' && r.tabArgs[0]) ok = await window.reopenPlaygroundTest?.(r.tabArgs[0]) === true
-  if (ok) ok = await reopenPages(r.pages)
+  restoring = true
+  try {
+    if (ok) ok = await reopenPages(r.pages)
+  } finally { restoring = false }
   if (ok) return
   for (const p of pageStack.splice(0)) p.remove()
   panelClosed()

@@ -3,7 +3,7 @@
 // channel's history since the last message seen fills in what came while the hub was down.
 
 import type { SlackApi } from '../ports.ts'
-import type { SlackEvent } from '../domain/slack.ts'
+import type { Persona, SlackEvent } from '../domain/slack.ts'
 
 /** What the adapter needs of a WebSocket (Node's built-in one; tests give a fake). */
 export interface SocketLike {
@@ -66,9 +66,31 @@ export class SlackWeb implements SlackApi {
     this.wake?.()
   }
 
-  async post(channel: string, text: string, blocks?: unknown[]) {
-    const r = await this.web('chat.postMessage', { channel, text, ...(blocks ? { blocks: JSON.stringify(blocks) } : {}) })
+  async post(channel: string, text: string, blocks?: unknown[], as?: Persona) {
+    const r = await this.web('chat.postMessage', {
+      channel, text,
+      ...(blocks ? { blocks: JSON.stringify(blocks) } : {}),
+      ...(as ? { username: as.username, ...(as.iconUrl ? { icon_url: as.iconUrl } : {}) } : {}),
+    })
     return String(r.ts)
+  }
+
+  async canPostAs() {
+    return (await this.scopes()).includes('chat:write.customize')
+  }
+
+  async person(userId: string) {
+    const u = (await this.web('users.info', { user: userId })).user as Record<string, any>
+    const p = (u?.profile ?? {}) as Record<string, any>
+    return { name: String(p.display_name || p.real_name || u?.name || ''), image: String(p.image_192 || p.image_72 || '') }
+  }
+
+  /** The bot token's scopes, as Slack lists them on auth.test. */
+  private async scopes(): Promise<string[]> {
+    const res = await fetch(`${this.o.api ?? 'https://slack.com/api'}/auth.test`, {
+      method: 'POST', headers: { Authorization: `Bearer ${this.o.botToken}` }, signal: AbortSignal.timeout(30_000),
+    })
+    return (res.headers.get('x-oauth-scopes') ?? '').split(',').map((x) => x.trim()).filter(Boolean)
   }
 
   async update(channel: string, ts: string, text: string, blocks?: unknown[]) {

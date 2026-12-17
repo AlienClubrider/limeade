@@ -7,8 +7,8 @@ import { readFile } from 'node:fs/promises'
 import type { Attachment, StoredAttachment } from '../domain/attachments.ts'
 import type { Message } from '../domain/chat.ts'
 import {
-  chosenBlocks, eventKind, fileLink, fromSlackText, optionBlocks, outgoing, slackProblem,
-  type SlackEvent, type SlackSettings,
+  chosenBlocks, eventBlocks, eventKind, fileLink, fromSlackText, optionBlocks, outgoing, slackProblem,
+  type Persona, type SlackEvent, type SlackSettings,
 } from '../domain/slack.ts'
 import type { SlackApi } from '../ports.ts'
 import { ASSISTANT_ID } from '../domain/chat.ts'
@@ -72,6 +72,8 @@ export class SlackBridge {
   private out: Promise<unknown> = Promise.resolve()
   /** Message ids being posted right now (an event can come twice before the first post returns). */
   private posting = new Set<string>()
+  /** His name and picture for his Limeade messages, once looked up; null when the bot can't post as him. */
+  private him: Promise<Persona | null> | null = null
   private problem: string | null = null
   private lastOk: string | null = null
   private startedAt = 0
@@ -94,6 +96,7 @@ export class SlackBridge {
     this.problem = s.on ? slackProblem(s) : null
     if (!s.on || this.problem) return
     this.api = this.d.slack(s)
+    this.him = null
     this.run = new AbortController()
     this.startedAt = (this.d.now ?? Date.now)()
     this.loop = this.poll(this.run.signal)
@@ -216,12 +219,16 @@ export class SlackBridge {
   }
 
   private async post(api: SlackApi, s: SlackSettings, m: Message) {
-    const o = outgoing(m, s, (path) => fileLink(path, s, this.d.home))
+    const him = m.role === 'user' && m.via !== 'slack' ? await this.persona(api, s) : null
+    const o = outgoing(m, s, (path) => fileLink(path, s, this.d.home), !!him)
     if (!o) return
     let first: string | null = null
     for (const [i, part] of o.parts.entries()) {
       const last = i === o.parts.length - 1
-      const ts = last && o.options.length ? await api.post(s.channel, part, optionBlocks(part, o.options)) : await api.post(s.channel, part)
+      const ts = last && o.options.length ? await api.post(s.channel, part, optionBlocks(part, o.options))
+        : o.from === 'event' ? await api.post(s.channel, part, eventBlocks(part))
+        : o.from === 'him' ? await api.post(s.channel, part, undefined, him!)
+        : await api.post(s.channel, part)
       first ??= ts
       if (last && o.options.length) this.state.buttons = [...this.state.buttons, [ts, part] as [string, string]].slice(-50)
     }
@@ -231,6 +238,21 @@ export class SlackBridge {
       await api.upload(s.channel, f.name, await readFile(f.path))
     }
     this.remember(m.id, first ?? '')
+  }
+
+  /** His name and picture, when the bot token may post under them (looked up once per start). */
+  private persona(api: SlackApi, s: SlackSettings): Promise<Persona | null> {
+    this.him ??= (async () => {
+      if (!s.users[0] || !(await api.canPostAs())) return null
+      const p = await api.person(s.users[0]).catch(() => ({ name: '', image: '' }))
+      const username = s.name !== 'You' ? s.name : p.name || s.name
+      return { username, ...(p.image ? { iconUrl: p.image } : {}) }
+    })().catch((err: Error) => {
+      this.d.log?.(`slack bridge: can't post as him: ${err.message}`)
+      this.him = null // try again on his next message
+      return null
+    })
+    return this.him
   }
 
   // ---------- 👀 and ⚠️ ----------

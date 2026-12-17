@@ -9,8 +9,8 @@ import { SlackBridge, bridgedAssistant, type BridgeState, type BridgedChat } fro
 import { SlackWeb, messageEvent, slackEvents, type SocketLike } from '../src/adapters/slack-web.ts'
 import { UploadFiles } from '../src/adapters/upload-files.ts'
 import {
-  chosenBlocks, eventKind, fileLink, fromSlackText, optionBlocks, outgoing, readOptions, slackProblem, slackSettings,
-  slackSettingsPatch, slackSettingsShown, splitText, toMrkdwn, SLACK_SECRETS, type SlackEvent, type SlackSettings,
+  chosenBlocks, eventBlocks, eventKind, fileLink, fromSlackText, optionBlocks, outgoing, readOptions, slackProblem, slackSettings,
+  slackSettingsPatch, slackSettingsShown, splitText, toMrkdwn, SLACK_SECRETS, type Persona, type SlackEvent, type SlackSettings,
 } from '../src/domain/slack.ts'
 import type { Chat, Message } from '../src/domain/chat.ts'
 import type { SlackApi } from '../src/ports.ts'
@@ -93,6 +93,18 @@ test('what each chat message posts: his Limeade messages labelled, buzzing repli
   assert.deepEqual(outgoing(msg({ text: 'Pick? Options: A | B' }), s, link)?.options, ['A', 'B'])
 })
 
+test('his Limeade messages post as him when they can (no label), and event lines as grey context blocks', () => {
+  const s = settings()
+  const link = (p: string) => p
+  const his = outgoing(msg({ role: 'user', text: 'hello' }), s, link, true)
+  assert.deepEqual([his?.parts, his?.from], [['hello'], 'him'])
+  assert.equal(outgoing(msg({ role: 'user', text: 'hello' }), s, link)?.from, 'assistant')
+  const ev = outgoing(msg({ role: 'event', text: 'worker · fix started: **done**' }), s, link)
+  assert.deepEqual([ev?.parts, ev?.from], [['worker · fix started: *done*'], 'event'])
+  assert.deepEqual(eventBlocks('x'), [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'x' }] }])
+  assert.equal(outgoing(msg({ text: 'hi', quiet: true }), s, link)?.from, 'assistant')
+})
+
 test('only his messages in the bridged channel count; threads, other channels and other people are ignored', () => {
   const s = settings()
   const e = (over: Partial<SlackEvent>): SlackEvent => ({ id: 'e', type: 'message', channel: CH, user: ME, ts: '1.1', text: 'hi', ...over })
@@ -155,12 +167,15 @@ class FakeSlack implements SlackApi {
     const events = this.incoming.splice(0)
     return { cursor: events.length ? events.at(-1)!.ts : cursor, events }
   }
-  async post(channel: string, text: string, blocks?: unknown[]) {
+  customize = false
+  async post(channel: string, text: string, blocks?: unknown[], as?: Persona) {
     if (this.failPost) throw new Error('down')
     const ts = `${++this.n}.0`
-    this.calls.push(['post', channel, text, blocks, ts])
+    this.calls.push(['post', channel, text, blocks, ts, as])
     return ts
   }
+  async canPostAs() { return this.customize }
+  async person(id: string) { return { name: `name-${id}`, image: 'https://img/him.png' } }
   async update(channel: string, ts: string, text: string, blocks?: unknown[]) { this.calls.push(['update', channel, ts, text, blocks]) }
   async react(channel: string, ts: string, emoji: string) { this.calls.push(['react', ts, emoji]) }
   async unreact(channel: string, ts: string, emoji: string) { this.calls.push(['unreact', ts, emoji]) }
@@ -279,8 +294,25 @@ test('everything landing in the chat is posted: his Limeade messages, replies, e
     chat.emit('message', msg({ id: 'e1', role: 'event', text: 'dark-theme finished' }))
     chat.emit('message', msg({ id: 'x1', role: 'error', text: "That didn't work: boom" }))
     await b.idle()
-    assert.deepEqual(slack.posts(), ['*Sam (in Limeade):* typed in Limeade', '_dark-theme finished_', ":warning: That didn't work: boom"])
+    assert.deepEqual(slack.posts(), ['*Sam (in Limeade):* typed in Limeade', 'dark-theme finished', ":warning: That didn't work: boom"])
+    assert.deepEqual(slack.of('post')[1]![3], [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'dark-theme finished' }] }])
     assert.deepEqual(slack.of('upload'), [['upload', 'f1.pdf', 'bytes of f1']])
+  } finally {
+    await b.stop()
+  }
+})
+
+test('when the bot may post as him, his Limeade messages go out under his name and picture, unlabelled', async () => {
+  const { b, slack, chat } = await bridge()
+  slack.customize = true
+  try {
+    chat.emit('message', msg({ id: 'u1', role: 'user', text: 'typed in Limeade' }))
+    chat.emit('message', msg({ id: 'a1', text: 'On it', quiet: true }))
+    await b.idle()
+    assert.deepEqual(slack.posts(), ['typed in Limeade', 'On it'])
+    const [his, reply] = slack.of('post')
+    assert.deepEqual(his![5], { username: 'Sam', iconUrl: 'https://img/him.png' })
+    assert.equal(reply![5], undefined)
   } finally {
     await b.stop()
   }
@@ -458,9 +490,12 @@ async function fakeSlackWeb(history: object[] = []) {
       'conversations.history': { ok: true, messages: history },
       'files.getUploadURLExternal': { ok: true, upload_url: `${base}/upload`, file_id: 'F9' },
       'files.completeUploadExternal': { ok: true },
+      'users.info': { ok: true, user: { name: 'sam', profile: { display_name: 'Sam', image_192: 'https://img/192.png' } } },
+      'auth.test': { ok: true },
       'files.info': { ok: true, file: { name: 'cat.png', mimetype: 'image/png', size: 9, url_private_download: `${base}/files/F1` } },
     }
     res.setHeader('content-type', 'application/json')
+    res.setHeader('x-oauth-scopes', 'chat:write,chat:write.customize,users:read')
     res.end(JSON.stringify(answers[method] ?? { ok: false, error: 'unknown_method' }))
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -481,6 +516,11 @@ test('Slack Web API: bot token on calls, app token only to open Socket Mode; upl
     const post = web.calls.find((c) => c.method === 'chat.postMessage')!
     assert.equal(post.auth, 'Bearer xoxb-1')
     assert.deepEqual(JSON.parse(post.body.blocks!), [{ type: 'section' }])
+    await slack.post(CH, 'as him', undefined, { username: 'Sam', iconUrl: 'https://img/s.png' })
+    const asHim = web.calls.filter((c) => c.method === 'chat.postMessage').at(-1)!
+    assert.deepEqual([asHim.body.username, asHim.body.icon_url], ['Sam', 'https://img/s.png'])
+    assert.equal(await slack.canPostAs(), true)
+    assert.deepEqual(await slack.person(ME), { name: 'Sam', image: 'https://img/192.png' })
     assert.deepEqual(JSON.parse(web.calls.find((c) => c.method === 'files.completeUploadExternal')!.body.files!), [{ id: 'F9', title: 'a.txt' }])
     // Socket Mode: hello, then an event, acked at once.
     const ac = new AbortController()
