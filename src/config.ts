@@ -36,8 +36,10 @@ export interface HubConfig {
   routerAssistant: boolean
   /** The router as the dispatcher (the default; ROUTER_ASSISTANT=1 is the router before it, 0 no router): one call splits his message and each part goes at once. */
   dispatcher: boolean
-  /** A fresh Assistant session past this many tokens (ASSISTANT_CONTEXT_CAP; dispatch mode default 60000, 0 for none). */
+  /** A fresh Assistant session past this many tokens (ASSISTANT_CONTEXT_CAP; none by default, so the headroom applies). */
   assistantContextCap?: number
+  /** A fresh Assistant session this many tokens past its session's starting size (ASSISTANT_CONTEXT_HEADROOM; dispatch mode default 60000, 0 for none). */
+  assistantContextHeadroom?: number
   /** The router classifier's model when ROUTER_MODEL is set (it wins over Settings): a model id or Claude alias. */
   routerModel?: string
   /** More folders every agent Limeade runs may use besides its own (Claude Code's --add-dir). */
@@ -117,8 +119,9 @@ export function hubConfig(env: Env, home: string, appDir: string): HubConfig {
     dispatcher: env.ROUTER_ASSISTANT === undefined || env.ROUTER_ASSISTANT === '' || env.ROUTER_ASSISTANT === 'dispatch',
     ...(() => {
       const dispatch = env.ROUTER_ASSISTANT === undefined || env.ROUTER_ASSISTANT === '' || env.ROUTER_ASSISTANT === 'dispatch'
-      const cap = env.ASSISTANT_CONTEXT_CAP !== undefined ? Number(env.ASSISTANT_CONTEXT_CAP) : dispatch ? 60_000 : 0
-      return cap > 0 ? { assistantContextCap: cap } : {}
+      const cap = Number(env.ASSISTANT_CONTEXT_CAP || 0)
+      const headroom = env.ASSISTANT_CONTEXT_HEADROOM ? Number(env.ASSISTANT_CONTEXT_HEADROOM) : dispatch ? 60_000 : 0
+      return { ...(cap > 0 ? { assistantContextCap: cap } : {}), ...(headroom > 0 ? { assistantContextHeadroom: headroom } : {}) }
     })(),
     ...(env.ROUTER_MODEL?.trim() ? { routerModel: env.ROUTER_MODEL.trim() } : {}),
     agentAddDirs: list(env.AGENT_ADD_DIRS).map((d) => expandHome(d, home)),

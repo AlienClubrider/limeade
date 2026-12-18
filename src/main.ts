@@ -542,6 +542,7 @@ const conversations = new Conversations({
   machineName: cfg.machineName,
   workerTurnTimeoutMs: cfg.workerTurnTimeoutMs,
   ...(cfg.assistantContextCap ? { assistantContextCap: cfg.assistantContextCap } : {}),
+  ...(cfg.assistantContextHeadroom ? { assistantContextHeadroom: cfg.assistantContextHeadroom } : {}),
   workersNotify: cfg.workersNotify,
   traces,
   monitorPrimer: (id): string | null => monitors.primer(id),

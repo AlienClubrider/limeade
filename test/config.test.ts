@@ -31,6 +31,17 @@ test('settings come from the environment, with ~ for home', () => {
   assert.deepEqual(c.trustedHosts, ['mac.tail1.ts.net', 'other'])
 })
 
+test('the Assistant hands off 60k past its starting size by default; a set cap or headroom wins', () => {
+  const d = hubConfig({}, HOME, APP)
+  assert.equal(d.assistantContextHeadroom, 60_000)
+  assert.equal(d.assistantContextCap, undefined)
+  const set = hubConfig({ ASSISTANT_CONTEXT_CAP: '140000', ASSISTANT_CONTEXT_HEADROOM: '80000' }, HOME, APP)
+  assert.equal(set.assistantContextCap, 140_000)
+  assert.equal(set.assistantContextHeadroom, 80_000)
+  const router = hubConfig({ ROUTER_ASSISTANT: '1' }, HOME, APP)
+  assert.equal(router.assistantContextHeadroom, undefined)
+})
+
 test('an Ollama address is cleaned up or refused', () => {
   assert.equal(ollamaUrl('localhost:11434'), 'http://localhost:11434')
   assert.equal(ollamaUrl(' http://10.0.0.5:11434/ '), 'http://10.0.0.5:11434')

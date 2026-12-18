@@ -66,6 +66,8 @@ export interface Chat {
   agent?: import('./models.ts').AgentId
   /** Whose session `claudeSession` is; none is Claude. A turn on the other agent starts a new one. */
   sessionAgent?: import('./models.ts').AgentId
+  /** The Assistant: tokens of context its session had after its first model call (its starting size). */
+  contextStart?: number
   /** Plain chats: the machine and folder it runs in (Claude models work in that folder). */
   where?: Where
   /** Local models: just chat (no agent, tools or folder), though the model could call tools. */

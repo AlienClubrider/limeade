@@ -56,7 +56,7 @@ const fakeFolders = {
   search: async () => [],
 }
 
-function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null; workersNotify?: boolean; limeadeServer?: LimeadeServerFor; handoffNote?: () => Promise<HandoffNote | null>; openItems?: () => Promise<string[]> } = {}) {
+function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngine; codexLocal?: FakeEngine; mode?: FleetMode; events?: string[]; titler?: { claude: OneShot; local: OneShot }; fleetNotes?: FleetNotes | null; workersNotify?: boolean; limeadeServer?: LimeadeServerFor; handoffNote?: () => Promise<HandoffNote | null>; openItems?: () => Promise<string[]>; assistantContextHeadroom?: number } = {}) {
   const store = new MemStore()
   const inbox = new MemInbox()
   const notices = new MemNotices()
@@ -85,6 +85,7 @@ function setup(opts: { claude?: FakeEngine; local?: FakeEngine; codex?: FakeEngi
     ...(opts.limeadeServer ? { limeadeServer: opts.limeadeServer } : {}),
     ...(opts.handoffNote ? { handoffNote: opts.handoffNote } : {}),
     ...(opts.openItems ? { openItems: opts.openItems } : {}),
+    ...(opts.assistantContextHeadroom ? { assistantContextHeadroom: opts.assistantContextHeadroom } : {}),
   })
   return { c, store, notices, claude, local, fleetState, inbox }
 }
@@ -1370,6 +1371,29 @@ test('no automatic handoff below the line, or for a worker on Codex', async () =
   await w.c.send(chat.id, 'job')
   await idle(w.c, chat.id)
   assert.equal(full.calls.length, 1)
+})
+
+test('the context headroom counts from the session\'s own starting size, not from zero', async () => {
+  // A fresh session starts at 55k (instructions and tool lists), then grows 3k a model call; a 1M window.
+  let used = 0
+  const claude = new FakeEngine(async (r) => {
+    used = r.sessionId ? used + 3_000 : 55_000
+    r.onTrace?.({ type: 'usage', at: 0, used, size: 1_000_000 })
+    used += 3_000
+    r.onTrace?.({ type: 'usage', at: 0, used, size: 1_000_000 })
+    return { text: 'ok', sessionId: 'sess-1' }
+  })
+  const { c, store } = setup({ claude, assistantContextHeadroom: 60_000 })
+  for (const m of ['a', 'b', 'c', 'd', 'e']) await c.send('assistant', m)
+  await idle(c, 'assistant')
+  // 58k, 64k, 70k, 76k, 82k: an absolute 60k cap would have handed off after the second message.
+  assert.equal(claude.calls.length, 5)
+  assert.equal(store.get('assistant')!.contextStart, 55_000)
+  assert.equal(c.get('assistant').messages.filter((m) => m.text === HANDED_OFF).length, 0)
+  // Past 55k + 60k it hands off.
+  for (let i = 0; i < 6; i++) await c.send('assistant', `more ${i}`)
+  await idle(c, 'assistant')
+  assert.equal(c.get('assistant').messages.filter((m) => m.text === HANDED_OFF).length, 1)
 })
 
 test('a failed handoff still starts a fresh session', async () => {

@@ -20,7 +20,7 @@ import type {
 import { offeredChoices } from '../ports.ts'
 import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
 import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.ts'
-import { nearlyFull } from '../domain/context-budget.ts'
+import { contextCap, nearlyFull } from '../domain/context-budget.ts'
 import type { ActivityStep } from '../domain/router-activity.ts'
 import { assistantAskedLast } from '../domain/router.ts'
 
@@ -235,8 +235,10 @@ interface Deps {
   limeadeServer?: LimeadeServerFor
   /** A worker's turn limit (longer than a chat's: a worker may work for hours); the engine's when absent. */
   workerTurnTimeoutMs?: number
-  /** A fresh Assistant session past this many tokens of context (dispatch mode: 60k, a small context answers fast). */
+  /** A fresh Assistant session past this many tokens of context; overrides the headroom. */
   assistantContextCap?: number
+  /** A fresh Assistant session this many tokens past its session's starting size (dispatch mode: 60k, a small context answers fast). */
+  assistantContextHeadroom?: number
   /** Workers' chats send notifications too; off (the default): their news goes only to the Assistant. */
   workersNotify?: boolean
   /** Insights: the Assistant's and workers' turns as traces. */
@@ -1058,6 +1060,9 @@ export class Conversations extends EventEmitter {
     // the conversation word for word before Claude Code would compact it (a summary that forgets what was said).
     const watchContext = isAssistant
     let context: { used: number; size: number } | null = null
+    // A fresh session's first model call: its starting size, which the handoff point counts from.
+    let startSize: number | null = null
+    let fresh = false
     let finished: AgentResult | null = null
     if (isAssistant) {
       // Owed work rides on every turn, whatever woke it, so an acked event can't hide it.
@@ -1121,6 +1126,7 @@ export class Conversations extends EventEmitter {
       const caller: ControlCaller | null = isAssistant ? { kind: 'assistant', slug: 'assistant' } : chat.worker ? { kind: 'worker', slug: chat.worker.slug } : chat.monitor ? { kind: 'monitor', slug: chat.monitor.id, chatId: chat.id } : null
       const controlPlane = caller ? this.d.limeadeServer?.(caller) ?? null : null
       const attempt = async (sessionId: string | null) => {
+        fresh = !sessionId
         const { recap, note } = sessionId ? { recap: '', note: null } : await carry()
         const firstPrompt = local ? prompt : recap + prompt
         return engine.run({
@@ -1142,7 +1148,7 @@ export class Conversations extends EventEmitter {
           ...(chat.worker && this.d.workerTurnTimeoutMs ? { timeoutMs: this.d.workerTurnTimeoutMs } : {}),
           signal,
           onEvent,
-          ...(watchContext ? { onTrace: (s: TraceSignal) => { if (s.type === 'usage') context = s; trace.tap?.signal(s) } } : trace.tap ? { onTrace: trace.tap.signal } : {}),
+          ...(watchContext ? { onTrace: (s: TraceSignal) => { if (s.type === 'usage') { context = s; if (fresh && startSize === null) startSize = s.used } trace.tap?.signal(s) } } : trace.tap ? { onTrace: trace.tap.signal } : {}),
           // It runs on without the hub: remember how to pick it up after a restart.
           onStart: (handle) => {
             this.kept.add(id)
@@ -1165,7 +1171,10 @@ export class Conversations extends EventEmitter {
     // Handed events it neither acked nor acted on (send, restart or stop of their worker): once more next turn.
     if (isAssistant && events.length && !this.closing) this.reshow.push(...(await this.unhandled(events).catch(() => [])))
     const full = context as { used: number; size: number } | null
-    if (watchContext && !handingOff && !this.closing && full && nearlyFull(full.used, full.size, this.d.assistantContextCap)) await this.handOff(Math.round((100 * full.used) / full.size))
+    const started = startSize as number | null
+    if (watchContext && started !== null && !this.closing) await this.save(id, (c) => ({ ...c, contextStart: started })).catch(() => undefined)
+    const cap = contextCap({ start: started ?? chat.contextStart, headroom: this.d.assistantContextHeadroom, cap: this.d.assistantContextCap })
+    if (watchContext && !handingOff && !this.closing && full && nearlyFull(full.used, full.size, cap)) await this.handOff(Math.round((100 * full.used) / full.size))
     return !!finished && !(finished as AgentResult).error
   }
 

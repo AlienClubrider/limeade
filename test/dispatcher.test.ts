@@ -144,3 +144,12 @@ test('context cap: a fresh Assistant session past the cap in tokens, whatever it
   assert.equal(nearlyFull(59_000, 1_000_000), false)
   assert.equal(nearlyFull(160_000, 200_000), true)
 })
+
+test('context cap: headroom past the session\'s starting size; a set cap wins; an unmeasured start is taken as 80k', async () => {
+  const { contextCap } = await import('../src/domain/context-budget.ts')
+  assert.equal(contextCap({ start: 55_000, headroom: 60_000 }), 115_000)
+  assert.equal(contextCap({ start: 20_000, headroom: 60_000 }), 80_000)
+  assert.equal(contextCap({ headroom: 60_000 }), 140_000)
+  assert.equal(contextCap({ start: 55_000, headroom: 60_000, cap: 140_000 }), 140_000)
+  assert.equal(contextCap({ start: 55_000 }), undefined)
+})

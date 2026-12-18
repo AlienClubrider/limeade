@@ -77,6 +77,19 @@ export function overflowOf(text: string | undefined): Overflow | null {
 /** How full the Assistant's context may get (of its window) before a fresh session takes over (below where Claude Code compacts by itself). */
 export const HANDOFF_AT = 0.75
 
+/** What a fresh Assistant session's start is taken to be when it wasn't measured (a session from before the hub counted it). */
+export const UNKNOWN_START = 80_000
+
+/**
+ * The Assistant's handoff point in tokens: a set `cap` as is, else `headroom` tokens past the size its session
+ * started at (instructions and tool lists alone can be 55k+, so a fixed small cap hands off after a message or two).
+ */
+export function contextCap(o: { start?: number | undefined; headroom?: number | undefined; cap?: number | undefined }): number | undefined {
+  if (o.cap) return o.cap
+  if (!o.headroom) return undefined
+  return (o.start && o.start > 0 ? o.start : UNKNOWN_START) + o.headroom
+}
+
 /** Whether context in use (tokens, as the engine reported it) is past HANDOFF_AT of its window, or past `cap` tokens when set. */
 export function nearlyFull(used: number, window: number, cap?: number): boolean {
   if (cap && used >= cap) return true
