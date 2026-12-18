@@ -642,6 +642,8 @@ if (workers instanceof HubWorkers) {
         if (!w) return conversations.send(chatId, text)
         // The router sends only to open workers; one closed since it looked takes nothing: the Assistant gets it.
         if (w.stopped) return conversations.routerToAssistant(text)
+        // Mid-turn on a runtime that can't take it as it runs: the turn stops and carries on with his message now.
+        if (conversations.cantSteer(chatId)) return hw.restart(w.slug, text)
         return hw.send(w.slug, text)
       },
       lastReport: async (chatId) => {

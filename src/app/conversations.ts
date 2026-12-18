@@ -875,7 +875,21 @@ export class Conversations extends EventEmitter {
 
   /** The Assistant's turn is running and takes his messages as it runs, with nothing of his waiting behind it. */
   assistantSteerable(): boolean {
-    return this.steers.has(ASSISTANT_ID) && !this.waiting(ASSISTANT_ID).length
+    return this.steerable(ASSISTANT_ID)
+  }
+
+  /** A turn is running in this chat and takes a message as it runs (nothing of his waits behind it). */
+  steerable(id: string): boolean {
+    return this.steers.has(id) && !this.waiting(id).length
+  }
+
+  /**
+   * A turn is under way in this chat (it has said or done something, so its session exists) on a runtime that can't
+   * take a message as it runs: a message would wait for its end.
+   */
+  cantSteer(id: string): boolean {
+    const live = this.live.get(id)
+    return this.running.has(id) && !this.steers.has(id) && !!live && (!!live.text.trim() || live.steps.length > 0)
   }
 
   /** The Assistant's own latest reply (its turns, not the router's lines or relayed worker replies), '' when none. */

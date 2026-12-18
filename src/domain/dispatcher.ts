@@ -1,10 +1,12 @@
 // The dispatcher (ROUTER_ASSISTANT=dispatch): one fast model call splits his message into its separate asks and
-// says where each goes: the job already on it, a new worker, a quick answer, or the Assistant (only what needs its
-// tools or what he is deciding). Limeade then runs each part itself, with no Assistant turn in between.
+// says where each goes: the job already on it (only a clear instruction for its own work, or his answer to its
+// question), a new worker, a quick answer, or the Assistant (questions, talk, feedback and what needs its tools).
+// Limeade then runs each part itself, with no Assistant turn in between.
 // Pure rules here; the hub side is app/assistant-router.ts. Design: docs/designs/dispatcher.md.
 
 import { FOR_USER } from './control-tools.ts'
 import { questionIn, titleOf, type RouterJob } from './eval-router.ts'
+import { waitingJobs } from './router.ts'
 
 /** One part of his message and where it goes. `text` is his own words for that part. */
 export type DispatchPart =
@@ -17,16 +19,16 @@ export function dispatchSystem(roles: readonly string[]): string {
   return (
     'You are the dispatcher in the user\'s one chat. He often sends several asks in one message. Split it into its separate asks and say where each goes. ' +
     'Reply with JSON only, no prose: {"parts":[{"to": <where>, "text": "<his words for this part>", "title": "<2-5 word title, new only>", "role": "<new only>"}]}. ' +
-    '"to" is one of: a job number from the list (the job already on that thing: it continues, changes, answers or asks about that job\'s work); ' +
+    '"to" is one of: a job number from the list (only a clear instruction or change for that job\'s own work, or his answer to the question it asked him); ' +
     `"new" (work no listed job is on: a new worker does it; role from: ${roles.join('; ') || 'none'}; "general" when none clearly fits); ` +
     '"answer" (a quick question answerable right now from general knowledge alone: arithmetic, a definition, a settled fact; small talk; never when it needs his files, apps, accounts, the web or anything current); ' +
-    '"assistant" (only these: a reminder, a schedule or recurring job, the backlog, stopping or restarting workers, a question or comparison across several jobs, a note or preference with nothing to do yet, or a reply to what the Assistant itself last told him: his answer, a follow-up question, a remark on it). ' +
+    '"assistant" (his Assistant, who answers him now: a question he wants answered that is not a request for work: about a job\'s progress or result ("did you publish it?", "is it done?"), about how things work, or anything else; asking for its thoughts, ideas or opinion ("any thoughts on a name?", "what do you think?"); talking or thinking out loud ("we can talk about names now, right?"); a complaint or feedback about the Assistant, the chat or how things are going ("what are you doing", "why no feedback"); a reminder, a schedule or recurring job, the backlog, stopping or restarting workers; a note or preference with nothing to do yet; or a reply to what the Assistant itself last told him). ' +
     'Rules: copy his words for each part exactly, keeping words the part needs from the rest of the message (the app, file or folder it is about). ' +
     'Most messages are one ask, however long or rambling: then reply with one part. Split only when he clearly asks for two or more different things that different workers could do. Steps of one piece of work ("do X, then test it and deploy") and his thinking out loud around one ask stay one part. ' +
-    'A job gets only more of its own work: a change to what it is making or made, his answer to its question, a question about its result. A new feature or fix on the same app or topic that it is not doing is "new". ' +
+    'A job gets only more of its own work: a clear instruction or change to what it is making or made, or his answer to its question. A question, remark or complaint goes to "assistant" even when a job on the same topic is open or working. A new feature or fix on the same app or topic that it is not doing is "new". ' +
     'Work on something a working job is doing goes to that job, even if he doesn\'t name it; a pronoun follow-up ("make it bigger") goes to the job whose reply he read last (marked). ' +
-    'A short reply while a job waits on his answer answers that job. A request for work, even phrased as "can you…?" or "have someone…", is work, not a question. ' +
-    'A question about one job\'s own progress or result goes to that job; a question about how things work, or anything that follows up what the Assistant itself last told him, goes to "assistant" even when a job\'s topic is related.'
+    'A short reply while a job waits on his answer answers that job. A request for work, even phrased as "can you…?" or "have someone…", is work, not a question; but asking whether something was done ("did you publish it?", "is it pushed yet?") is a question. ' +
+    'A message with an instruction for a job and a question is split: the instruction to the job, the question to "assistant". When unsure whether his words to a job\'s topic are an instruction for it or talk, they are "assistant".'
   )
 }
 
@@ -41,6 +43,16 @@ export function dispatchPrompt(text: string, jobs: readonly RouterJob[], assista
   })
   const said = assistantLast.replace(/\s+/g, ' ').trim().slice(0, 400)
   return [jobs.length ? 'Open jobs (last = most recently talked to):' : 'No open jobs.', ...list, ...(said ? ['', `The Assistant itself last told him: ${said}`] : []), '', `His message: ${text}`].join('\n')
+}
+
+/**
+ * He is asking, not telling: a question word first ("did you publish it", "what are you doing"), or a "?" on words that
+ * aren't a request ("any thoughts on a name?"). "Can you…?" and "have someone…" are requests for work.
+ */
+export function asks(text: string): boolean {
+  const t = text.trim().replace(/^(?:(?:so|ok|okay|and|but|also|hey|oh)[\s,]+)+/i, '')
+  if (/^(?:is|are|did|does|do you|has|have you|was|were|what|how|where|when|why|which|who)\b/i.test(t)) return true
+  return /\?\s*$/.test(t) && !/^(?:can|could|would|will|please|have|get|let'?s|make|add|fix|build|write|go)\b/i.test(t)
 }
 
 const tokens = (s: string) => (s.toLowerCase().match(/[a-z0-9]+/g) ?? [])
@@ -76,7 +88,11 @@ export function readDispatch(answer: string, text: string, jobs: readonly Router
     if (list.length === 1) words = text.trim()
     const to = p.to
     const n = typeof to === 'number' ? to : typeof to === 'string' && /^\d+$/.test(to.trim()) ? Number(to) : NaN
-    if (Number.isInteger(n) && n >= 1 && n <= jobs.length) parts.push({ to: 'job', chatId: jobs[n - 1]!.chatId, text: words })
+    // A question to a job that isn't waiting on his answer is his Assistant's to answer now, never parked on the job.
+    // (In a split message, a part that only asks is his Assistant's too, not a new worker's.)
+    if (Number.isInteger(n) && n >= 1 && n <= jobs.length && asks(words) && !waitingJobs(jobs).includes(jobs[n - 1]!)) parts.push({ to: 'assistant', text: words })
+    else if (list.length > 1 && to !== 'answer' && asks(words)) parts.push({ to: 'assistant', text: words })
+    else if (Number.isInteger(n) && n >= 1 && n <= jobs.length) parts.push({ to: 'job', chatId: jobs[n - 1]!.chatId, text: words })
     else if (to === 'answer') parts.push({ to: 'answer', text: words })
     else if (to === 'assistant') parts.push({ to: 'assistant', text: words })
     else {

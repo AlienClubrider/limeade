@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dispatchPrompt, hisWords, quotedChat, quoteIn, readDispatch, splitNote } from '../src/domain/dispatcher.ts'
+import { asks, dispatchPrompt, hisWords, quotedChat, quoteIn, readDispatch, splitNote } from '../src/domain/dispatcher.ts'
 import { AssistantRouter } from '../src/app/assistant-router.ts'
 import type { ChatState } from '../src/app/conversations.ts'
 import type { RouterJob } from '../src/domain/router.ts'
@@ -152,4 +152,36 @@ test('context cap: headroom past the session\'s starting size; a set cap wins; a
   assert.equal(contextCap({ headroom: 60_000 }), 140_000)
   assert.equal(contextCap({ start: 55_000, headroom: 60_000, cap: 140_000 }), 140_000)
   assert.equal(contextCap({ start: 55_000 }), undefined)
+})
+
+test('dispatch: a question to a job not waiting on his answer is the Assistant\'s; an instruction or his answer still goes to the job', () => {
+  const verify = [job({ chatId: 'v', title: 'Verify: ready for Java projects', busy: true })]
+  for (const m of ['did you publish to git so i can pull it and try it out?', 'what are you doin you are just rnning command but not feedback that can\'t happen eitehr']) {
+    assert.deepEqual(readDispatch(`{"parts":[{"to":1,"text":${JSON.stringify(m)}}]}`, m, verify, []), [{ to: 'assistant', text: m }], m)
+  }
+  assert.deepEqual(readDispatch('{"parts":[{"to":1,"text":"also add Gradle support"}]}', 'also add Gradle support', verify, []), [{ to: 'job', chatId: 'v', text: 'also add Gradle support' }])
+  assert.deepEqual(readDispatch('{"parts":[{"to":1,"text":"Can you also add Gradle support?"}]}', 'Can you also add Gradle support?', verify, []), [{ to: 'job', chatId: 'v', text: 'Can you also add Gradle support?' }])
+  // Its question waits on him: "what about tabs?" answers it.
+  const waiting = [job({ chatId: 'w', lastReply: 'Commas or semicolons?' })]
+  assert.equal(readDispatch('{"parts":[{"to":1,"text":"what about tabs?"}]}', 'what about tabs?', waiting, [])![0]!.to, 'job')
+})
+
+test('dispatch: in a split message a part that only asks goes to the Assistant, not a new worker; a work part stays new', () => {
+  const m = 'add Gradle support to the verify tool, also any thoughts on a name that is not taken?'
+  const parts = readDispatch('{"parts":[{"to":"new","text":"add Gradle support to the verify tool","title":"Gradle"},{"to":"new","text":"also any thoughts on a name that is not taken?","title":"Names"}]}', m, [], [])!
+  assert.deepEqual(parts.map((p) => p.to), ['new', 'assistant'])
+})
+
+test('asks: questions vs requests for work', () => {
+  for (const q of ['did you publish it?', 'but names we can talk about now right?', 'what are you doing', 'So is it pushed yet', 'any thoughts on it that are not taken?']) assert.ok(asks(q), q)
+  for (const w of ['Can you add a dark theme?', 'add a dark theme', 'have the writer draft three posts', 'Make the button red?', 'but names we can talk about now right']) assert.ok(!asks(w), w)
+})
+
+test('dispatcher: his message for a busy job goes in now, and the chat says so (never "mid-task, answers later")', async () => {
+  const h = hub('{"parts":[{"to":1,"text":"use semicolons"}]}')
+  const inner = h.router as unknown as { d: { workerChats: () => ChatState[] } }
+  ;(inner.d.workerChats()[0] as unknown as { busy: boolean }).busy = true
+  await quietly(() => h.router.handle('use semicolons'))
+  assert.deepEqual(h.sent, [{ chatId: 'c1', text: 'use semicolons' }])
+  assert.deepEqual(h.said, ['→ sent to **Contacts CSV** now.'])
 })

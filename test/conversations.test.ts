@@ -1270,6 +1270,31 @@ test('a chat-only model that cannot steer still queues, with its message shown w
   assert.deepEqual(c.get(chat.id).messages.map((m) => m.text), ['first', 'one', 'second', 'local: second'])
 })
 
+test('cantSteer: true only for a turn under way on a runtime that cannot take a message as it runs', async () => {
+  let finish!: (r: TurnResult) => void
+  let steerable = false
+  const local = new FakeEngine((r) => new Promise((resolve) => {
+    finish = resolve
+    if (steerable) r.onSteerable?.(() => new Promise(() => {}))
+    r.onEvent({ type: 'text', text: 'Working' })
+  }))
+  const { c } = setup({ local })
+  const chat = await c.create({})
+  assert.equal(c.cantSteer(chat.id), false)
+  await c.send(chat.id, 'first')
+  while (!c.cantSteer(chat.id)) await new Promise((r) => setTimeout(r, 5))
+  finish({ text: 'one', sessionId: null })
+  await idle(c, chat.id)
+  assert.equal(c.cantSteer(chat.id), false)
+  steerable = true
+  await c.send(chat.id, 'again')
+  while (!local.calls[1]) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(c.cantSteer(chat.id), false)
+  finish({ text: 'two', sessionId: null })
+  await idle(c, chat.id)
+})
+
 test('"Just chat" is kept on the chat and asks a local model for a plain chat; Claude chats ignore it', async () => {
   const { c, local, claude } = setup()
   const chat = await c.create({})

@@ -18,7 +18,7 @@ const DISPATCH_RULES = /^rule:(?:move|answers-assistant|small-talk|pasted|status
 
 interface Deps {
   workerChats: () => ChatState[]
-  /** His message into a worker's chat (steers a running turn, else queues one; a closed worker opens again). */
+  /** His message into a worker's chat at once: steers a running turn (interrupts one that can't be steered), else starts one. */
   sendTo: (chatId: string, text: string) => Promise<unknown>
   /** A worker's latest report (report, ask, done), from the hub's records. */
   lastReport?: (chatId: string) => Promise<{ at: string; state: string; text: string } | null>
@@ -357,9 +357,9 @@ export class AssistantRouter {
         case 'job': {
           to = d.route.chatId
           const target = jobs.find((j) => j.chatId === to)
-          // Never silence: a job mid-task answers only when it gets there, so he sees where his message went.
-          if (target?.busy) await this.d.say('assistant', `→ **${target.title.replace(/[`*]/g, '')}** has it; it's mid-task and answers when it gets to it.`)
+          // A job mid-task takes his message now (sendTo steers or interrupts its turn), and he sees where it went.
           await this.d.sendTo(to, text)
+          if (target?.busy) await this.d.say('assistant', `→ sent to **${target.title.replace(/[`*]/g, '')}** now.`)
           break
         }
         case 'move': {
