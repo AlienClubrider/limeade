@@ -1894,3 +1894,63 @@ test('router mode: his message answered by starting workers shows at once but st
   assert.equal(last.quiet, true)
   assert.equal(notices.items.length, 0)
 })
+
+// Reported 2026-12-18: he asked about his scratchy throat, the dispatcher answered it in the Assistant chat
+// ("Gargle warm salt water…"), and his follow-up "rest my voice?" reached the Assistant, which had never seen
+// that reply. Every reply shown in its chat reaches its session before its next input, without a turn or line of its own.
+const GARGLE = 'Gargle warm salt water, sip warm honey-lemon tea, and rest your voice.'
+const throatRouter = (c: Conversations) => (text: string) =>
+  /scratchy throat/.test(text) ? c.routerSay('assistant', GARGLE) : c.routerToAssistant(text)
+
+test('router mode: a reply the router showed mid-turn reaches the Assistant with his follow-up steered into that turn', async () => {
+  const claude = new SteerEngine()
+  const { c } = setup({ claude })
+  const routed: Promise<void>[] = []
+  c.setRouter((text) => { const p = throatRouter(c)(text); routed.push(p); return p })
+  await c.send('assistant', 'look into it: are we good to continue')
+  await turnStarted(claude)
+  await c.send('assistant', 'What can I do for my scratchy throat')
+  await Promise.all(routed)
+  const follow = await c.send('assistant', "Rest my voice i don't sing so talking in general is bad for it")
+  await Promise.all(routed)
+  assert.equal(claude.steered.length, 1)
+  const input = claude.steered[0]!.prompt
+  assert.match(input, /^Shown to the user since your last turn/)
+  assert.match(input, /- He: What can I do for my scratchy throat\n- Shown to him, by the router: Gargle warm salt water/)
+  assert.ok(input.endsWith("Rest my voice i don't sing so talking in general is bad for it"))
+  assert.equal(claude.steered[0]!.id, follow.id)
+  claude.turn.onEvent({ type: 'text', text: 'Talking less helps too.' })
+  claude.finish({ text: 'Talking less helps too.', sessionId: 's' })
+  await idle(c, 'assistant')
+  // No extra turn, and nothing shown in the chat besides what he and the router said and the one reply.
+  assert.equal(claude.calls.length, 1)
+  assert.deepEqual(c.get('assistant').messages.map((m) => m.text), [
+    'look into it: are we good to continue', 'What can I do for my scratchy throat', GARGLE,
+    "Rest my voice i don't sing so talking in general is bad for it", 'Talking less helps too.',
+  ])
+})
+
+test('router mode: replies shown between turns (the router\'s, a worker\'s) are in the next turn\'s input, once', async () => {
+  const claude = new FakeEngine(async (r) => ({ text: `ok ${r.prompt.length}`, sessionId: 's1' }))
+  const { c } = setup({ claude })
+  c.setRouter(throatRouter(c))
+  await c.send('assistant', 'So are we good to continue')
+  await new Promise((r) => setTimeout(r, 5))
+  await idle(c, 'assistant')
+  await c.send('assistant', 'What can I do for my scratchy throat')
+  await c.routerReply('Trip', 'Take the A Line to Union Station.', null, 'w1')
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal(claude.calls.length, 1)
+  await c.send('assistant', 'Rest my voice?')
+  await new Promise((r) => setTimeout(r, 5))
+  await idle(c, 'assistant')
+  assert.equal(claude.calls.length, 2)
+  const input = claude.calls[1]!.prompt
+  assert.match(input, /- He: What can I do for my scratchy throat\n- Shown to him, by the router: Gargle warm salt water.*\n- Shown to him, by a worker: \[Trip\] Take the A Line to Union Station\./)
+  assert.doesNotMatch(input, /He: So are we good/)
+  assert.ok(input.endsWith('Rest my voice?'))
+  await c.send('assistant', 'thanks')
+  await new Promise((r) => setTimeout(r, 5))
+  await idle(c, 'assistant')
+  assert.doesNotMatch(claude.calls[2]!.prompt, /Shown to the user|Gargle/)
+})

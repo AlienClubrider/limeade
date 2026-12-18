@@ -216,20 +216,6 @@ test('router: after a hub restart it still knows which jobs he talked to and wha
   }
 })
 
-test('router mode: an Assistant turn is told what was routed since its own last reply', async () => {
-  const { routedSince } = await import('../src/app/conversations.ts')
-  const m = (role: string, source: string, text: string) => ({ id: text, at: '', role, source, text }) as never
-  const text = routedSince([
-    m('user', 'chat', 'old ask'), m('assistant', 'fleet', 'Handled the stuck worker.'),
-    m('user', 'chat', 'Draft a reply to my landlord'), m('assistant', 'system', 'On it → new job **Landlord reply**.'),
-    m('event', 'fleet', 'Landlord reply · needs decision'), m('assistant', 'system', '[Landlord reply] Accept the increase?'),
-  ])
-  assert.match(text, /^Since your last turn/)
-  assert.doesNotMatch(text, /old ask|stuck worker|needs decision/)
-  assert.match(text, /- He: Draft a reply to my landlord\n- Router: On it → new job \*\*Landlord reply\*\*\.\n- Router: \[Landlord reply\] Accept the increase\?/)
-  assert.equal(routedSince([m('assistant', 'chat', 'hi')]), '')
-})
-
 test('router: a worker reply reaches the bell like the Assistant reply it replaces (its ask is a question, its done a done)', async () => {
   const replies: unknown[] = []
   const reports: Record<string, { at: string; state: string; text: string }> = { w1: { at: '2026-12-15T10:00:05Z', state: 'needs-decision', text: 'Accept the increase?' } }

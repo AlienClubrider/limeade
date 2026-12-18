@@ -23,6 +23,7 @@ import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.t
 import { contextCap, nearlyFull } from '../domain/context-budget.ts'
 import type { ActivityStep } from '../domain/router-activity.ts'
 import { assistantAskedLast } from '../domain/router.ts'
+import { toldText, untold } from '../domain/told.ts'
 
 /** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
 interface TurnTrace {
@@ -661,6 +662,11 @@ export class Conversations extends EventEmitter {
    * a turn of its own after.
    */
   private async steerIn(id: string, message: Message, files: readonly StoredAttachment[], steer: Steer, prompt = message.text) {
+    // The Assistant is told first what its chat showed him since its last input (domain/told.ts).
+    if (id === ASSISTANT_ID) {
+      const told = await this.tellAssistant(message.id)
+      if (told) prompt = `${told}\n\n${prompt}`
+    }
     const took = steer({ id: message.id, prompt, ...(files.length ? { attachments: files } : {}) })
     const live = this.live.get(id)
     let part: Message | null = null
@@ -676,7 +682,7 @@ export class Conversations extends EventEmitter {
       this.live.set(id, { ...live, messageId: part ? randomUUID() : live.messageId, text: carried, steps: [], cut })
     }
     const next = this.live.get(id)
-    message = { ...message, steered: true }
+    message = { ...message, steered: true, ...(id === ASSISTANT_ID ? { told: true as const } : {}) }
     await this.save(id, (c) => ({
       ...c,
       // (Router mode: his message is in the chat already; it moves below the reply so far.)
@@ -902,6 +908,18 @@ export class Conversations extends EventEmitter {
     void this.enqueue(ASSISTANT_ID, 'chat', prompt, [], message?.id)
   }
 
+  /**
+   * What the Assistant's chat showed him that its session hasn't seen, as a note for its next input ('' for
+   * none), and marks the chat's messages so far (with `current`, the input itself) as seen by it. Ones queued
+   * for a turn of their own stay unmarked.
+   */
+  private async tellAssistant(current?: string): Promise<string> {
+    const skip = new Set(this.waiting(ASSISTANT_ID))
+    const told = untold(this.assistant().messages, new Set([...skip, ...(current ? [current] : [])]))
+    await this.save(ASSISTANT_ID, (c) => ({ ...c, messages: c.messages.map((m) => (m.told || skip.has(m.id) ? m : { ...m, told: true as const })) }))
+    return toldText(told)
+  }
+
   /** A line from the router into the Assistant's chat. */
   async routerSay(role: Message['role'], text: string): Promise<void> {
     // The router's own lines (acks, status) never buzz: quiet, as the Assistant's role asks of such replies.
@@ -1075,10 +1093,10 @@ export class Conversations extends EventEmitter {
         if (again) prompt = `${again}\n\n${prompt}`
       }
       if (header) prompt = `${header}\n\n${prompt}`
-      // Router mode: what he said and the router answered since this session's last turn, which it never saw.
-      const before = userMessageId ? chat.messages.findIndex((m) => m.id === userMessageId) : -1
-      const routed = this.router && chat.claudeSession ? routedSince(before < 0 ? chat.messages : chat.messages.slice(0, before)) : ''
-      if (routed) prompt = `${routed}\n\n${prompt}`
+      // What his chat showed him that this session never saw (router mode: his messages sent elsewhere, the
+      // router's lines, workers' replies). A fresh session gets them in the recent messages instead.
+      const told = await this.tellAssistant(userMessageId)
+      if (told && chat.claudeSession) prompt = `${told}\n\n${prompt}`
       // A bare `fleet ack` acks only what a turn has actually been handed (written long before the agent
       // could run it).
       if (events.length) void this.d.fleet.setDelivered?.(Math.max(...events.map((e) => e.seq))).catch(() => undefined)
@@ -1623,14 +1641,3 @@ function withSession(chat: Chat, s: RunSession): Chat {
   }
 }
 
-/**
- * Router mode: the Assistant chat's messages after its last own reply (his messages and the router's lines,
- * worker replies labelled by job), for an Assistant turn whose session didn't see them. '' for none.
- */
-export function routedSince(messages: readonly Message[], max = 30): string {
-  const lastOwn = messages.findLastIndex((m) => m.role === 'assistant' && m.source !== 'system')
-  const lines = messages.slice(lastOwn + 1)
-    .filter((m) => (m.role === 'user' || (m.role === 'assistant' && m.source === 'system')) && m.text.trim())
-    .map((m) => `- ${m.role === 'user' ? 'He' : 'Router'}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 300)}`)
-  return lines.length ? `Since your last turn, in your chat (the router sent his messages straight to workers; for context, nothing to answer). He has already read these, workers' replies included: don't repeat or re-ask them; say only what's new, by your rules on when to stay quiet. While parts of your own split are still running, one short [quiet] line; once they come together, the outcome in one or two short sentences (500 characters at most), the thing made first, never the checks or how it went:\n${lines.slice(-max).join('\n')}` : ''
-}

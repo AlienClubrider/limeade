@@ -7,6 +7,7 @@
 import type { Task } from './backlog.ts'
 import type { Message } from './chat.ts'
 import type { WorkerSummary } from './workers.ts'
+import { shownBy, shownByOthers } from './told.ts'
 
 /** Characters of conversation a fresh session gets (the latest exchange is always whole, each message up to this). */
 export const CARRY_BUDGET = 24_000
@@ -56,7 +57,13 @@ function when(at: string): string {
  * push what was talked about out of the budget.
  */
 function talk(m: Message): boolean {
-  return m.role === 'user' || m.source === 'chat'
+  return m.role === 'user' || m.source === 'chat' || shownByOthers(m)
+}
+
+function speaker(m: Message, replier: string): string {
+  if (m.role === 'user') return 'User'
+  if (shownByOthers(m)) return `Said in this chat by ${shownBy(m)}, not ${replier === 'You' ? 'you' : replier}`
+  return talk(m) ? replier : `${replier}, to a hub event`
 }
 
 /**
@@ -106,10 +113,10 @@ export function carryOverText(o: CarryOver): string {
   const out: string[] = []
   if (kept.length) {
     out.push(mine
-      ? '(From Limeade: this is a new session of the same conversation. So nothing is lost, here are the most recent messages of it, copied word for word from Limeade\'s record of this chat, oldest first. "You" are your own replies, exactly as you sent them; "User" is the user. Carry on from them as if you had just said them: when the user refers to what you told them, it is here.)'
+      ? '(From Limeade: this is a new session of the same conversation. So nothing is lost, here are the most recent messages of it, copied word for word from Limeade\'s record of this chat, oldest first. "You" are your own replies, exactly as you sent them; "User" is the user; "Said in this chat by" the router or a worker are replies he was shown here that you didn\'t write, and count as what this chat told him. Carry on from them as if you had just said them: when the user refers to what you told them, it is here.)'
       : `(From Limeade: this conversation was with ${o.from} until now; you're taking over. Here are its most recent messages, copied word for word from Limeade's record of this chat, oldest first.)`)
     if (left > 0) out.push(`(${left} earlier message${left === 1 ? '' : 's'} not shown; the whole thread is in Limeade.)`)
-    for (const { m, text } of kept) out.push(`--- ${m.role === 'user' ? 'User' : talk(m) ? replier : `${replier}, to a hub event`}${when(m.at)} ---\n${text}`)
+    for (const { m, text } of kept) out.push(`--- ${speaker(m, replier)}${when(m.at)} ---\n${text}`)
     out.push('(End of the recent messages.)')
   }
   if (note) {

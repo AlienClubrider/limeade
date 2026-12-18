@@ -32,7 +32,7 @@ test('the new session is told plainly these are its own messages, then the hando
     openItems: ['job #1 running: Tunnel'],
   })
   assert.equal(t, [
-    '(From Limeade: this is a new session of the same conversation. So nothing is lost, here are the most recent messages of it, copied word for word from Limeade\'s record of this chat, oldest first. "You" are your own replies, exactly as you sent them; "User" is the user. Carry on from them as if you had just said them: when the user refers to what you told them, it is here.)',
+    '(From Limeade: this is a new session of the same conversation. So nothing is lost, here are the most recent messages of it, copied word for word from Limeade\'s record of this chat, oldest first. "You" are your own replies, exactly as you sent them; "User" is the user; "Said in this chat by" the router or a worker are replies he was shown here that you didn\'t write, and count as what this chat told him. Carry on from them as if you had just said them: when the user refers to what you told them, it is here.)',
     '--- User · 2026-12-14 15:04 UTC ---\nWhich port?',
     '--- You · 2026-12-14 15:04 UTC ---\n**TL;DR:** 8797.',
     '(End of the recent messages.)',

@@ -48,6 +48,8 @@ export interface Message {
   replyTo?: string
   /** A worker's reply relayed into the Assistant chat: that worker's chat id (a reply to it goes straight there). */
   job?: string
+  /** The Assistant chat: its session has this message (it was its input, or it was told it: domain/told.ts). */
+  told?: true
 }
 
 export interface Chat {
