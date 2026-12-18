@@ -41,8 +41,7 @@ Codex (unless you already have one), and a **designer** role for UI work (with A
 skill; it also uses [impeccable](https://impeccable.style) when installed). Pick the Assistant's model with the
 chip under the message box.
 
-Optional: add MCP servers on the **MCP** page, local models on the **Local models** page, and a Slack
-channel that mirrors the Assistant chat under Settings › Slack bridge (see the guide). For the speaker
+Optional: add MCP servers on the **MCP** page and local models on the **Local models** page. For the speaker
 button under replies to play as normal media audio (Bluetooth, the car), run `limeade voice`: it installs
 [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), a smooth offline voice (about 500 MB on disk and 600 MB of
 memory while it reads; needs `python3` and `ffmpeg`). On a small computer, `limeade voice piper` installs the

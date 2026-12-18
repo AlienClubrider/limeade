@@ -44,8 +44,6 @@ export interface Message {
   attachments?: import('./attachments.ts').Attachment[]
   /** The user's messages: sent into a running turn (steering), whose reply answers it along with what came before. */
   steered?: true
-  /** The user's messages: sent from Slack (the Slack bridge), not typed in Limeade. */
-  via?: 'slack'
   /** The user's messages in the Assistant chat: the id of the job reply he replied to. */
   replyTo?: string
   /** A worker's reply relayed into the Assistant chat: that worker's chat id (a reply to it goes straight there). */
@@ -432,7 +430,7 @@ export function readQuiet(raw: string): { text: string; quiet: boolean } {
   return { text: raw.replace(QUIET, '').trim(), quiet: QUIET.test(raw) }
 }
 
-/** A reply of exactly "[silent]" (any case): the turn is handled and nothing shows, buzzes or goes to Slack. */
+/** A reply of exactly "[silent]" (any case): the turn is handled and nothing shows or buzzes. */
 export function isSilent(raw: string): boolean {
   return /^\[silent\]$/i.test(raw.trim())
 }

@@ -1,12 +1,12 @@
 {
   "name": "limeade",
-  "version": "1.28.1",
+  "version": "1.29.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "limeade",
-      "version": "1.28.1",
+      "version": "1.29.0",
       "license": "MIT",
       "dependencies": {
         "@agentclientprotocol/claude-agent-acp": "0.107.3",

@@ -54,13 +54,6 @@ Limeade listens only on this computer. For your phone, use [Tailscale](https://t
 Settings: `~/.config/limeade/limeade.env` (then `limeade restart`); chats, workers, traces:
 `~/.local/state/limeade/`. Nothing phones home; telemetry is off in the runtimes Limeade starts.
 
-## Slack
-
-Settings › Slack bridge mirrors the Assistant chat into one Slack channel, both ways (default off). Make a
-Slack app with Socket Mode, interactivity, `message.*` events and scopes to post, react, and read history and
-files; paste its bot and app tokens, the channel id and your user id. Only your messages there count; 👀
-means it's being handled.
-
 ## Under the hood
 
 - **Control-plane MCP** (`limeade`): workers get `report`, `ask`, `done` and `brief`; the Assistant gets tools
