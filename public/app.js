@@ -453,6 +453,15 @@ function onEvent(name, d) {
   if (applyEvent(S.openChat, name, d)) streamed ? liveSoon(S.openChat) : paintConvo(S.openChat)
   // A chat's newest line and busy dot in the list.
   if (d.chatId !== 'assistant' && (name === 'message' || name === 'busy')) chatListActivity(d.chatId, name === 'busy' ? !!d.busy : null)
+  // A worker starting or finishing a turn is a worker chat going busy or idle: the workers icon follows at once
+  // (worker_start over MCP sends no `workers` event, and the idle poll is 30 s).
+  if (name === 'busy' && d.chatId !== 'assistant') loadWorkersSoon()
+}
+
+/** One workers reload for a burst of busy events. */
+function loadWorkersSoon() {
+  clearTimeout(loadWorkersSoon.timer)
+  loadWorkersSoon.timer = setTimeout(loadWorkers, 300)
 }
 
 /** Friendly model names and tool support arrive with the list: repaint what shows them. */
