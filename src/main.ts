@@ -642,9 +642,8 @@ if (workers instanceof HubWorkers) {
       sendTo: async (chatId, text) => {
         const w = conversations.workerChats().find((c) => c.id === chatId)?.worker
         if (!w) return conversations.send(chatId, text)
-        // A finished job he talks to again opens again, in the same conversation; the hub's send keeps it open
-        // (a worker the hub was about to close for a passing done stays open for his new message).
-        if (w.stopped) await conversations.setWorker(chatId, { ...w, stopped: false })
+        // The router sends only to open workers; one closed since it looked takes nothing: the Assistant gets it.
+        if (w.stopped) return conversations.routerToAssistant(text)
         return hw.send(w.slug, text)
       },
       lastReport: async (chatId) => {

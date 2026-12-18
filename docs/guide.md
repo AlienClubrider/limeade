@@ -5,8 +5,8 @@
 ## The Assistant and chats
 
 The **Assistant** page is one conversation. The **router** (Roles page) splits each message into its asks
-and sends each to the worker on it, a new worker or a quick answer, on a small model (Settings › Assistant;
-`ROUTER_MODEL` wins). Tap ↩ on a worker's reply to answer it. Questions, decisions and monitors go to the
+and sends each to the open worker on it, a new worker or a quick answer, on a small model (Settings › Assistant;
+`ROUTER_MODEL` wins). Tap ↩ on its reply to answer it. Questions, decisions and monitors go to the
 Assistant, fresh past 60k tokens. `ROUTER_ASSISTANT=1`: the old router; `0`: no router. A reply of exactly `[silent]`
 shows nowhere; `[quiet]` ones don't buzz. **Chats** are your own.
 

@@ -856,8 +856,8 @@ function reply(m) {
     // Nothing to copy or read aloud without text: no buttons and no blank space under the activity line.
     m.text ? h('div', { class: 'reply-actions' },
       h('button', { 'aria-label': 'Copy', onclick: () => navigator.clipboard?.writeText(m.text).then(() => toast('Copied')) }, svg(ICON.copy)),
-      // A worker's reply in the Assistant chat: his answer to it goes straight to that worker.
-      m.job ? h('button', { 'aria-label': 'Reply to this worker', onclick: () => replyToJob(m) }, svg(ICON.replyTo)) : null,
+      // A worker's reply in the Assistant chat: his answer to it goes straight to that worker, while it's open.
+      m.job && S.workers?.some((w) => w.chatId === m.job) ? h('button', { 'aria-label': 'Reply to this worker', onclick: () => replyToJob(m) }, svg(ICON.replyTo)) : null,
       h('button', { 'aria-label': 'Read aloud', class: speaking === m.id ? 'on' : '', onclick: () => speak(m) }, svg(speaking === m.id ? ICON.stop : ICON.speak)),
     ) : null,
   )

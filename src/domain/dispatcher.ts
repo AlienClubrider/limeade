@@ -23,19 +23,18 @@ export function dispatchSystem(roles: readonly string[]): string {
     '"assistant" (only these: a reminder, a schedule or recurring job, the backlog, stopping or restarting workers, a question or comparison across several jobs, a note or preference with nothing to do yet, or a reply to what the Assistant itself last told him: his answer, a follow-up question, a remark on it). ' +
     'Rules: copy his words for each part exactly, keeping words the part needs from the rest of the message (the app, file or folder it is about). ' +
     'Most messages are one ask, however long or rambling: then reply with one part. Split only when he clearly asks for two or more different things that different workers could do. Steps of one piece of work ("do X, then test it and deploy") and his thinking out loud around one ask stay one part. ' +
+    'A job gets only more of its own work: a change to what it is making or made, his answer to its question, a question about its result. A new feature or fix on the same app or topic that it is not doing is "new". ' +
     'Work on something a working job is doing goes to that job, even if he doesn\'t name it; a pronoun follow-up ("make it bigger") goes to the job whose reply he read last (marked). ' +
-    'A finished job gets only a fix to what it made or a question about its own result; new work on a related topic is "new". ' +
     'A short reply while a job waits on his answer answers that job. A request for work, even phrased as "can you…?" or "have someone…", is work, not a question. ' +
     'A question about one job\'s own progress or result goes to that job; a question about how things work, or anything that follows up what the Assistant itself last told him, goes to "assistant" even when a job\'s topic is related.'
   )
 }
 
 /** His message and the open jobs (numbered, most recently talked to last), for the one dispatch call. */
-export function dispatchPrompt(text: string, jobs: readonly RouterJob[], assistantLast = ''): string {
-  const newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
+export function dispatchPrompt(text: string, jobs: readonly RouterJob[], assistantLast = '', newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))): string {
   const list = jobs.map((j, i) => {
     const q = j.report?.state === 'needs-decision' ? j.report.text.replace(FOR_USER, '').trim().slice(0, 200) : questionIn(j.lastReply)
-    const state = j.busy ? ' (working)' : j.finished ? ' (finished)' : q ? ' (waiting on his answer)' : ''
+    const state = j.busy ? ' (working)' : q ? ' (waiting on his answer)' : ''
     const read = newest > 0 && j.repliedAt === newest ? ' (its reply is the last thing he read)' : ''
     const told = !q && j.lastReply.trim() ? ` — it last said: ${j.lastReply.replace(/\s+/g, ' ').trim().slice(0, 200)}` : ''
     return `${i + 1}. ${j.title}${state}${read}: he asked ${j.said.map((s) => s.replace(/\s+/g, ' ').slice(0, 240)).join(' / ')}${q ? ` — it asked him: ${q}` : told}`
@@ -77,12 +76,7 @@ export function readDispatch(answer: string, text: string, jobs: readonly Router
     if (list.length === 1) words = text.trim()
     const to = p.to
     const n = typeof to === 'number' ? to : typeof to === 'string' && /^\d+$/.test(to.trim()) ? Number(to) : NaN
-    // A finished job takes only his reply to what it last told him (its reply is the last he read); anything else the
-    // model sends to a closed job is the Assistant's to place (a misroute to an old job is worse than a slower answer).
-    const newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
-    const closed = Number.isInteger(n) && n >= 1 && n <= jobs.length && jobs[n - 1]!.finished && !(newest > 0 && jobs[n - 1]!.repliedAt === newest) && !namesItsFile(words, jobs[n - 1]!)
-    if (closed) parts.push({ to: 'assistant', text: words })
-    else if (Number.isInteger(n) && n >= 1 && n <= jobs.length) parts.push({ to: 'job', chatId: jobs[n - 1]!.chatId, text: words })
+    if (Number.isInteger(n) && n >= 1 && n <= jobs.length) parts.push({ to: 'job', chatId: jobs[n - 1]!.chatId, text: words })
     else if (to === 'answer') parts.push({ to: 'answer', text: words })
     else if (to === 'assistant') parts.push({ to: 'assistant', text: words })
     else {
@@ -99,13 +93,6 @@ export function readDispatch(answer: string, text: string, jobs: readonly Router
     else merged.push(p)
   }
   return merged
-}
-
-/** He names a file that job worked on ("in hello.txt, add…"): it is that job's work, finished or not. */
-export function namesItsFile(text: string, job: RouterJob): boolean {
-  const files = (text.match(/[\w.-]+\.[a-z]{1,5}\b/gi) ?? []).map((f) => f.toLowerCase())
-  const known = `${job.title} ${job.said.join(' ')} ${job.lastReply}`.toLowerCase()
-  return files.some((f) => known.includes(f))
 }
 
 /** A new worker's brief note when his message had other parts: the whole message, as background. */

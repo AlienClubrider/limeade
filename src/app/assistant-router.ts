@@ -8,7 +8,7 @@ import type { ChatState } from './conversations.ts'
 import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
 import { readable, withNotes } from '../domain/router-role.ts'
-import { showsToHim, linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, followUp, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
+import { showsToHim, linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
 import { routedStep, type ActivityStep } from '../domain/router-activity.ts'
 import { dispatchPrompt, dispatchSystem, quoteIn, quotedChat, readDispatch, splitNote } from '../domain/dispatcher.ts'
@@ -139,7 +139,7 @@ export class AssistantRouter {
   }
 
   async jobs(): Promise<RouterJob[]> {
-    // Finished jobs stay routable (the hub closes a worker whose done passed): "for the CSV one…" still reaches it.
+    // Finished jobs he talked to stay listed for the status answer; plan() routes his text only to running ones.
     // His own jobs first (ones he talked to), then the newest others, at most 10.
     const all = this.d.workerChats()
     const live = [...all.filter((c) => this.recent.includes(c.id)), ...all.filter((c) => !this.recent.includes(c.id) && !c.worker?.stopped)].slice(-10)
@@ -231,10 +231,6 @@ export class AssistantRouter {
     return linkPaths(text, home, folders)
   }
 
-  /** His message to a job; one the hub closed is told it's a follow-up (the hub's sendTo opens it again). */
-  private deliver(chatId: string, text: string, jobs: readonly RouterJob[]) {
-    return this.d.sendTo(chatId, jobs.find((j) => j.chatId === chatId)?.finished ? followUp(text) : text)
-  }
 
   /** The routing call, with his notes when he has some; an answer they spoil is asked again without them. `notes`: others to try instead (a replay). */
   private async route(system: string, prompt: string, notesInstead?: string): Promise<string> {
@@ -250,9 +246,9 @@ export class AssistantRouter {
    * `replay` (a routing case, docs/designs/routing-misses.md): whether the Assistant had just asked him, as it stood
    * then, and routing notes to try in place of his saved ones.
    */
-  async decide(text: string, jobs: RouterJob[], replay?: { assistantAsked: boolean; notes?: string }): Promise<RouteDecision> {
+  async decide(text: string, jobs: RouterJob[], replay?: { assistantAsked: boolean; notes?: string }, lastRead?: number): Promise<RouteDecision> {
     // No Assistant to hand to (a bare router in tests): the old job-first routing.
-    if (!this.d.toAssistant) return this.decideJobFirst(text, jobs)
+    if (!this.d.toAssistant) return this.decideJobFirst(text, jobs, lastRead)
     const ruled = routeAssistantFirst(text, jobs, replay ? replay.assistantAsked : this.d.assistantAsked?.(text) ?? false)
     if (ruled) return ruled
     // Mid-turn, the classifier's seconds could let the turn end first and his message wait for a turn of its own:
@@ -265,12 +261,12 @@ export class AssistantRouter {
   }
 
   /** Job-first routing (rules, then the classifier), kept for a router with no Assistant behind it. */
-  private async decideJobFirst(text: string, jobs: RouterJob[]): Promise<RouteDecision> {
+  private async decideJobFirst(text: string, jobs: RouterJob[], lastRead?: number): Promise<RouteDecision> {
     const ruled = routeByRules(text, jobs)
     if (ruled) return ruled
     const roles = await this.d.roles().catch(() => [])
     try {
-      const answer = await this.route(classifierSystem(roles), classifierPrompt(text, jobs))
+      const answer = await this.route(classifierSystem(roles), classifierPrompt(text, jobs, lastRead))
       const d = readDecision(answer, text, jobs, roles)
       if (d.route.kind === 'job' && isQuestion(text) && jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.busy) {
         return { route: { kind: 'status' }, reason: 'classifier:busy-question' }
@@ -292,14 +288,18 @@ export class AssistantRouter {
    * that splits it (each part his own words). `replyTo`: the job whose message he replied to or quoted (no model).
    */
   async plan(text: string, jobs: RouterJob[], replyTo?: string | null, replay?: { assistantAsked: boolean; notes?: string }): Promise<{ d: RouteDecision; text: string }[]> {
+    // A finished or stopped worker takes nothing of his, not even a reply to its message: only open ones are targets.
+    // (Which reply he read last still counts across all of them: a finished one's means no open job was "last read".)
+    const lastRead = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
+    jobs = jobs.filter((j) => !j.finished)
     const to = replyTo ?? this.quoted(text)
     if (to && jobs.some((j) => j.chatId === to)) return [{ d: { route: { kind: 'job', chatId: to }, reason: replyTo ? 'rule:reply-to' : 'rule:quote' }, text }]
-    if (!this.d.dispatch?.() || !this.d.toAssistant) return [{ d: await this.decide(text, jobs, replay), text }]
+    if (!this.d.dispatch?.() || !this.d.toAssistant) return [{ d: await this.decide(text, jobs, replay, lastRead), text }]
     const ruled = routeAssistantFirst(text, jobs, replay ? replay.assistantAsked : this.d.assistantAsked?.(text) ?? false)
     if (ruled && DISPATCH_RULES.test(ruled.reason)) return [{ d: ruled, text }]
     if (!jobs.length && !text.trim()) return [{ d: { route: { kind: 'assistant' }, reason: 'dispatch:empty' }, text }]
     const roles = await this.d.roles().catch(() => [])
-    const parts = readDispatch(await this.route(dispatchSystem(roles), dispatchPrompt(text, jobs, replay ? '' : this.d.assistantLast?.() ?? ''), replay?.notes).catch(() => ''), text, jobs, roles)
+    const parts = readDispatch(await this.route(dispatchSystem(roles), dispatchPrompt(text, jobs, replay ? '' : this.d.assistantLast?.() ?? '', lastRead), replay?.notes).catch(() => ''), text, jobs, roles)
     if (!parts) return [{ d: { route: { kind: 'assistant' }, reason: 'dispatch:unreadable' }, text }]
     const reason = parts.length > 1 ? `dispatch:split ${parts.length}` : 'dispatch'
     return parts.map((p) => ({
@@ -359,7 +359,7 @@ export class AssistantRouter {
           const target = jobs.find((j) => j.chatId === to)
           // Never silence: a job mid-task answers only when it gets there, so he sees where his message went.
           if (target?.busy) await this.d.say('assistant', `→ **${target.title.replace(/[`*]/g, '')}** has it; it's mid-task and answers when it gets to it.`)
-          await this.deliver(to, text, jobs)
+          await this.d.sendTo(to, text)
           break
         }
         case 'move': {
@@ -367,7 +367,7 @@ export class AssistantRouter {
           await this.d.say('assistant', movedLine(to, jobs))
           const moved = this.last?.text
           if (this.last?.chatId && this.last.chatId !== to) await this.d.sendTo(this.last.chatId, 'Ignore my last message: it was meant for another job.')
-          if (moved) await this.deliver(to, moved, jobs)
+          if (moved) await this.d.sendTo(to, moved)
           break
         }
         case 'new': {

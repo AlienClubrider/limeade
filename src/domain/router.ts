@@ -97,13 +97,12 @@ export function classifierSystem(roles: readonly string[]): string {
 }
 
 /** The jobs, most recently talked to last, so "it" and "that" resolve to the last one. */
-export function classifierPrompt(text: string, jobs: readonly RouterJob[]): string {
-  const newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
+export function classifierPrompt(text: string, jobs: readonly RouterJob[], newest = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))): string {
   const list = jobs.map((j, i) => {
     const q = j.report?.state === 'needs-decision' ? j.report.text.slice(0, 200) : questionIn(j.lastReply)
     const read = newest > 0 && j.repliedAt === newest ? ' (its reply is the last thing he read)' : ''
     const told = !q && j.lastReply.trim() ? ` — it last told him: ${j.lastReply.replace(/\s+/g, ' ').trim().slice(0, 240)}` : ''
-    return `${i + 1}. ${j.title}${j.busy ? ' (working)' : j.finished ? ' (finished)' : ''}${read}: ${j.said.map((s) => s.slice(0, 300)).join(' / ')}${q ? ` — it asked the user: ${q}` : told}`
+    return `${i + 1}. ${j.title}${j.busy ? ' (working)' : ''}${read}: ${j.said.map((s) => s.slice(0, 300)).join(' / ')}${q ? ` — it asked the user: ${q}` : told}`
   })
   return ['Jobs (last = most recently talked to):', ...list, '', `Message: ${text}`].join('\n')
 }
@@ -161,11 +160,6 @@ export function quickAnswerSystem(talk: string): string {
 
 /** Marks the router's own wrapping in a worker's chat, so the job list shows only his words. */
 export const BRIEF_SPLIT = /\n\n(?:Earlier in his chat he said|\(From the user,|\(A follow-up from the user|\(His whole message, for context)/
-
-/** His message to a job the hub had closed (its done passed): it opens again in the same conversation. */
-export function followUp(text: string): string {
-  return `${text}\n\n(A follow-up from the user on this job, which you had finished: do it in the same place, then report done again with proof.)`
-}
 
 export { titleOf }
 

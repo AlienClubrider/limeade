@@ -112,21 +112,21 @@ test('busy-day misroutes stay fixed: "the CSV one" is not every job with "one" i
   assert.deepEqual(routeByRules('For the landlord: yes, accept it', [...jobs, job({ chatId: 'l', title: 'Landlord reply', said: ['draft a reply to my landlord'] })])?.route, { kind: 'job', chatId: 'l' })
 })
 
-test('router: a job the hub closed (done passed) still gets its follow-up', async () => {
-  const h = fakeHub('{"job": 1}')
+test('router: a job the hub closed (done passed) gets nothing of his, not even a reply to its message', async () => {
+  let prompt = ''
+  const h = fakeHub((_s, p) => ((prompt = p), '{"new": "CSV semicolons"}'))
   await h.quiet(async () => {
     await h.router.handle('Turn contacts.json into contacts.csv')
     ;(h.chats[0]!.worker as { stopped?: boolean }).stopped = true
     await h.router.handle('For the CSV one, use semicolons')
+    await h.router.handle('use semicolons', { replyTo: 'w1' })
   })
-  assert.equal(h.sent.length, 1)
-  assert.equal(h.sent[0]!.chatId, 'w1')
-  // Told it's a follow-up to finished work, so it does it in place and reports done again.
-  assert.match(h.sent[0]!.text, /^For the CSV one, use semicolons\n\n\(A follow-up from the user on this job, which you had finished/)
-  // His words only in the job list (the classifier sees them, not the wrapping).
-  h.chats[0]!.messages.push({ id: 'f', at: '', role: 'user', source: 'chat', text: h.sent[0]!.text } as never)
-  assert.deepEqual((await h.router.jobs())[0]!.said, ['Turn contacts.json into contacts.csv', 'For the CSV one, use semicolons'])
-  assert.equal((await h.router.jobs())[0]!.finished, true)
+  // Not offered to the classifier and not sent: new workers take both.
+  assert.doesNotMatch(prompt, /contacts/i)
+  assert.equal(h.sent.length, 0)
+  assert.equal(h.chats.length, 3)
+  // Still listed (the status answer counts it).
+  assert.equal((await h.router.jobs()).find((j) => j.chatId === 'w1')!.finished, true)
 })
 
 test(`router: status reads each job's report, not its reply text; a report older than his last message is stale`, async () => {
@@ -204,7 +204,7 @@ test('router: after a hub restart it still knows which jobs he talked to and wha
       classify: async () => '{"new": "README"}',
     })
     await router.restore()
-    // The finished job he talked to is still routable, most recent last.
+    // The finished job he talked to is still listed (for status), most recent last.
     assert.deepEqual((await router.jobs()).map((j) => j.chatId), ['w1', 'w2'])
     const orig = console.log
     console.log = () => {}

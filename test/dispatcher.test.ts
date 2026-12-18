@@ -27,14 +27,6 @@ test('dispatch: one part always carries his whole message; a rewritten part in a
   assert.equal(readDispatch('{"parts":[]}', msg, two, []), null)
 })
 
-test('dispatch: a finished job gets only his reply to its last word; anything else sent there goes to the Assistant', () => {
-  const jobs = [job({ finished: true, repliedAt: 1 }), job({ chatId: 'c2', title: 'Shop logo', said: ['redo the shop logo'], finished: true, repliedAt: 2 })]
-  assert.deepEqual(readDispatch('{"parts":[{"to":1,"text":"x"}]}', 'x', jobs, []), [{ to: 'assistant', text: 'x' }])
-  assert.deepEqual(readDispatch('{"parts":[{"to":2,"text":"x"}]}', 'x', jobs, []), [{ to: 'job', chatId: 'c2', text: 'x' }])
-  // Naming a file the finished job made keeps it there.
-  assert.deepEqual(readDispatch('{"parts":[{"to":1,"text":"in contacts.csv add a header"}]}', 'in contacts.csv add a header', jobs, []), [{ to: 'job', chatId: 'c1', text: 'in contacts.csv add a header' }])
-})
-
 test('dispatch: two parts for the same job are one message to it', () => {
   const parts = readDispatch('{"parts":[{"to":2,"text":"make the logo green"},{"to":2,"text":"and bigger"}]}', 'make the logo green and bigger', two, [])
   assert.deepEqual(parts, [{ to: 'job', chatId: 'c2', text: 'make the logo green\n\nand bigger' }])
@@ -117,6 +109,32 @@ test('dispatcher: a reply to a worker message or a quote of it goes there with n
   assert.ok(h.sent.every((s) => s.chatId === 'c1'))
   await quietly(() => h.router.handle('build me a thing and another thing'))
   assert.deepEqual(h.toAssistant, ['build me a thing and another thing'])
+})
+
+test('dispatcher: a finished worker never gets his text, not even a reply to its message; a same-topic ask is new work', async () => {
+  // The model sees only open jobs: the finished CSV worker isn't in the list it numbers, so job 1 can't be it.
+  let prompt = ''
+  const h = hub('{"parts":[{"to":"new","text":"add a header row to the contacts CSV","title":"CSV header"}]}')
+  const inner = h.router as unknown as { d: { classify: (s: string, p: string) => Promise<string>; workerChats: () => ChatState[] } }
+  const classify = inner.d.classify
+  inner.d.classify = async (s, p) => ((prompt = p), classify(s, p))
+  ;(inner.d.workerChats()[0]!.worker as { stopped?: boolean }).stopped = true
+  await quietly(async () => {
+    await h.router.handle('in contacts.csv add a header row')
+    assert.doesNotMatch(prompt, /Contacts CSV/)
+    assert.equal(h.briefs.length, 1)
+    // A reply ↩ to its message or a quote of it: routed like any message, never to it.
+    await h.router.handle('add a header row', { replyTo: 'c1' })
+    await h.router.handle('> Commas or semicolons\nadd a header row')
+  })
+  assert.deepEqual(h.sent, [])
+  assert.equal(h.briefs.length, 3)
+})
+
+test('dispatch prompt: when the reply he read last is a finished job\'s, no open job is marked as read last', () => {
+  const p = dispatchPrompt('do that', [job({ repliedAt: 5 }), job({ chatId: 'c2', title: 'Shop logo', repliedAt: 3 })], '', 9)
+  assert.doesNotMatch(p, /last thing he read/)
+  assert.match(dispatchPrompt('do that', [job({ repliedAt: 5 })]), /last thing he read/)
 })
 
 test('context cap: a fresh Assistant session past the cap in tokens, whatever its window', async () => {
