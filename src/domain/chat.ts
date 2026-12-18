@@ -122,6 +122,8 @@ export interface LiveTurn {
   cut?: TurnCut
   /** Insights: the turn's trace key and start, so a hub that picks it up carries on the same trace. */
   trace?: { key: string; at: number }
+  /** The Assistant's handoff turn: nothing of it (words, steps, reply, failure) shows in the chat. */
+  hush?: true
 }
 
 /** Where a running turn's reply was split by a message he sent into it: its text length and step count. */

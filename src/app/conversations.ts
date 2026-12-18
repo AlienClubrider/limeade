@@ -111,7 +111,7 @@ export function handoffPrompt(fleet: FleetNotes | null | undefined, percent: num
   const where = fleet?.handoff ? ` and write your handoff to ${fleet.handoff}` : ''
   return `(From Limeade: your context is ${percent}% full, so a fresh session takes over after this turn. Don't start new work. ` +
     `Run the wrap-up skill to save what's worth keeping${where}, so the next session can pick up where you left off. ` +
-    'Then reply with one short line starting with [quiet].)'
+    'Then reply with exactly [silent].)'
 }
 
 /** Said in the thread when the hub started a fresh Assistant session because its context was nearly full. */
@@ -180,6 +180,8 @@ interface LiveText {
   /** Who the turn answers and its model, for the part of the reply that lands above his message. */
   source: Source
   model: string
+  /** The Assistant's handoff turn: streamed to no one, and nothing of it lands in the thread. */
+  hush?: true
 }
 
 export class HubError extends Error {
@@ -366,7 +368,7 @@ export class Conversations extends EventEmitter {
     // A monitor's thread: replies kept before tags were dropped show without them too.
     if (chat.monitor) chat = { ...chat, messages: chat.messages.map((m) => (m.role === 'assistant' ? { ...m, text: withoutRunTag(m.text) } : m)) }
     const activity = id === ASSISTANT_ID && this.routerSteps.length ? { activity: [...this.routerSteps] } : {}
-    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id) || this.starting.has(id) || (id === ASSISTANT_ID && this.routing > 0), waiting: this.waiting(id), ...(live ? { live: { ...live, steps: [...live.steps] } } : {}), ...activity }
+    return { ...this.withWhere(chat), busy: this.running.has(id) || this.queuedFor(id) || this.starting.has(id) || (id === ASSISTANT_ID && this.routing > 0), waiting: this.waiting(id), ...(live && !live.hush ? { live: { ...live, steps: [...live.steps] } } : {}), ...activity }
   }
 
   pendingApprovals(): PendingApproval[] {
@@ -1082,7 +1084,7 @@ export class Conversations extends EventEmitter {
       if (events.length) void this.d.fleet.setDelivered?.(Math.max(...events.map((e) => e.seq))).catch(() => undefined)
     }
     const trace: TurnTrace = { tap: null, key: replyId, at: this.now().getTime() }
-    await this.drive(id, chat, { replyId, source, events, model: chat.model, trace }, async (signal, onEvent) => {
+    await this.drive(id, chat, { replyId, source, events, model: chat.model, trace, ...(handingOff ? { hush: true as const } : {}) }, async (signal, onEvent) => {
       await this.markTurn(id, true)
       if (!parsed) throw new Error(`Unknown model ${chat.model}`)
       const agent: AgentId = chat.agent ?? 'claude'
@@ -1155,10 +1157,12 @@ export class Conversations extends EventEmitter {
             const live: LiveTurn = {
               engine: key, handle, replyId, source, model: chat.model, ...(events.length ? { events: [...events] } : {}),
               ...(trace.tap ? { trace: { key: trace.key, at: trace.at } } : {}),
+              ...(handingOff ? { hush: true as const } : {}),
             }
             void this.save(id, (c) => (c.turnRunning ? { ...c, liveTurn: live } : c)).catch(() => undefined)
           },
-          onSteerable: (steer) => this.steers.set(id, steer),
+          // (His message sent during the handoff waits for the fresh session rather than going into it.)
+          onSteerable: (steer) => { if (!handingOff) this.steers.set(id, steer) },
           onSteerReturned: (messageId) => void this.requeueSteered(id, messageId),
         })
       }
@@ -1186,6 +1190,11 @@ export class Conversations extends EventEmitter {
     const ok = await this.runTurn(ASSISTANT_ID, 'system', handoffPrompt(this.d.fleetNotes, percent), [], undefined, [], true)
     if (this.closing) return
     if (!ok) console.error(`assistant handoff at ${percent}% context didn't finish; starting a fresh session anyway`)
+    await this.handedOff()
+  }
+
+  /** After the handoff turn: the next turn starts a fresh session, and the thread says so once. */
+  private async handedOff(): Promise<void> {
     await this.save(ASSISTANT_ID, (c) => ({ ...c, claudeSession: null }))
     await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'system', HANDED_OFF))
   }
@@ -1206,16 +1215,18 @@ export class Conversations extends EventEmitter {
           key: live.trace.key, at: live.trace.at,
           tap: this.traceTurn(chat, { key: live.trace.key, at: live.trace.at, agent, model: parsed?.name ?? live.model, source: live.source, events: live.events ?? [], promptId: null, asked: null, sessionId, resumed: true }),
         }
-        const t = { replyId: live.replyId, source: live.source, events: live.events ?? [], model: live.model, ...(live.cut ? { cut: live.cut } : {}), ...(trace ? { trace } : {}) }
+        const t = { replyId: live.replyId, source: live.source, events: live.events ?? [], model: live.model, ...(live.cut ? { cut: live.cut } : {}), ...(trace ? { trace } : {}), ...(live.hush ? { hush: live.hush } : {}) }
         await this.drive(id, chat, t, async (signal, onEvent) => {
           const result = await engine.reattach!(live.handle, {
             prompt: '', history: [], model: parsed?.name ?? live.model, effort: chat.effort, mode: chat.mode,
             sessionId, signal, onEvent, ...(trace?.tap ? { onTrace: trace.tap.signal } : {}),
-            onSteerable: (steer) => this.steers.set(id, steer),
+            onSteerable: (steer) => { if (!live.hush) this.steers.set(id, steer) },
             onSteerReturned: (messageId) => void this.requeueSteered(id, messageId),
           })
           return result && { ...result, agent }
         })
+        // A handoff an earlier hub started: finish the swap it would have made.
+        if (live.hush && !this.closing) await this.handedOff()
       } finally {
         if (!this.queuedFor(id) && !this.kept.has(id)) this.emitBusy(id, false)
       }
@@ -1229,13 +1240,13 @@ export class Conversations extends EventEmitter {
   private async drive(
     id: string,
     chat: Chat,
-    t: { replyId: string; source: Source; events: readonly FleetEvent[]; model: string; cut?: TurnCut; trace?: TurnTrace },
+    t: { replyId: string; source: Source; events: readonly FleetEvent[]; model: string; cut?: TurnCut; trace?: TurnTrace; hush?: true },
     go: (signal: AbortSignal, onEvent: TurnRequest['onEvent']) => Promise<AgentResult | null>,
   ): Promise<void> {
     const { source } = t
     const ctl = new AbortController()
     this.running.set(id, ctl)
-    this.live.set(id, { messageId: t.replyId, text: '', steps: [], source, model: t.model, ...(t.cut ? { cut: t.cut } : {}) })
+    this.live.set(id, { messageId: t.replyId, text: '', steps: [], source, model: t.model, ...(t.cut ? { cut: t.cut } : {}), ...(t.hush ? { hush: t.hush } : {}) })
     // The reply so far (after his latest message sent into the turn, if any).
     const now = (): LiveText => this.live.get(id) ?? { messageId: t.replyId, text: '', steps: [], source, model: t.model }
     let handedOver = false
@@ -1252,6 +1263,8 @@ export class Conversations extends EventEmitter {
         handedOver = true
         return
       }
+      // The handoff turn: he never sees it, whatever it replied (even with no [silent]) or however it failed.
+      if (t.hush) return
       if (!result) {
         await this.addTurnMessage(id, this.newMessage('error', source, RESTARTED))
         return
@@ -1267,7 +1280,7 @@ export class Conversations extends EventEmitter {
       await this.land(id, chat, { ...t, replyId, steps, said, stopped: ctl.signal.aborted, cut: !!cut }, cut ? { ...result, text: said } : result)
     } catch (err) {
       ended = { error: (err as Error).message }
-      await this.addTurnMessage(id, { ...this.newMessage('error', source, `That didn't work: ${(err as Error).message}`), id: now().messageId })
+      if (!t.hush) await this.addTurnMessage(id, { ...this.newMessage('error', source, `That didn't work: ${(err as Error).message}`), id: now().messageId })
     } finally {
       this.steers.delete(id)
       if (!handedOver) t.trace?.tap?.end({ ...ended, stopped: ctl.signal.aborted, replyId: now().messageId })
@@ -1397,20 +1410,22 @@ export class Conversations extends EventEmitter {
     const live = this.live.get(chatId)
     const messageId = live?.messageId ?? ''
     const steps = live?.steps ?? []
+    // The handoff turn: kept for its own bookkeeping, streamed to no one.
+    const shown = !live?.hush
     if (e.type === 'text') {
       const at = live?.text.length ?? 0
       if (live) live.text += e.text
-      this.emit('delta', { chatId, messageId, text: e.text, at })
+      if (shown) this.emit('delta', { chatId, messageId, text: e.text, at })
     } else if (e.type === 'resumed') {
       // What came before his latest message sent into the turn is already in the thread.
       const after = afterCut(e.text, e.steps, live?.cut)
       steps.splice(0, steps.length, ...after.steps)
       if (live) live.text = after.text
-      this.emit('live', { chatId, messageId, text: after.text, steps: after.steps })
+      if (shown) this.emit('live', { chatId, messageId, text: after.text, steps: after.steps })
     } else if (e.type === 'step') {
       const step: Step = { ...e.step, at: e.step.at ?? live?.text.length ?? 0, since: e.step.since ?? this.now().toISOString() }
       steps.push(step)
-      this.emit('step', { chatId, messageId, step })
+      if (shown) this.emit('step', { chatId, messageId, step })
     } else if (e.type === 'model') {
       if (this.d.claudeVersions.get()[e.alias] !== e.modelId) void this.d.claudeVersions.set(e.alias, e.modelId)
     } else if (e.type === 'approval') {

@@ -1351,6 +1351,80 @@ test('the Assistant on Codex hands off by itself when its context is nearly full
   assert.equal(codex.calls.length, 4)
 })
 
+test('the handoff turn shows nothing in the chat, even when it replies in words; the handed-off line shows once', async () => {
+  // A model that ignores [silent]: it streams words and a tool step, then replies "Handoff saved."
+  const codex = new FakeEngine(async (r) => {
+    const handoff = r.prompt.startsWith('(From Limeade')
+    if (handoff) {
+      r.onEvent({ type: 'step', step: { tool: 'Bash', text: 'cat > ~/.claude/handoffs/assistant.md' } })
+      r.onEvent({ type: 'text', text: 'Handoff saved.' })
+    }
+    r.onTrace?.({ type: 'usage', at: 0, used: handoff ? 85_000 : 80_000, size: 100_000 })
+    return { text: handoff ? 'Handoff saved.' : 'ok', sessionId: 'thread-1' }
+  })
+  const { c, notices } = setup({ codex, codexLocal: codex })
+  await c.update('assistant', { agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  const streamed: string[] = []
+  for (const name of ['delta', 'step', 'live']) c.on(name, (e: { chatId: string }) => { if (codex.calls.length > 1) streamed.push(name) })
+  const shown: string[] = []
+  c.on('message', (e: { message: { text: string } }) => shown.push(e.message.text))
+  await c.send('assistant', 'one')
+  await idle(c, 'assistant')
+  assert.equal(codex.calls.length, 2)
+  assert.match(codex.calls[1]!.prompt, /reply with exactly \[silent\]\.\)$/)
+  assert.doesNotMatch(codex.calls[1]!.prompt, /\[quiet\]/)
+  const texts = c.get('assistant').messages.map((m) => m.text)
+  assert.ok(!texts.some((t) => /Handoff saved/.test(t)))
+  assert.ok(!c.get('assistant').messages.some((m) => m.steps?.some((s) => /handoffs/.test(s.text))))
+  assert.deepEqual(streamed, [])
+  assert.ok(!shown.some((t) => /Handoff saved/.test(t)))
+  assert.ok(!notices.items.some((n) => /Handoff saved/.test(n.body)))
+  assert.equal(texts.filter((t) => t === HANDED_OFF).length, 1)
+  assert.equal(texts.at(-1), HANDED_OFF)
+})
+
+test('a failed handoff turn says nothing in the chat but the handed-off line', async () => {
+  const codex = codexAt(() => 90_000, (r) => r.prompt.startsWith('(From Limeade'))
+  const { c, notices } = setup({ codex })
+  await c.update('assistant', { agent: 'codex', model: 'codex:gpt-6.1-sol' })
+  const was = console.error
+  console.error = () => undefined
+  try {
+    await c.send('assistant', 'one')
+    await idle(c, 'assistant')
+  } finally {
+    console.error = was
+  }
+  const after = c.get('assistant').messages.slice(c.get('assistant').messages.findIndex((m) => m.role === 'assistant') + 1)
+  assert.deepEqual(after.map((m) => m.text), [HANDED_OFF])
+  assert.ok(!notices.items.some((n) => /handoff broke/.test(n.body)))
+})
+
+test('a handoff turn that outlives a hub restart still shows nothing, and the next hub finishes the swap', async () => {
+  const { c, store } = setup()
+  await c.send('assistant', 'hi')
+  await idle(c, 'assistant')
+  // As an earlier hub left it: the handoff turn running in its keeper.
+  store.chats.set('assistant', { ...store.get('assistant')!, claudeSession: 'sess-full', turnRunning: 'x',
+    liveTurn: { engine: 'claude', handle: 'turn-9', replyId: 'r9', source: 'system', model: 'claude:opus', hush: true } })
+  const kept: TurnEngine = {
+    run: async () => ({ text: '', sessionId: null }),
+    reattach: async (_h, r) => { r.onEvent({ type: 'text', text: 'Handoff saved.' }); return { text: 'Handoff saved.', sessionId: 'sess-full' } },
+  }
+  const notices = new MemNotices()
+  const c2 = hubWith(store, kept, notices)
+  const streamed: string[] = []
+  for (const name of ['delta', 'step', 'live']) c2.on(name, () => streamed.push(name))
+  await new Promise((r) => setTimeout(r, 20))
+  await idle(c2, 'assistant')
+  const texts = c2.get('assistant').messages.map((m) => m.text)
+  assert.ok(!texts.some((t) => /Handoff saved/.test(t)))
+  assert.deepEqual(streamed, [])
+  assert.equal(notices.items.length, 0)
+  assert.equal(texts.filter((t) => t === HANDED_OFF).length, 1)
+  assert.equal(c2.get('assistant').claudeSession, null)
+})
+
 test('no automatic handoff below the line, or for a worker on Codex', async () => {
   const claude = new FakeEngine(async (r) => {
     r.onTrace?.({ type: 'usage', at: 0, used: 74_000, size: 100_000 })
