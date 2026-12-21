@@ -22,7 +22,7 @@ import type { TraceCollector, TurnStart, TurnTap } from './trace-collector.ts'
 import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.ts'
 import { contextCap, nearlyFull } from '../domain/context-budget.ts'
 import type { ActivityStep } from '../domain/router-activity.ts'
-import { assistantAskedLast } from '../domain/router.ts'
+import { assistantAskedLast, assistantTalkingLast } from '../domain/router.ts'
 import { toldText, untold } from '../domain/told.ts'
 
 /** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
@@ -901,6 +901,16 @@ export class Conversations extends EventEmitter {
   assistantAskedLast(text: string): boolean {
     const asked = new Set((this.d.inbox?.all() ?? []).filter((i) => (i.kind === 'question' || i.kind === 'look') && i.messageId).map((i) => i.messageId!))
     return assistantAskedLast(this.assistant().messages, text, (id) => asked.has(id))
+  }
+
+  /** Router mode: he is talking with the Assistant (its own reply is the last thing in his chat, minutes ago). */
+  assistantTalkingLast(text: string): boolean {
+    return assistantTalkingLast(this.assistant().messages, text, this.now().getTime())
+  }
+
+  /** Router mode: a worker's note meant for the Assistant ("I've asked the Assistant…"), held from his chat: an Assistant turn. */
+  async workerNote(job: string, text: string): Promise<void> {
+    void this.enqueue(ASSISTANT_ID, 'chat', `(For you, not from him and not shown to him: the worker "${job}" says this to you. Answer it with your worker tools; reply exactly [silent] unless he must act.)\n\n${text}`, [])
   }
 
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */

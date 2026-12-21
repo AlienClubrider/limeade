@@ -8,7 +8,7 @@ import type { ChatState } from './conversations.ts'
 import type { Message } from '../domain/chat.ts'
 import type { StartWorker } from '../ports.ts'
 import { readable, withNotes } from '../domain/router-role.ts'
-import { showsToHim, linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
+import { followUpToAssistant, showsToHim, linkPaths, pathsIn, isQuestion, opensAnswerPrompt, readAssistantFirst, routeAssistantFirst, movedLine, NEEDS_WORK, quickAnswerSystem, alreadyAnsweredPrompt, answerPrompt, readAlreadyAnswered, BRIEF_SPLIT, shortAnswer, talkRules, waitingJobs, classifierPrompt, classifierSystem, readDecision, routeByRules, titleOf, type RouteDecision, type RouterJob } from '../domain/router.ts'
 import { labelled, statusText } from '../domain/eval-router.ts'
 import { routedStep, type ActivityStep } from '../domain/router-activity.ts'
 import { dispatchPrompt, dispatchSystem, quoteIn, quotedChat, readDispatch, splitNote } from '../domain/dispatcher.ts'
@@ -31,6 +31,10 @@ interface Deps {
   toAssistant?: (text: string, note?: string, routerMs?: number) => Promise<void>
   /** His message answers the Assistant's own latest question (no job asked him since): it goes to the Assistant. */
   assistantAsked?: (text: string) => boolean
+  /** He is talking with the Assistant: its own reply is the last thing in his chat, from the last few minutes. */
+  assistantTalking?: (text: string) => boolean
+  /** A worker's note meant for the Assistant (not shown to him), as an Assistant turn. */
+  workerNote?: (job: string, text: string) => Promise<void>
   /** The Assistant's turn is running and takes messages as it runs: what isn't clearly a job's goes into it at once. */
   assistantSteerable?: () => boolean
   /** The files in a folder (null: not a folder), so a relayed reply can link each file. */
@@ -287,7 +291,13 @@ export class AssistantRouter {
    * Where his message goes, as parts: one in router mode; in dispatch mode the cheap rules, else one dispatch call
    * that splits it (each part his own words). `replyTo`: the job whose message he replied to or quoted (no model).
    */
-  async plan(text: string, jobs: RouterJob[], replyTo?: string | null, replay?: { assistantAsked: boolean; notes?: string }): Promise<{ d: RouteDecision; text: string }[]> {
+  async plan(text: string, jobs: RouterJob[], replyTo?: string | null, replay?: { assistantAsked: boolean; assistantTalking?: boolean; notes?: string }): Promise<{ d: RouteDecision; text: string }[]> {
+    // A quick question right after the Assistant spoke follows up that talk: the Assistant takes it, with the thread.
+    const talking = replay ? replay.assistantTalking ?? false : this.d.assistantTalking?.(text) ?? false
+    return (await this.parts(text, jobs, replyTo, replay)).map((p) => ({ ...p, d: followUpToAssistant(p.d, talking) }))
+  }
+
+  private async parts(text: string, jobs: RouterJob[], replyTo?: string | null, replay?: { assistantAsked: boolean; notes?: string }): Promise<{ d: RouteDecision; text: string }[]> {
     // A finished or stopped worker takes nothing of his, not even a reply to its message: only open ones are targets.
     // (Which reply he read last still counts across all of them: a finished one's means no open job was "last read".)
     const lastRead = Math.max(0, ...jobs.map((j) => j.repliedAt ?? 0))
@@ -434,8 +444,10 @@ export class AssistantRouter {
     const fresh = r && !(Date.parse(r.at) + 1000 < Date.parse(chat.messages.filter((m) => m.role === 'user').at(-1)?.at ?? ''))
     // A job the Assistant started talks to the Assistant: only its result, a failure or block, or an ask marked
     // for him reaches his chat. Its questions to the Assistant and progress lines wake the Assistant instead.
-    if (!showsToHim(this.ownJob(chat), fresh ? r : null)) {
+    if (!showsToHim(this.ownJob(chat), fresh ? r : null, message.text)) {
       await this.log({ at: new Date().toISOString(), text: message.text.slice(0, 200), route: 'held', to: chat.id, role: null, reason: `router:for-assistant${fresh ? ` (${r.state})` : ''}`, ms: 0 })
+      // His own job's news never wakes the Assistant (he sees it): one held as a note for the Assistant goes to it here.
+      if (this.ownJob(chat)) await this.d.workerNote?.(chat.title, message.text)
       return
     }
     // A question his own words to this job already answer ("I'm away, approve it for me if…"): answered for him, as

@@ -674,8 +674,8 @@ test('assistant-first: an answer to the Assistant\'s own question stays with it,
     job({ chatId: 'qr', title: 'Dice & Deck: QR on printables', busy: true, said: ['Dev request: Dice & Deck printables lead back to the app. Each PDF already ends with "Made by The Printing Pixel". There is no QR code.'] }),
     job({ chatId: 'speed', title: 'Limeade: delegation speed', busy: true, said: ['time each step of a delegation'] }),
   ]
-  // Before the fix: "For the printing, …" named the printables job.
-  assert.deepEqual(routeAssistantFirst(answer, jobs)?.route, { kind: 'job', chatId: 'qr' })
+  // Even without that question, "For the printing, …" names no job: "printing" is only in its brief, not its title (2026-12-21).
+  assert.notEqual(routeAssistantFirst(answer, jobs)?.route.kind, 'job')
   const chat = [msg('user', 'chat', 'What was the message from Christie\'s?'), msg('event', 'fleet', 'Marketing make the calls: done'), asked, msg('user', 'chat', answer)]
   assert.equal(assistantAskedLast(chat, answer), true)
   assert.deepEqual(routeAssistantFirst(answer, jobs, true), { route: { kind: 'assistant' }, reason: 'rule:answers-assistant' })

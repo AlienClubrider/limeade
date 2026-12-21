@@ -659,6 +659,8 @@ if (workers instanceof HubWorkers) {
       toAssistant: (text, note, routerMs) => conversations.routerToAssistant(text, note, routerMs),
       assistantSteerable: () => conversations.assistantSteerable(),
       assistantAsked: (text) => conversations.assistantAskedLast(text),
+      assistantTalking: (text) => conversations.assistantTalkingLast(text),
+      workerNote: (job, text) => conversations.workerNote(job, text),
       home: homedir(),
       listFolder: async (p) => {
         const { readdir, stat } = await import('node:fs/promises')
@@ -682,10 +684,10 @@ if (workers instanceof HubWorkers) {
     const workerChat = (slug: string) => conversations.workerChats().find((c) => c.worker!.slug === slug)
     await router.restore()
     replayRoute = async (c, notes) => {
-      if (c.kind === 'relay') return showsToHim(c.relay?.ownJob ?? false, c.relay?.report ?? null) ? 'user' : 'assistant'
+      if (c.kind === 'relay') return showsToHim(c.relay?.ownJob ?? false, c.relay?.report ?? null, c.message) ? 'user' : 'assistant'
       const jobs = c.jobs.map((j) => ({ chatId: j.id, title: j.title, said: j.said, busy: false, lastReply: j.lastReply, repliedAt: j.repliedAt, ...(j.finished ? { finished: true } : {}), ...(j.assistantJob ? { assistantJob: true } : {}) }))
       // In dispatch mode a message may split: each part's place, joined with " + ".
-      const parts = await router.plan(c.message, jobs, null, { assistantAsked: c.assistantAsked, ...(notes !== undefined ? { notes: cleanNotes(notes) } : {}) })
+      const parts = await router.plan(c.message, jobs, null, { assistantAsked: c.assistantAsked, assistantTalking: c.assistantTalking ?? false, ...(notes !== undefined ? { notes: cleanNotes(notes) } : {}) })
       return parts.map(({ d }) => d.route.kind === 'job' || d.route.kind === 'move' ? `job:${jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.title ?? '?'}` : d.route.kind).join(' + ')
     }
     conversations.setRouter((text, replyTo) => router.handle(text, { replyTo }), (e) => {

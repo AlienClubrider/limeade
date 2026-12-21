@@ -6,7 +6,7 @@
 import { FOR_USER, isForUser } from './control-tools.ts'
 import { endsWithQuestion } from './inbox.ts'
 import type { Message } from './chat.ts'
-import { asksHim, jobNamed, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
+import { asksHim, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
 
 export type { Route, RouterJob }
 
@@ -27,6 +27,22 @@ const NAMED_JOB = /^\s*(?:the\s+)?(.{2,60}?)\s+job\s*[:\-–]\s+\S/i
 
 /** Words that name nothing: "the CSV one" names the CSV job, not every job with "one" in it. */
 const STOP = /\b(?:one|job|thing|that|this|the|for|work|task)\b/gi
+
+const titleWords = (s: string) => new Set(s.toLowerCase().replace(STOP, ' ').match(/[a-z0-9]{3,}/g) ?? [])
+
+/**
+ * The job he names ("for the CSV job: …", "tell contacts to …"): only by its title, never a word from its brief,
+ * and only a distinctive match: at least half the words he used are in that one job's title, and no other job's
+ * title matches as well. "For the printing, no." names no job just because a brief mentions The Printing Pixel.
+ */
+export function jobTitled(name: string, jobs: readonly RouterJob[]): RouterJob | null {
+  const want = titleWords(name)
+  if (!want.size) return null
+  const scored = jobs.map((j) => ({ j, n: [...titleWords(j.title)].filter((w) => want.has(w)).length })).sort((a, b) => b.n - a.n)
+  const [best, next] = scored
+  if (!best || best.n * 2 < want.size || best.n === 0 || (next && next.n === best.n)) return null
+  return best.j
+}
 
 /** What only the Assistant can do (its tools): monitors and reminders, the backlog, stopping or restarting workers. */
 const ASSISTANT = /\b(?:remind me|every (?:morning|day|evening|night|week|weekday|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|day|evening|week)|let me know when|watch for|(?:the|my|to the|on the) backlog|monitors?\b(?= (?:that|to|for|which))|(?:stop|restart|cancel|kill) (?:the |that |this |all (?:the )?)?(?:[\w-]+ )?(?:workers?|jobs?)\b|nothing (?:for you )?to do (?:yet|for now|right now)|no action needed)/i
@@ -67,7 +83,7 @@ export function routeByRules(text: string, jobs: readonly RouterJob[]): RouteDec
   if (META.test(text.replace(/`[^`]*`/g, ' ').replace(/\S*[\/\\]\S*/g, ' '))) return { route: { kind: 'assistant' }, reason: 'rule:meta' }
   const m = NAMED.exec(text) ?? NAMED_JOB.exec(text)
   if (m && jobs.length) {
-    const j = jobNamed(m[1]!.replace(STOP, ' '), jobs)
+    const j = jobTitled(m[1]!, jobs)
     if (j) return { route: { kind: 'job', chatId: j.chatId }, reason: `rule:named "${m[1]!.trim()}"` }
   }
   const r = ruleRoute(text, jobs)
@@ -207,13 +223,24 @@ export function waitingJobs(jobs: readonly RouterJob[]): RouterJob[] {
   return jobs.filter((j) => !j.busy && asksHim(j) && (j.report?.state === 'needs-decision' || (!j.report && !!questionIn(j.lastReply))))
 }
 
+/** A worker's reply that talks about the Assistant as the one it asked or waits on: a note for the Assistant, not him. */
+const ABOUT_ASSISTANT = /\b(?:(?<!\b(?:you|he|she|they)\s+)(?:asked|told|messaged|pinged|checked with)|(?:asking|waiting (?:on|for)|wait(?:ing)? for an answer from|(?:a )?question (?:for|to))|(?:until|once|when) (?:i hear back from|i get an answer from))\s+(?:the |my |your )?assistant\b|\bthe assistant'?s (?:answer|reply|go-ahead|decision)\b/i
+
+export function forTheAssistant(reply: string): boolean {
+  return ABOUT_ASSISTANT.test(reply)
+}
+
 /**
  * Does a worker's reply go into his chat? His own jobs (the router started them on his words): always, he is
  * talking to them. A job the Assistant started: only a failure or block
  * he must know, or an ask marked for him; its questions to the Assistant, progress and waiting lines never
  * (the Assistant gets those as fleet events). `report`: its report made this turn, or null.
  */
-export function showsToHim(ownJob: boolean, report: { state: string; text: string } | null): boolean {
+export function showsToHim(ownJob: boolean, report: { state: string; text: string } | null, reply = ''): boolean {
+  // A note about the Assistant ("I've asked the Assistant…, I'll wait"), from any job, is the Assistant's; a result,
+  // failure, block or ask marked for him that comes with it still shows as below.
+  const final = !!report && (['done', 'failed', 'blocked'].includes(report.state) || (report.state === 'needs-decision' && isForUser(report.text)))
+  if (!final && forTheAssistant(reply)) return false
   if (ownJob) return true
   if (!report) return false
   if (report.state === 'needs-decision') return report.text.startsWith(FOR_USER)
@@ -253,7 +280,7 @@ export function routeAssistantFirst(text: string, jobs: readonly RouterJob[], as
     const r = ruleRoute(text, jobs)
     if (r?.kind === 'move') return { route: r, reason: 'rule:move' }
     const t = TELL.exec(text)
-    const j = t && jobNamed(t[1]!.replace(STOP, ' '), jobs)
+    const j = t && jobTitled(t[1]!, jobs)
     if (j) return { route: { kind: 'job', chatId: j.chatId }, reason: `rule:named "${t[1]!.trim()}"` }
     return { route: { kind: 'assistant' }, reason: 'rule:answers-assistant' }
   }
@@ -265,7 +292,7 @@ export function routeAssistantFirst(text: string, jobs: readonly RouterJob[], as
   if (r?.kind === 'status' || r?.kind === 'move') return { route: r, reason: r.kind === 'status' ? 'rule:status' : 'rule:move' }
   const m = TELL.exec(text) ?? NAMED.exec(text) ?? NAMED_JOB.exec(text)
   if (m && jobs.length) {
-    const j = jobNamed(m[1]!.replace(STOP, ' '), jobs)
+    const j = jobTitled(m[1]!, jobs)
     if (j) return { route: { kind: 'job', chatId: j.chatId }, reason: `rule:named "${m[1]!.trim()}"` }
   }
   // About Limeade, the router, this chat or the workers, or said to the Assistant itself ("you run the auth login",
@@ -304,6 +331,38 @@ export function assistantAskedLast(messages: readonly Message[], text: string, a
     return asks
   }
   return false
+}
+
+/** How long after the Assistant's own reply his next message still counts as part of that conversation. */
+export const TALKING_MS = 10 * 60_000
+
+/**
+ * Is he talking with the Assistant: is its own reply (a real turn, not a router line or a job's relayed reply)
+ * the last thing in his chat before his new message (`text`), from the last `TALKING_MS`? Events don't count.
+ */
+export function assistantTalkingLast(messages: readonly Pick<Message, 'role' | 'source' | 'text' | 'at'>[], text: string, now: number): boolean {
+  let skipped = false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    if (m.role === 'event') continue
+    if (m.role === 'user') {
+      if (!skipped && m.text.trim() === text.trim()) { skipped = true; continue }
+      return false
+    }
+    if (m.role !== 'assistant') continue
+    return m.source !== 'system' && now - (Date.parse(m.at) || 0) <= TALKING_MS
+  }
+  return false
+}
+
+/**
+ * A quick question right after the Assistant spoke is a follow-up to that conversation ("a good board feet angle"
+ * after talking snowboards): the Assistant answers it with the thread, never the context-free quick answer.
+ * Small talk ("thanks") is still answered at once.
+ */
+export function followUpToAssistant(d: RouteDecision, talking: boolean): RouteDecision {
+  if (!talking || d.route.kind !== 'answer' || d.reason === 'rule:small-talk') return d
+  return { route: { kind: 'assistant' }, reason: `${d.reason}:follow-up` }
 }
 
 /** Assistant-first: does his message answer a waiting job's question, ask for new work, or (anything else) go to the Assistant? */

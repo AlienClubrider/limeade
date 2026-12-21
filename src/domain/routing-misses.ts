@@ -3,7 +3,7 @@
 // a routing case (the eval task format, kept private in the hub's state). Pure rules: the signals, the record,
 // the case, and how a replayed decision is scored.
 
-import { BRIEF_SPLIT, assistantAskedLast } from './router.ts'
+import { BRIEF_SPLIT, assistantAskedLast, assistantTalkingLast } from './router.ts'
 import type { Message } from './chat.ts'
 import type { EvalTask } from './evals.ts'
 
@@ -34,8 +34,8 @@ export interface ChatFile {
   messages: ChatMsg[]
 }
 
-export type Signal = 'moved' | 'not-for-you' | 'worker-asks' | 'resent' | 'wrong-chat'
-export const SIGNALS: readonly Signal[] = ['moved', 'not-for-you', 'worker-asks', 'resent', 'wrong-chat']
+export type Signal = 'moved' | 'not-for-you' | 'worker-asks' | 'resent' | 'wrong-chat' | 'corrected'
+export const SIGNALS: readonly Signal[] = ['moved', 'not-for-you', 'worker-asks', 'resent', 'wrong-chat', 'corrected']
 
 /**
  * Where a message went or should go: the Assistant, a new job, the router's own answer or status line, a job by
@@ -71,6 +71,8 @@ export interface Miss {
   jobs: JobThen[]
   /** The Assistant had just asked him something (its answer goes to it). */
   assistantAsked: boolean
+  /** He was talking with the Assistant (its own reply was the last thing in his chat, minutes before). */
+  assistantTalking?: boolean
   /** Relays: whose job it was and the report it came with. */
   relay?: { job: string; ownJob: boolean; report: { state: string; text: string } | null }
 }
@@ -86,6 +88,8 @@ const MEANT_FOR = /\b(?:(?:looks|seems|was|is|were) (?:it |this |that )?(?:meant
 const NAMES_ASSISTANT = /(?:meant|intended) for (?:the |your )?assistant|for the assistant\b/i
 /** He wonders whether a line in his chat was for him at all. */
 const NOT_MINE = /\b(?:(?:is|was) (?:that|this)(?: \w+)? (?:meant )?for me\b|(?:don'?t|do not) know (?:if|whether) (?:that'?s|that is|this is|it'?s|it is) (?:meant )?for me|why (?:is |am i )?(?:that|this)(?: \w+)? (?:being )?(?:told|shown|sent) to me)/i
+/** The Assistant saying the router's quick answer before it was wrong ("The earlier answer was wrong: it took…"). */
+const CORRECTED = /\b(?:the|that|my) (?:earlier|previous|last|first|quick) answer (?:was|is) (?:wrong|off|mistaken|about something else)\b|\bignore (?:the|that|my) (?:earlier|previous|last|quick) answer\b/i
 /** The Assistant telling him a line he saw wasn't his. */
 const NOT_YOURS = /\b(?:that|this) (?:message|text|line|one) (?:wasn'?t|was not|isn'?t|is not) (?:meant )?for you\b/i
 
@@ -152,6 +156,11 @@ export function findMisses(log: readonly LogLine[], chats: readonly ChatFile[], 
     const msgs = assistant.messages.filter((m) => ms(m.at) <= t + 2000) as unknown as Message[]
     return assistantAskedLast(msgs, text)
   }
+  const talking = (t: number, text: string) => {
+    if (!assistant) return false
+    const msgs = assistant.messages.filter((m) => ms(m.at) <= t + 2000) as unknown as Message[]
+    return assistantTalkingLast(msgs, text, t)
+  }
   /** His whole message from his chat (the log keeps 600 characters). */
   const fullText = (l: LogLine) => assistant?.messages.find((m) => m.role === 'user' && Math.abs(ms(m.at) - ms(l.at)) < 60_000 && m.text.startsWith(l.text.slice(0, 200)))?.text ?? l.text
   const add = (l: LogLine, signal: Signal, shouldGo: Place, evidence: string, seenAt: number) => {
@@ -159,7 +168,7 @@ export function findMisses(log: readonly LogLine[], chats: readonly ChatFile[], 
     if (out.has(at)) return
     out.set(at, {
       at, signal, kind: 'route', message: fullText(l), wentTo: placeOf(l, chats), shouldGo, rule: l.reason, evidence: short(evidence), seenAt,
-      jobs: jobsAt(at, chats, l.jobs), assistantAsked: asked(at, l.text),
+      jobs: jobsAt(at, chats, l.jobs), assistantAsked: asked(at, l.text), ...(talking(at, fullText(l)) ? { assistantTalking: true } : {}),
     })
   }
   /** The decision on his message just before line i (not a move or status). */
@@ -207,6 +216,13 @@ export function findMisses(log: readonly LogLine[], chats: readonly ChatFile[], 
       const line = decisions.find((l) => l.to === c.id && l.route === 'job' && Math.abs(ms(l.at) - ms(his.at)) < 5000 && his.text.startsWith(l.text.slice(0, 100)))
       if (line) add(line, 'worker-asks', NAMES_ASSISTANT.test(m.text) ? 'assistant' : 'unknown', m.text, ms(m.at))
     })
+  }
+
+  // The Assistant correcting the router's quick answer: that question was the Assistant's (it needed the thread).
+  for (const m of assistant?.messages ?? []) {
+    if (m.role !== 'assistant' || m.source === 'system' || !CORRECTED.test(m.text)) continue
+    const line = [...decisions].reverse().find((l) => l.route === 'answer' && ms(l.at) <= ms(m.at) && ms(m.at) - ms(l.at) <= WINDOW)
+    if (line) add(line, 'corrected', 'assistant', m.text, ms(m.at))
   }
 
   // A worker's reply shown in his chat that wasn't for him.
@@ -285,6 +301,8 @@ export interface RoutingReplay {
   message: string
   jobs: JobThen[]
   assistantAsked: boolean
+  /** He was talking with the Assistant then (older cases: false). */
+  assistantTalking?: boolean
   wentTo: Place
   /** Where it must go; null: only "not where it went". */
   shouldGo: Place | null
@@ -308,7 +326,7 @@ export function caseFor(m: Miss): RoutingCase {
     steps,
     capMin: 15,
     checks: [{ name: 'Routed right', modes: ['assistant'], routed }],
-    routing: { kind: m.kind, at: new Date(m.at).toISOString(), signal: m.signal, message: m.message, jobs: m.jobs, assistantAsked: m.assistantAsked, wentTo: m.wentTo, shouldGo, ...(m.relay ? { relay: m.relay } : {}) },
+    routing: { kind: m.kind, at: new Date(m.at).toISOString(), signal: m.signal, message: m.message, jobs: m.jobs, assistantAsked: m.assistantAsked, ...(m.assistantTalking ? { assistantTalking: true } : {}), wentTo: m.wentTo, shouldGo, ...(m.relay ? { relay: m.relay } : {}) },
   } as RoutingCase
 }
 
