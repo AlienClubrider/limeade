@@ -15,7 +15,18 @@ export type DispatchPart =
   | { to: 'answer'; text: string }
   | { to: 'assistant'; text: string }
 
-export function dispatchSystem(roles: readonly string[]): string {
+/** Words of keeping things rather than doing them ("this is info for later", "jot these down", "not starting them yet"). */
+const MAYBE_LATER = /\b(?:(?:this|these|those|them|it|info|information|notes|ideas) for later|as (?:just )?(?:an? )?(?:information|info|notes?|reference)|remember (?:this|these|those|them|it)|(?:write|written|note|jot)(?: (?:this|these|those|them|it|all))? down|jot|hang on to|hold off|park|fyi|not (?:start|do)ing|not something to|(?:don['’]?t|do not) (?:start|do|build|begin|work|want)\b[^.!?\n]{0,40}\byet)\b/i
+
+/**
+ * Told only about a message with such words: in every prompt it moved unrelated messages (about 142 of 176 labelled
+ * ones right instead of 151, 2026-12-24). The plain wordings never get here (`savesForLater`).
+ */
+const LATER_NOTE =
+  'First decide whether he is asking for work now or only wants things kept for later ("keep this as info for now", "save this for later", "not starting these yet"). If he wants a list kept, the whole message is one part to "assistant", which saves it, even when each item reads like work: no item on it is "new" or a job\'s. If he asks for work now and only leaves some of it for later ("just add the button for now, the rest another day"), route it as usual. '
+
+/** `text`: his message, for what is only said when its words call for it. */
+export function dispatchSystem(roles: readonly string[], text = ''): string {
   return (
     'You are the dispatcher in the user\'s one chat. He often sends several asks in one message. Split it into its separate asks and say where each goes. ' +
     'Reply with JSON only, no prose: {"parts":[{"to": <where>, "text": "<his words for this part>", "title": "<2-5 word title, new only>", "role": "<new only>"}]}. ' +
@@ -29,6 +40,7 @@ export function dispatchSystem(roles: readonly string[]): string {
     'Work on something a working job is doing goes to that job, even if he doesn\'t name it; a pronoun follow-up ("make it bigger") goes to the job whose reply he read last (marked). ' +
     'A short reply while a job waits on his answer answers that job. A request for work, even phrased as "can you…?" or "have someone…", is work, not a question; but asking whether something was done ("did you publish it?", "is it pushed yet?") is a question. ' +
     'A question about what the Assistant or this chat said or did before ("did you give…", "did you send…", "last time", "what you told me", "you said…", "did you get my message") is one part to "assistant", with its topic words ("also for the new UI, did you describe every page last time?" is all one question): never split its topic off as new work. ' +
+    (MAYBE_LATER.test(text) ? LATER_NOTE : '') +
     'A message with an instruction for a job and a question is split: the instruction to the job, the question to "assistant". When unsure whether his words to a job\'s topic are an instruction for it or talk, they are "assistant".'
   )
 }

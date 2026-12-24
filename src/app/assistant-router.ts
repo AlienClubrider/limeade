@@ -14,7 +14,7 @@ import { routedStep, type ActivityStep } from '../domain/router-activity.ts'
 import { dispatchPrompt, dispatchSystem, quoteIn, quotedChat, readDispatch, splitNote } from '../domain/dispatcher.ts'
 
 /** In dispatch mode, the rules that still answer without a model call ("for the X job: …" may have other parts: the model's). */
-const DISPATCH_RULES = /^rule:(?:move|answers-assistant|about-chat|small-talk|pasted|status)\b/
+const DISPATCH_RULES = /^rule:(?:move|answers-assistant|save-for-later|about-chat|small-talk|pasted|status)\b/
 
 interface Deps {
   workerChats: () => ChatState[]
@@ -312,7 +312,7 @@ export class AssistantRouter {
     if (ruled && DISPATCH_RULES.test(ruled.reason)) return [{ d: ruled, text }]
     if (!jobs.length && !text.trim()) return [{ d: { route: { kind: 'assistant' }, reason: 'dispatch:empty' }, text }]
     const roles = await this.d.roles().catch(() => [])
-    const parts = readDispatch(await this.route(dispatchSystem(roles), dispatchPrompt(text, jobs, replay ? '' : this.d.assistantLast?.() ?? '', lastRead), replay?.notes).catch(() => ''), text, jobs, roles)
+    const parts = readDispatch(await this.route(dispatchSystem(roles, text), dispatchPrompt(text, jobs, replay ? '' : this.d.assistantLast?.() ?? '', lastRead), replay?.notes).catch(() => ''), text, jobs, roles)
     if (!parts) return [{ d: { route: { kind: 'assistant' }, reason: 'dispatch:unreadable' }, text }]
     const reason = parts.length > 1 ? `dispatch:split ${parts.length}` : 'dispatch'
     return parts.map((p) => ({

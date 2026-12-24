@@ -12,6 +12,7 @@ export const ROUTER_ROLE = {
 /** What it does, in plain words: the rules (no model) first, then the model's pick. */
 export const ROUTER_RULES: readonly string[] = [
   'Small talk ("hi", "thanks") is answered at once.',
+  'A message that says to keep or save it for later ("save this for later", "don\'t start this yet") goes to the Assistant, and nothing starts.',
   'A pasted code or key goes to the job that just asked for it.',
   '"What\'s running?" is answered at once from the jobs\' reports.',
   'Naming a job ("for the CSV job: …", "tell contacts to …") sends the message to that job.',

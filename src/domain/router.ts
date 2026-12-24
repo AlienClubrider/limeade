@@ -281,6 +281,23 @@ export function aboutThisChat(text: string): boolean {
   return isQuestion(t) || (/\b(?:did|have|had) you\b/i.test(t) && !WORK.test(t))
 }
 
+const LEAD = String.raw`^(?:(?:ok|okay|so|and|also|but|please|just|for now|can you|could you)[,\s]+)*`
+const THIS = String.raw`(?:all (?:of )?)?(?:this|these|that|those|it|everything)(?: (?:all|idea|ideas|info|information|link|links|list|plan|message|note|notes))?`
+const SAVE = new RegExp(String.raw`${LEAD}(?:keep|save|note|jot|write|park|hold|remember|store)(?: down)? ${THIS}(?: down)? (?:as (?:just )?(?:an? )?(?:information|info|note|notes|reference|idea|ideas)|for (?:later|another day|reference|future reference))\b`, 'i')
+const NOT_YET = new RegExp(String.raw`${LEAD}(?:don'?t|do not) (?:start|do|act on|work on|begin) (?:on )?(?:any(?:thing)?(?: (?:of|on|in))? ?)?(?:${THIS} )?(?:yet|for now)\b`, 'i')
+
+/**
+ * He says to keep the message itself for later ("hold this as a note for now", "save this for later",
+ * "don't start any of this yet"), as its first or last sentence: the Assistant saves it and nothing starts, however
+ * much of the rest reads like work (2026-12-24: a plan under such a first line started three workers). Only "this /
+ * these / it", never a named thing: "put the logo on the backlog for later, and fix the upload" is the dispatcher's
+ * to split.
+ */
+export function savesForLater(text: string): boolean {
+  const said = text.replace(/’/g, "'").split(/(?<=[.!?;])\s+|\n+/).map((t) => t.trim()).filter(Boolean)
+  return [said[0], said.at(-1)].some((t) => !!t && (SAVE.test(t) || NOT_YET.test(t)))
+}
+
 /** "tell the CSV job to …", "ask contacts whether …": he names the job and hands it the message. */
 const TELL = /^\s*(?:tell|ask)\s+(?:the\s+)?(.{2,60}?)(?:\s+(?:job|worker|one))?\s+(?:to|that|whether|if|:)\s+\S/i
 
@@ -305,6 +322,9 @@ export function routeAssistantFirst(text: string, jobs: readonly RouterJob[], as
     return { route: { kind: 'assistant' }, reason: 'rule:answers-assistant' }
   }
   if (SMALL_TALK.test(text) && !waiting.length) return { route: { kind: 'answer' }, reason: 'rule:small-talk' }
+  // "Keep this for later": saved by the Assistant, nothing started. (A few words while a job waits on his answer may
+  // be that answer, "keep it for later": the model's.)
+  if (savesForLater(text) && !(waiting.length && shortAnswer(text))) return { route: { kind: 'assistant' }, reason: 'rule:save-for-later' }
   // "did you give…/last time/you said": about this chat's own past, which only the Assistant has (before the status
   // rule, which reads "did you…" as a jobs question, and before the dispatcher, which split its topic off as new work).
   if (aboutThisChat(text) && !TELL.test(text)) return { route: { kind: 'assistant' }, reason: 'rule:about-chat' }
