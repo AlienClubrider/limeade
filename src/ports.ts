@@ -411,6 +411,11 @@ export interface LiteLlmModelsFile {
   restart(): Promise<void>
 }
 
+/** The Claude models Claude Code itself offers (its model choices); throws when it can't say. */
+export interface ClaudeModelSource {
+  list(): Promise<import('./domain/models.ts').ClaudeModel[]>
+}
+
 /** Whether an agent is installed on this box and signed in; asked often, so cheap. */
 export interface AgentSetup {
   status(): Promise<import('./domain/models.ts').AgentStatus>

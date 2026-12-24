@@ -35,7 +35,8 @@ A worker is a **role** + a **runtime** + a **model**, fixed for the whole job.
 - **Role**: a `.md` file (**Roles** page): who the worker is and how it works. Limeade ships a
   **designer** (Opus); delete its first comment line to keep your edits.
 - **Runtime**: what runs it: Claude Code, Codex, or any agent that speaks ACP.
-- **Model**: `claude:opus`, a Codex model, `local:<name>` (Ollama) or `agent:<runtime>:<model>`.
+- **Model**: `claude:opus`, a Codex model, `local:<name>` (Ollama) or `agent:<runtime>:<model>`. Claude's models
+  are the ones your Claude Code lists, so new ones show once you update it.
 
 A role can list its combos in order; the first is the default, never quietly switched.
 Ask the Assistant, or `limeade roles`.

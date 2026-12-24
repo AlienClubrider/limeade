@@ -58,17 +58,67 @@ export interface ModelGroup {
   models: ModelOption[]
 }
 
+/** A Claude model the picker offers: `alias` is what the CLI's --model takes (an alias or a full id). */
+export interface ClaudeModel {
+  alias: string
+  label: string
+  hint: string
+  /** Claude Code listed it itself, so its label is current (not the version an alias pointed at once). */
+  listed?: true
+}
+
 /**
- * `alias` is what the CLI's --model takes. Fable goes by full id: the CLI's "fable" alias is Fable 5.1. `label` is
- * the version the alias pointed at when checked (2026-12-11); the version the CLI last reported wins over it.
+ * The fallback list, used until Claude Code says which models it has (and when it can't). Labels are the
+ * versions the aliases pointed at when checked (2026-12-23). Full ids pin a version: chats and monitors that
+ * saved one keep it, so the list keeps it too.
  */
-export const CLAUDE_MODELS: readonly { alias: string; label: string; hint: string }[] = [
-  { alias: 'opus', label: 'Opus 5.5', hint: 'Strong all-rounder, the default' },
+export const CLAUDE_MODELS: readonly ClaudeModel[] = [
+  { alias: 'opus', label: 'Opus 5.6', hint: 'Strong all-rounder, the default' },
   { alias: 'claude-fable-5-2', label: 'Fable 5.2', hint: 'Most capable: hardest problems, long multi-step work' },
   { alias: 'claude-fable-5', label: 'Fable 5', hint: 'Previous top model, deep reasoning' },
-  { alias: 'sonnet', label: 'Sonnet 5.5', hint: 'Fast everyday work and coding' },
+  { alias: 'sonnet', label: 'Sonnet 5.6', hint: 'Fast everyday work and coding' },
   { alias: 'haiku', label: 'Haiku 5.5', hint: 'Quickest and lightest, simple tasks' },
 ]
+
+const pinned = (m: ClaudeModel) => /^claude-/.test(m.alias)
+const family = (m: ClaudeModel) => m.label.split(' ')[0]
+
+/**
+ * The picker's Claude models from the ones Claude Code lists: its own, in its order, except that a model the
+ * fallback pins by full id keeps that id (saved chats name it); then the fallback's other pinned models, each
+ * after its family. Nothing listed: the fallback.
+ */
+export function mergeClaudeModels(listed: readonly ClaudeModel[] | null, fallback: readonly ClaudeModel[] = CLAUDE_MODELS): ClaudeModel[] {
+  if (!listed?.length) return [...fallback]
+  const out: ClaudeModel[] = listed.map((m) => {
+    const pin = fallback.find((f) => pinned(f) && f.label === m.label)
+    return { ...(pin ? { ...m, alias: pin.alias } : m), listed: true }
+  })
+  for (const f of fallback.filter(pinned)) {
+    if (out.some((m) => m.alias === f.alias)) continue
+    let at = -1
+    out.forEach((m, i) => { if (family(m) === family(f)) at = i })
+    out.splice(at < 0 ? out.length : at + 1, 0, f)
+  }
+  return out
+}
+
+let claudeList: readonly ClaudeModel[] = CLAUDE_MODELS
+
+/** The Claude models the picker offers now: Claude Code's own once read (app/claude-models.ts), else the fallback. */
+export function claudeModels(): readonly ClaudeModel[] {
+  return claudeList
+}
+
+/** Takes the list Claude Code gave (null: it couldn't say, keep what there is). */
+export function useClaudeModels(listed: readonly ClaudeModel[] | null): void {
+  if (listed?.length) claudeList = mergeClaudeModels(listed)
+}
+
+/** A Claude model id the hub runs: on the list now, or on the fallback (so saved chats keep working). */
+function knownClaude(name: string): boolean {
+  return claudeList.some((c) => c.alias === name) || CLAUDE_MODELS.some((c) => c.alias === name)
+}
 
 /** Codex's models (ids as Codex 0.177 lists them), the default first. They need Codex signed in to OpenAI. */
 export const CODEX_MODELS: readonly { id: string; label: string; hint: string }[] = [
@@ -88,7 +138,7 @@ export function parseModelId(id: string): { engine: Engine; name: string; agent?
   if (reg) return { engine: 'agent', name: reg[2]!, agent: reg[1]! }
   const m = /^(claude|local|codex):(.+)$/.exec(id)
   if (!m) return null
-  if (m[1] === 'claude' && !CLAUDE_MODELS.some((c) => c.alias === m[2])) return null
+  if (m[1] === 'claude' && !knownClaude(m[2]!)) return null
   if (m[1] === 'codex' && !CODEX_MODELS.some((c) => c.id === m[2])) return null
   return { engine: m[1] as Engine, name: m[2]! }
 }
@@ -127,7 +177,8 @@ export function claudeLabel(modelId: string): string | null {
 }
 
 /**
- * Claude group, labelled with the versions the CLI last reported (alias -> model id). Offline (shown, not
+ * Claude group: Claude Code's own list, else the fallback labelled with the versions the CLI last reported
+ * (alias -> model id). Offline (shown, not
  * pickable) while Claude Code isn't installed or signed in, when the hub knows.
  */
 export function claudeGroup(seen: Readonly<Record<string, string>>, status?: AgentStatus): ModelGroup {
@@ -141,9 +192,9 @@ export function claudeGroup(seen: Readonly<Record<string, string>>, status?: Age
     title,
     engine: 'claude',
     online: !status || (status.installed && status.signedIn),
-    models: CLAUDE_MODELS.map((c) => ({
+    models: claudeList.map((c) => ({
       id: `claude:${c.alias}`,
-      label: (seen[c.alias] && claudeLabel(seen[c.alias]!)) || c.label,
+      label: (!c.listed && seen[c.alias] && claudeLabel(seen[c.alias]!)) || c.label,
       hint: c.hint,
       efforts: true,
     })),

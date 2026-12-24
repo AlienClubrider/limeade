@@ -3,7 +3,7 @@
 // read and answered on the Chat page. Workers report with the bundled `fleet status`; the hub turns what
 // needs the Assistant into fleet events, the same lines fleet-watch writes on a server with the scripts.
 
-import { CLAUDE_MODELS, CODEX_MODELS, agentLabel, localLabel, parseModelId } from '../domain/models.ts'
+import { CLAUDE_MODELS, CODEX_MODELS, claudeModels, agentLabel, localLabel, parseModelId } from '../domain/models.ts'
 import { agentOf, jobFor, latestOf, sortWorkers, type StatusLine, type WorkerDetail, type WorkerState, type WorkerSummary } from '../domain/workers.ts'
 import { STUCK_MS, endReason, noReportText, progressStep, reportsToAssistant, withOrigin, workerSlug, type Progress } from '../domain/fleet.ts'
 import { NUDGE, REPORT_NUDGE, nudgeDue, owedFor, owedItems, owedLine, reminderDue, type OwedItem, type OwedWorker } from '../domain/owed.ts'
@@ -550,7 +550,7 @@ function lastReply(chat: Chat): string {
 function modelName(chat: Chat): string {
   const p = parseModelId(chat.model)
   if (!p) return chat.model
-  if (p.engine === 'claude') return CLAUDE_MODELS.find((m) => m.alias === p.name)?.label ?? p.name
+  if (p.engine === 'claude') return (claudeModels().find((m) => m.alias === p.name) ?? CLAUDE_MODELS.find((m) => m.alias === p.name))?.label ?? p.name
   if (p.engine === 'codex') return CODEX_MODELS.find((m) => m.id === p.name)?.label ?? p.name
   return localLabel(p.name)
 }

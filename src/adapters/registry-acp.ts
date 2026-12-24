@@ -247,9 +247,11 @@ export async function probeAcp(o: {
   bin: string; args: readonly string[]; env: NodeJS.ProcessEnv; dir: string; timeoutMs?: number; prompt?: boolean; sessionMeta?: unknown
   /** Its steering protocol: negotiated (initialize conditions, then its opt-in) on the test's session. */
   steering?: SteeringProtocol | null
-}): Promise<{ ok: boolean; steps: ProbeStep[]; discovered: Discovered | null }> {
+}): Promise<{ ok: boolean; steps: ProbeStep[]; discovered: Discovered | null; opened?: any }> {
   const steps: ProbeStep[] = []
   let discovered: Discovered | null = null
+  // session/new's own answer, for callers that read more of it than `discovered` keeps.
+  let session: any = null
   const cwd = join(o.dir, `probe-${randomUUID()}`)
   mkdirSync(cwd, { recursive: true, mode: 0o700 })
   let t = Date.now()
@@ -325,6 +327,7 @@ export async function probeAcp(o: {
       step('session', false, /auth/i.test(m) ? `it needs signing in first: ${m}` : `couldn't open a session: ${m}`)
       throw null
     }
+    session = opened
     discovered = { ...discoveredFrom(init, opened), at: new Date().toISOString() }
     const settings = discovered.configOptions?.length ? `; its settings: ${discovered.configOptions.map((c) => c.id).join(', ')}` : ''
     step('session', true, `opened a session${discovered.modes?.length ? `; its modes: ${discovered.modes.join(', ')}` : '; no modes'}${settings}`)
@@ -359,7 +362,7 @@ export async function probeAcp(o: {
     }, 3_000).unref()
     rmSync(cwd, { recursive: true, force: true })
   }
-  return { ok: steps.every((s) => s.ok), steps, discovered }
+  return { ok: steps.every((s) => s.ok), steps, discovered, ...(session ? { opened: session } : {}) }
 }
 
 function lastLine(s: string): string {

@@ -64,11 +64,11 @@ test('models: ids, labels and groups', () => {
   const g = claudeGroup({ opus: 'claude-opus-5-5' })
   assert.equal(g.models[0]!.label, 'Opus 5.5')
   assert.deepEqual(g.models.map((m) => m.id), ['claude:opus', 'claude:claude-fable-5-2', 'claude:claude-fable-5', 'claude:sonnet', 'claude:haiku'])
-  assert.deepEqual(g.models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Fable 5', 'Sonnet 5.5', 'Haiku 5.5'])
+  assert.deepEqual(g.models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Fable 5', 'Sonnet 5.6', 'Haiku 5.5'])
   assert.ok(g.models.every((m) => m.efforts))
   // Never a bare family, even before the CLI has said which version an alias is; what it says wins.
-  assert.deepEqual(claudeGroup({}).models.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Fable 5', 'Sonnet 5.5', 'Haiku 5.5'])
-  assert.equal(claudeGroup({ sonnet: 'claude-sonnet-5-6' }).models[3]!.label, 'Sonnet 5.6')
+  assert.deepEqual(claudeGroup({}).models.map((m) => m.label), ['Opus 5.6', 'Fable 5.2', 'Fable 5', 'Sonnet 5.6', 'Haiku 5.5'])
+  assert.equal(claudeGroup({ sonnet: 'claude-sonnet-5-7' }).models[3]!.label, 'Sonnet 5.7')
   const groups = localGroups([
     { name: 'a', machine: 'GPU', hint: '', online: true, tools: true },
     { name: 'b', machine: 'Mac', hint: '', online: false, tools: false },

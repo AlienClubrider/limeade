@@ -22,6 +22,8 @@ import { CodexAcp, codexAdapterEntry, codexModels, codexWindows } from './adapte
 import { CodexExec } from './adapters/codex-exec.ts'
 import { AgentDefinitionFiles, AgentPlugins, DiscoveryFiles } from './adapters/agent-definitions.ts'
 import { RegistryAcp, probeAcp, registryHandlePrefix } from './adapters/registry-acp.ts'
+import { AcpClaudeModels } from './adapters/claude-models.ts'
+import { ClaudeModelList } from './app/claude-models.ts'
 import { AgentRegistry } from './app/agent-registry.ts'
 import { AgentMcp } from './app/agent-mcp.ts'
 import { checkMcpServer } from './adapters/mcp-check.ts'
@@ -320,6 +322,15 @@ const localWithTools = new ChosenEngine({ cli: localCli, acp: new ClaudeAcp({ ..
 // which it reaches on the Ollama machine directly. Shows in the agent picker when the Codex CLI is installed.
 const codexSetup = new AgentCli({ agent: 'codex', find: () => findAgentBin(codexBin, agentsPrefix), prefix: agentsPrefix, env: () => ({ ...process.env, ...codexEnv }) })
 const claudeSetup = new AgentCli({ agent: 'claude', find: () => findAgentBin(claudeBin, agentsPrefix), prefix: agentsPrefix, env: () => ({ ...process.env, ...claudeEnv }) })
+// The picker's Claude models come from Claude Code itself (a throwaway ACP session lists them), so a new model
+// shows without a Limeade update; the built-in list stands in until then or when it can't say.
+new ClaudeModelList({
+  source: new AcpClaudeModels(() => probeAcp({
+    bin: process.execPath, args: [adapterEntry()], dir: join(stateDir, 'claude-models'),
+    env: { ...process.env, ...claudeAcpEnv, CLAUDE_CODE_EXECUTABLE: findAgentBin(claudeBin, agentsPrefix) ?? claudeBin },
+  })),
+  log: (line) => console.log(line),
+}).start()
 // Claude's long-lived token for background runs (monitors), in one private file other apps can load too.
 const claudeToken = new ClaudeTokenFile(cfg.claudeTokenFile)
 const agents = new Agents({
