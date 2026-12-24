@@ -14,7 +14,7 @@ import { routedStep, type ActivityStep } from '../domain/router-activity.ts'
 import { dispatchPrompt, dispatchSystem, quoteIn, quotedChat, readDispatch, splitNote } from '../domain/dispatcher.ts'
 
 /** In dispatch mode, the rules that still answer without a model call ("for the X job: …" may have other parts: the model's). */
-const DISPATCH_RULES = /^rule:(?:move|answers-assistant|small-talk|pasted|status)\b/
+const DISPATCH_RULES = /^rule:(?:move|answers-assistant|about-chat|small-talk|pasted|status)\b/
 
 interface Deps {
   workerChats: () => ChatState[]
@@ -70,11 +70,14 @@ export interface Earlier {
 }
 
 /** The user's words as the worker's brief: the job happens where he said, as he said. */
-export function briefFor(text: string, earlier: readonly Earlier[] = [], talk = ''): string {
+export function briefFor(text: string, earlier: readonly Earlier[] = [], talk = '', assistantSaid = ''): string {
   // Each earlier message is another job's work: background only, or the new worker redoes it (busy-day round 1).
   const line = (e: Earlier) => `- ${e.text.slice(0, 600)}${e.job ? ` (given to the job "${e.job}"; not yours to do)` : ''}`
   const bg = earlier.length ? `\n\nEarlier in his chat he said (background only: other jobs handle those requests, so don't do their work; use only facts or preferences that matter to this job):\n${earlier.map(line).join('\n')}` : ''
-  return `${text}${bg}\n\n${BRIEF_NOTE} sent straight to you. You are the worker on this job: where he says "have a worker" or "check its work yourself", that's you, so do all of it yourself, not through subagents. Work in the folder he names, on its current branch, not a new worktree or branch, unless he asks. Your reply shows to him as is, in his Assistant's chat, which is the only chat he reads: never point him to another chat or page to see your work. Link each file you made as [name](/full/path/to/file), one link per file, never a bare folder or a ~ path.)${talk ? `\n\nWrite every reply to him by his Assistant's rules for talking to him below. They override any reporting or reply style in your own role (which still governs the work). Their length limits are hard limits: check your reply against them before you send it${/\[quiet\]/i.test(talk) ? ', and start any reply that only acknowledges or reports progress with [quiet]' : ''}:\n${talk}` : ''}`
+  // Its last reply, so a worker can tell a question about what it said from a request for new work (2026-12-24).
+  const said = assistantSaid.replace(/\s+/g, ' ').trim()
+  const last = said ? `\n\nHis Assistant last told him (background only, so you can tell whether he is asking about that rather than asking for new work):\n> ${said.length > 400 ? `${said.slice(0, 400)}…` : said}` : ''
+  return `${text}${bg}${last}\n\n${BRIEF_NOTE} sent straight to you. You are the worker on this job: where he says "have a worker" or "check its work yourself", that's you, so do all of it yourself, not through subagents. Work in the folder he names, on its current branch, not a new worktree or branch, unless he asks. Your reply shows to him as is, in his Assistant's chat, which is the only chat he reads: never point him to another chat or page to see your work. Link each file you made as [name](/full/path/to/file), one link per file, never a bare folder or a ~ path.)${talk ? `\n\nWrite every reply to him by his Assistant's rules for talking to him below. They override any reporting or reply style in your own role (which still governs the work). Their length limits are hard limits: check your reply against them before you send it${/\[quiet\]/i.test(talk) ? ', and start any reply that only acknowledges or reports progress with [quiet]' : ''}:\n${talk}` : ''}`
 }
 
 /** What a model said, when a local model wraps it in JSON ({"response": …}, an API body): the text, or '' if none. */
@@ -428,7 +431,7 @@ export class AssistantRouter {
     if (d.route.kind !== 'new') return null
     const title = (id: string | null) => this.d.workerChats().find((c) => c.id === id)?.title ?? null
     const earlier = this.earlier.map((e) => ({ text: e.text, job: title(e.chatId) }))
-    const w = await this.d.startWorker({ persona: d.role ?? '-', title: d.route.title, folder: this.d.folder(), brief: briefFor(text + note, earlier, await this.talk()), orNoRole: true, pickedBy: 'router' } as StartWorker)
+    const w = await this.d.startWorker({ persona: d.role ?? '-', title: d.route.title, folder: this.d.folder(), brief: briefFor(text + note, earlier, await this.talk(), this.d.assistantLast?.() ?? ''), orNoRole: true, pickedBy: 'router' } as StartWorker)
     return w.chatId ?? this.d.workerChats().find((c) => c.worker?.slug === w.slug)?.id ?? null
   }
 

@@ -175,7 +175,7 @@ export function quickAnswerSystem(talk: string): string {
 }
 
 /** Marks the router's own wrapping in a worker's chat, so the job list shows only his words. */
-export const BRIEF_SPLIT = /\n\n(?:Earlier in his chat he said|\(From the user,|\(A follow-up from the user|\(His whole message, for context)/
+export const BRIEF_SPLIT = /\n\n(?:Earlier in his chat he said|His Assistant last told him|\(From the user,|\(A follow-up from the user|\(His whole message, for context)/
 
 export { titleOf }
 
@@ -261,6 +261,26 @@ const PLANNED = /\b(?:in parallel|at the same time|simultaneously|side by side|s
 /** Said to the Assistant itself: "you run the auth login", "also you need to check…", "your…". */
 const TO_YOU = /^\s*(?:(?:ok|okay|so|also|and|but|again|well)[,]?\s+)*(?:you|you're|youre|your|yours)\b/i
 
+/**
+ * He asks about what this chat (the Assistant) said or did before: "did you give a description of every page last
+ * time?", "you said…", "did you get my message?". Only the Assistant knows; never new work, even with a job's topic
+ * in it (2026-12-24: "also for a new ui for this limeade did you give…" started a designer). A question only, except
+ * "you said / told me" and "what you said", which point back at the Assistant's own words whatever follows.
+ */
+const ABOUT_CHAT_ASK = /\b(?:did|have|had) you (?:already |ever |actually |just )?(?:give|given|gave|send|sent|tell|told|say|said|show|shown|showed|share|shared|write|written|wrote|describe|described|explain|explained|mention|mentioned|list|listed|include|included|get|got|receive|received|read|see|seen|answer|answered|reply|replied|respond|responded|cover|covered)\b|\blast time\b/i
+const ABOUT_CHAT = /\b(?:what|like|as) you (?:said|told me|wrote|sent|gave me|showed me|described|explained|mentioned)\b|\byou (?:said|told me|mentioned)\b|\bdid you get my (?:message|text|note|last)\b/i
+
+/**
+ * A question (or a pointer back) about what this chat said or did: the Assistant's to answer. "did you …" counts
+ * without a "?" (he often leaves it off); "last time" only in a question ("build it like last time" is work).
+ */
+export function aboutThisChat(text: string): boolean {
+  const t = text.replace(/`[^`]*`/g, ' ')
+  if (ABOUT_CHAT.test(t)) return true
+  if (!ABOUT_CHAT_ASK.test(t)) return false
+  return isQuestion(t) || (/\b(?:did|have|had) you\b/i.test(t) && !WORK.test(t))
+}
+
 /** "tell the CSV job to …", "ask contacts whether …": he names the job and hands it the message. */
 const TELL = /^\s*(?:tell|ask)\s+(?:the\s+)?(.{2,60}?)(?:\s+(?:job|worker|one))?\s+(?:to|that|whether|if|:)\s+\S/i
 
@@ -285,6 +305,9 @@ export function routeAssistantFirst(text: string, jobs: readonly RouterJob[], as
     return { route: { kind: 'assistant' }, reason: 'rule:answers-assistant' }
   }
   if (SMALL_TALK.test(text) && !waiting.length) return { route: { kind: 'answer' }, reason: 'rule:small-talk' }
+  // "did you give…/last time/you said": about this chat's own past, which only the Assistant has (before the status
+  // rule, which reads "did you…" as a jobs question, and before the dispatcher, which split its topic off as new work).
+  if (aboutThisChat(text) && !TELL.test(text)) return { route: { kind: 'assistant' }, reason: 'rule:about-chat' }
   if (PASTED.test(text) && !/^\d{1,6}$/.test(text.trim()) && /[a-z]/i.test(text) && /\d/.test(text)) return pastedTo(jobs)
   const r = ruleRoute(text, jobs)
   // "What's running?" is answered at once in the Assistant's chat from the jobs' reports (worded by its role);

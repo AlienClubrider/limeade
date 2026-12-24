@@ -28,6 +28,7 @@ export function dispatchSystem(roles: readonly string[]): string {
     'A job gets only more of its own work: a clear instruction or change to what it is making or made, or his answer to its question. A question, remark or complaint goes to "assistant" even when a job on the same topic is open or working. A new feature or fix on the same app or topic that it is not doing is "new". ' +
     'Work on something a working job is doing goes to that job, even if he doesn\'t name it; a pronoun follow-up ("make it bigger") goes to the job whose reply he read last (marked). ' +
     'A short reply while a job waits on his answer answers that job. A request for work, even phrased as "can you…?" or "have someone…", is work, not a question; but asking whether something was done ("did you publish it?", "is it pushed yet?") is a question. ' +
+    'A question about what the Assistant or this chat said or did before ("did you give…", "did you send…", "last time", "what you told me", "you said…", "did you get my message") is one part to "assistant", with its topic words ("also for the new UI, did you describe every page last time?" is all one question): never split its topic off as new work. ' +
     'A message with an instruction for a job and a question is split: the instruction to the job, the question to "assistant". When unsure whether his words to a job\'s topic are an instruction for it or talk, they are "assistant".'
   )
 }
