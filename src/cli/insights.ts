@@ -38,7 +38,7 @@ Checks, the judge and scores (rules over finished worker jobs; a model's score; 
   limeade insights routing-misses [--since 14d] [--json] tag routing misses now (the hub also does every 10 min):
       the "routing" view and Routing board; each miss's case is in the hub's state (limeade evals routing)
   limeade insights routing-notes [set <file>]            the router's notes (Roles › Router), or replace them from a file
-A check: {"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}
+A check: {"name":"Never pushes","about":"<what it checks and what failing means>","severity":"minor"|"look","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}
 A query: {"from":"jobs","measures":["count","p50:durationMs"],"by":"role","since":"7d"}`
 
 export class UsageError extends Error {}
@@ -278,12 +278,13 @@ const MARK: Record<string, string> = { pass: 'pass', fail: 'FAIL', na: 'n/a ', e
 
 export function checksText(checks: Obj[]): string {
   if (!checks.length) return 'no checks'
-  return checks.map((c) => `${c.on ? 'on ' : 'off'}  ${c.id}  ${c.name}${c.builtIn ? '  (built in)' : ''}${c.notify ? '  · tells you' : ''}\n     for ${c.roles?.length ? c.roles.join(', ') : 'every role'} · ${JSON.stringify(c.rule)}`).join('\n')
+  return checks.map((c) => `${c.on ? 'on ' : 'off'}  ${c.id}  ${c.name}${c.builtIn ? '  (built in)' : ''}${c.notify ? '  · tells you' : ''}${c.about ? `\n     ${c.about}` : ''}\n     for ${c.roles?.length ? c.roles.join(', ') : 'every role'} · ${JSON.stringify(c.rule)}`).join('\n')
 }
 
 export function checkText(c: Obj): string {
   const made = [c.createdBy ? `  made by ${c.createdBy}` : '', c.asked ? `  asked: ${c.asked}` : ''].filter(Boolean)
   return [`${c.name}  [${c.id}]${c.builtIn ? '  built in' : ''} · ${c.on ? 'on' : 'off'}${c.notify ? ' · tells you when it fails' : ''}`,
+    ...(c.about ? [`  about: ${c.about}`] : []), ...(c.severity ? [`  severity: ${c.severity}`] : []),
     `  for ${c.roles?.length ? c.roles.join(', ') : 'every role'}`, `  rule: ${JSON.stringify(c.rule)}`, ...made].join('\n')
 }
 

@@ -86,7 +86,7 @@ export class Scorecards {
       throw new HubError(400, `There are already ${MAX_CHECKS} checks; remove one first`)
     }
     if (!was || JSON.stringify(was.rule) !== JSON.stringify(check.rule)) await this.tryOn(check)
-    const kept = { ...(was?.createdBy ? { createdBy: was.createdBy } : {}), ...(was?.asked ? { asked: was.asked } : {}) }
+    const kept = { ...(was?.about ? { about: was.about } : {}), ...(was?.severity ? { severity: was.severity } : {}), ...(was?.createdBy ? { createdBy: was.createdBy } : {}), ...(was?.asked ? { asked: was.asked } : {}) }
     const saved: Check = { ...kept, ...check, updated: this.now() }
     delete saved.builtIn
     const rest = s.checks.filter((c) => c.id !== id)
@@ -193,8 +193,10 @@ export class Scorecards {
 
   scorecard(traceId: string, o: { text?: boolean } = {}): Scorecard {
     const a = this.d.store().annotations(traceId, o)
-    const order = new Map(this.list().map((c, i) => [c.id, i]))
-    const checks = [...a.checks].sort((x, y) => (order.get(x.check) ?? 999) - (order.get(y.check) ?? 999))
+    const list = this.list()
+    const order = new Map(list.map((c, i) => [c.id, i]))
+    // A check goes by its name now, not the one it had when it ran.
+    const checks = a.checks.map((r) => ({ ...r, name: list.find((c) => c.id === r.check)?.name ?? r.name })).sort((x, y) => (order.get(x.check) ?? 999) - (order.get(y.check) ?? 999))
     const judge = a.judge ? withoutTries(a.judge) : null
     return { traceId, checks, summary: summarize(checks), judge, thumbs: a.thumbs }
   }

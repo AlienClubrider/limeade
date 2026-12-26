@@ -428,7 +428,7 @@ interface Panel {
 - `table`: rows as they come.
 - `jobs`: plain `jobs` rows drawn as the recent-jobs cards (title, asked, time split, chips).
 - `failing` (phase 2): plain `checks` rows with `result: 'fail'`, drawn grouped by check, newest first, each
-  row opening its trace (mock-up 26). The board shows Role and Rule chips that narrow the query.
+  row opening its trace (mock-up 26). The board shows Role and Check chips that narrow the query.
 
 The built-in Overview (defined in code, `src/domain/insights-boards.ts`, row 4) is: message → worker working
 (p50 spawnMs), Assistant reply (p50 / p90 turn durationMs, chat assistant), worker job active (p50 activeMs,
@@ -511,7 +511,7 @@ interface SpanMatch {
 
 type CheckRule =
   /** The job's last report with this state (default 'done') has text matching `text`. N/a: never reported it. */
-  | { type: 'report'; state?: string; text: string }
+  | { type: 'report'; state?: string; text: string; label?: string }   // label: what it looks for, in words
   /** After the last span matching `after`, a span matching `require` ran (and before the last done report).
    *  N/a: nothing matched `after` ("no code edits"). Tests after the last edit; a screenshot after a UI change. */
   | { type: 'after'; after: SpanMatch; require: SpanMatch }
@@ -526,7 +526,9 @@ type CheckRule =
 
 interface Check {
   id: string                 // [a-z0-9-]{1,40}
-  name: string               // <= 80: "Ran tests before saying done"
+  name: string               // <= 80: "Test code changes"
+  about?: string             // <= 200, one plain line: what it checks and what failing means for the user
+  severity?: 'minor' | 'look' // minor: slower or dearer, nothing broke; look: the result may be wrong or unfinished
   roles: string[]            // role names as agents report them; [] = every role ("Applies to")
   rule: CheckRule
   on: boolean                // "Run on every finished job"
@@ -555,7 +557,7 @@ interface CheckResult {
   check: string              // the check's id
   name: string               // its name when it ran
   result: CheckOutcome       // na: the rule didn't apply ("no code edits"); error: it couldn't run (says why)
-  reason: string             // <= 120, plain words, no commands or text: "21.7 min · 129 calls", "no test ran after the last edit"
+  reason: string             // <= 120, a plain sentence, no commands or text: "Ran 2 of 49 steps together; the goal is 10%"
   detail?: string | null     // <= 200, masked evidence (the command, the matching report line); only with text=1
   spanId?: string | null     // the span it points at, if one
   rev: string                // the rule's revision (a short hash) when it ran, so a result from an older rule shows as such
@@ -574,7 +576,7 @@ interface CheckSummary { total: number; passed: number; failed: number; errors: 
 - Rules are pure functions of the trace, its spans and its report lines (`domain/insights-checks.ts`
   `runCheck(check, job)`); report text is read in process through the `report` TextRef and never stored, only
   the masked matching line as `detail`.
-- A failing check with `notify` adds one bell item per job ("<check name> failed" / "<job title>: <reason>"),
+- A failing check with `notify` adds one bell item per job ("Didn’t pass: <check name>" / "<job title>: <reason>"),
   never a push.
 
 ### 12.3 Judge
@@ -686,7 +688,7 @@ same rows, and the experiments worker calls the same app methods (`Scorecards.ru
   "5 of 6 checks · judge 4.6" (or "judge waiting"). Checks: one row per result (✓ pass, ✕ fail, grey ✓ n/a),
   reason under the name and, with Debug text, the evidence; then the judge card (model · rubric vN, the score
   "of 5", each criterion, the summary, thumbs), or "Score this job" with its estimate, or the error card (38).
-- **Failing checks** (26): the built-in `failing-checks` board; chips 7 days / Role / Rule; groups by check.
+- **Failing checks** (26): the built-in `failing-checks` board; a sentence saying what it lists; chips 7 days / Role / Check; groups by check, each with its `about`, how much it matters and how many jobs.
 - **A check** (27): Name, Applies to, Passes when (the rule in words), Failing jobs (n in 7 days); switches Run
   on every finished job / Tell me when it fails; "Ask the Assistant to change this rule". Reached from a
   result row, a failing group's header, and Settings › Debug › Checks (the list, plus Judge settings).

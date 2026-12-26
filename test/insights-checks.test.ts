@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -53,10 +53,12 @@ test('checks: tests after the last code edit, before saying done; n/a without co
   assert.equal(ok.result, 'pass')
   assert.equal(ok.spanId, 't5')
   assert.equal(ok.detail, 'npm run check')
-  assert.match(ok.reason, /^Test or build ran at 10:05, after the last edit to a code file$/)
+  assert.match(ok.reason, /^Test or build ran at 10:05, after its last code change$/)
   const late = runCheck(c, job([edit(1), test1(2), edit(3), test1(31)], { reports: [done('ok', 29)] }), T0)
   assert.equal(late.result, 'fail', 'a test after the done report is too late')
   assert.equal(late.spanId, 'e3')
+  assert.equal(late.reason, 'Said it was done with no test or build after its last code change')
+  assert.equal(runCheck(c, job([edit(1)]), T0).reason, 'No test or build ran after its last code change')
   assert.equal(runCheck(c, job([edit(1, 'notes/plan.md')]), T0).result, 'na', 'editing notes needs no tests')
 })
 
@@ -72,21 +74,25 @@ test('checks: side by side calls, limits and skills', () => {
   tools[1]!.start = tools[0]!.start + 1000 // overlaps t0
   const p = runCheck(check('batches'), job(tools), T0)
   assert.equal(p.result, 'pass')
-  assert.equal(p.reason, '2 of 10 calls side by side (needs 10%)')
+  assert.equal(p.reason, 'Ran 2 of 10 steps together; the goal is 10%')
   assert.equal(runCheck(check('batches'), job(tools.slice(0, 5)), T0).result, 'na')
 
   const l = runCheck(check('limits'), job([]), T0)
   assert.equal(l.result, 'pass')
-  assert.equal(l.reason, '25.0 min active · 60 calls')
+  assert.equal(l.reason, 'Worked for 25 min and made 60 model calls')
   const over = runCheck(check('limits'), job([], { llmCalls: 200 }), T0)
   assert.equal(over.result, 'fail')
-  assert.equal(over.reason, '200 calls (limit 150 calls)')
+  assert.equal(over.reason, 'Made 200 model calls (limit 150)')
+  const both = runCheck(check('limits'), job([], { llmCalls: 1206, end: T0 + 130.2 * MIN }), T0)
+  assert.equal(both.reason, 'Worked for 2 h 6 min (limit 40 min) and made 1,206 model calls (limit 150)')
+  const barely = runCheck(check('limits'), job([], { end: T0 + 45.1 * MIN }), T0)
+  assert.equal(barely.reason, 'Worked for 41 min (limit 40 min)', 'never reads as the limit itself')
   const pct = runCheck({ ...check('limits'), rule: { type: 'limits', max: { contextPct: 50 } } }, job([]), T0)
-  assert.equal(pct.reason, 'context 60% (limit context 50%)')
+  assert.equal(pct.reason, 'Filled 60% of its memory (limit 50%)')
 
   assert.equal(runCheck(check('skills'), job([]), T0).reason, 'No skill required for this job')
   const sk: Check = { ...check('skills'), rule: { type: 'skills', require: [{ skill: 'frontend-design', when: 'theme|page' }, { skill: 'seo', when: 'blog' }] } }
-  assert.equal(runCheck(sk, job([]), T0).reason, "Didn't load frontend-design")
+  assert.equal(runCheck(sk, job([]), T0).reason, 'Didn’t load the skill it should: frontend-design')
   assert.equal(runCheck(sk, job([], { skills: ['frontend-design'] }), T0).result, 'pass')
 })
 
@@ -96,6 +102,7 @@ test('checks: count rules, roles, the list order and the summary', () => {
   assert.equal(c.notify, false)
   const pushes = job([span('p', 'tool', 1, { category: 'publish', detail: 'git push' })], { role: 'writer' })
   assert.equal(runCheck(c, pushes, T0).result, 'fail')
+  assert.equal(runCheck(c, pushes, T0).reason, 'Found 1 step like “publish”; the goal is none')
   assert.equal(runChecks([c], { ...pushes, role: 'developer' }, T0).length, 0, 'not for this role: no row at all')
   const results = runChecks(BUILT_IN_CHECKS, job([]), T0)
   assert.deepEqual(results.map((r) => r.check), BUILT_IN_CHECKS.map((x) => x.id))
@@ -130,7 +137,58 @@ test('checks: your copy of a shipped check stays shipped; yours follow', () => {
   assert.equal(results.some((r) => r.check === 'limits'), false, 'off: not run')
   assert.equal(checkAlert('Job', results, all), null, 'nothing failed that asked to tell')
   const told = checkAlert('Job', [{ ...results[0]!, check: 'mine', name: 'Mine', result: 'fail', reason: 'too slow' }], all)
-  assert.deepEqual(told, { title: 'Mine failed', body: 'Job: too slow' })
+  assert.deepEqual(told, { title: 'Didn’t pass: Mine', body: 'Job: too slow' })
+})
+
+test('checks: every shipped check says what it checks and how much it matters; yours can too', () => {
+  for (const c of BUILT_IN_CHECKS) {
+    assert.ok(c.about && c.about.length <= 200, c.id)
+    assert.ok(c.severity, c.id)
+    assert.deepEqual(parseCheck({ ...c, builtIn: undefined }, c.id).about, c.about, 'saves as it ships')
+  }
+  const rule = { type: 'parallel', minPct: 5 }
+  const mine = parseCheck({ name: 'Mine', about: ' Should be quick. ', severity: 'minor', rule }, 'mine')
+  assert.deepEqual([mine.about, mine.severity], ['Should be quick.', 'minor'])
+  assert.equal(parseCheck({ name: 'Mine', rule }, 'mine').about, undefined)
+  assert.throws(() => parseCheck({ name: 'A', about: 'x'.repeat(201), rule }, 'x'), /"about"/)
+  assert.throws(() => parseCheck({ name: 'A', severity: 'red', rule }, 'x'), /"severity"/)
+  const { about: _a, severity: _s, ...older } = check('limits')
+  assert.equal(mergeChecks([{ ...older, on: false }]).find((c) => c.id === 'limits')!.about, check('limits').about, 'a copy saved before there was one')
+})
+
+/** public/insights-checks.js, for its parts that need no page. */
+function web() {
+  const w: any = {}
+  new Function('window', readFileSync(new URL('../public/insights-checks.js', import.meta.url), 'utf8'))(w)
+  return w.insightsChecks
+}
+
+test('failing checks page: reasons saved by older versions read as sentences; newer ones stay as they are', () => {
+  const { plainReason } = web()
+  for (const [old, plain] of [
+    ['2 of 49 calls side by side (needs 10%)', 'Ran 2 of 49 steps together; the goal is 10%'],
+    ['45.9 min active (limit 40.0 min)', 'Worked for 46 min (limit 40 min)'],
+    ['170 calls (limit 150 calls)', 'Made 170 model calls (limit 150)'],
+    ['3239.6 min active (limit 40.0 min) · 206 calls (limit 150 calls)', 'Worked for 54 h (limit 40 min) and made 206 model calls (limit 150)'],
+    ['No test or build after the last edit to a code file before saying done', 'Said it was done with no test or build after its last code change'],
+    ['No screenshot after the last edit to a UI file', 'No screenshot ran after its last screen change'],
+    ["The done report doesn't have it", 'Its final report doesn’t say what this check looks for'],
+    ['Something a custom check said', 'Something a custom check said'],
+  ] as const) assert.equal(plainReason(old), plain)
+  const now = [
+    runCheck(check('limits'), job([], { llmCalls: 200, end: T0 + 90 * MIN }), T0).reason,
+    runCheck(check('screenshot-ui'), job([span('e', 'tool', 1, { category: 'edit', detail: 'a.css' })]), T0).reason,
+  ]
+  for (const r of now) assert.equal(plainReason(r), r)
+})
+
+test('failing checks page: the header counts jobs once, however many checks they missed', () => {
+  const { failingSub } = web()
+  const columns = [{ name: 'traceId' }, { name: 'check' }]
+  assert.equal(failingSub({ columns, rows: [['a', 'x'], ['a', 'y'], ['b', 'x']] }), '2 jobs didn’t pass · 2 checks')
+  assert.equal(failingSub({ columns, rows: [['a', 'x']] }), '1 job didn’t pass · 1 check')
+  assert.equal(failingSub({ columns, rows: [['a', 'x']], truncated: true }), '1+ jobs didn’t pass · 1 check')
+  assert.equal(failingSub({ columns, rows: [] }), 'Every job passed')
 })
 
 test('judge: settings change in place, new criteria are a new rubric version', () => {
@@ -242,7 +300,7 @@ test('scorecards: failing checks that ask to tell ring the bell; a draft rule is
   a.store.flush()
   await a.sc.put('left-open', { ...check('left-open'), notify: true })
   await a.sc.runChecks('job:w1')
-  assert.deepEqual(a.bells.at(-1), ['job:w1', { title: 'Reported done with what’s left open failed', body: "Shop · dark theme: The done report doesn't have it" }])
+  assert.deepEqual(a.bells.at(-1), ['job:w1', { title: 'Didn’t pass: Say what’s left to do', body: 'Shop · dark theme: Its final report doesn’t say what’s left to do' }])
   assert.equal(a.store.query({ from: 'jobs', fields: ['checks', 'checksFailed'], since: '30d' }).rows[0]!.join(), 'fail,1')
   const tried = await a.sc.run({ traceId: 'job:w1', check: { id: 'no-tests', name: 'No tests', rule: { type: 'count', match: { category: 'test' }, max: 0 } } })
   assert.deepEqual(tried.results.map((r) => [r.check, r.result]), [['no-tests', 'fail']])

@@ -908,9 +908,14 @@ button.ins-job:hover { background: var(--surface2) }
 .ck-failing .card { margin: 0 }
 .ck-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 4px }
 .ck-chips .chip svg { width: 14px; height: 14px }
-.ck-group { display: block; width: 100%; text-align: left; padding: 18px 4px 8px }
+.ck-intro { margin: 0 4px 14px; line-height: 1.45 } .ck-page > .ck-intro { margin: 16px 20px 0 }
+.ck-group { display: block; width: 100%; letter-spacing: inherit; text-align: left; padding: 22px 4px 10px }
+.ck-group > span { display: block }
+.ck-gname { font-size: 17px; font-weight: 600; line-height: 1.3 }
+.ck-about { color: var(--muted); font-size: 14.5px; line-height: 1.4; margin-top: 3px }
+.ck-group .ck-gmeta { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-size: 13.5px; margin-top: 6px }
+.ck-sev { display: inline-flex; align-items: center; gap: 7px }
 .ck-frow { align-items: flex-start }
-.ck-frow .dot { margin-top: 8px }
 .ck-ft { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .ck-when { color: var(--faint); font-size: 14px; flex: none; margin-top: 2px }
 .ck-allgood { display: flex; align-items: center; gap: 12px; color: var(--muted); margin-top: 12px }

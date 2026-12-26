@@ -22,7 +22,7 @@ export const LIMIT_FIELDS = ['durationMs', 'activeMs', 'llmCalls', 'toolCalls', 
 export type LimitField = (typeof LIMIT_FIELDS)[number]
 
 export type CheckRule =
-  | { type: 'report'; state?: string; text: string }
+  | { type: 'report'; state?: string; text: string; /** What it looks for, in words: "what's left to do". */ label?: string }
   | { type: 'after'; after: SpanMatch; require: SpanMatch }
   | { type: 'skills'; require: { skill: string; when?: string }[] }
   | { type: 'limits'; max: Partial<Record<LimitField, number>> }
@@ -31,9 +31,15 @@ export type CheckRule =
 
 export const RULE_TYPES: readonly CheckRule['type'][] = ['report', 'after', 'skills', 'limits', 'parallel', 'count']
 
+/** How much a failure matters to the user: 'minor' = slower or dearer, nothing broke; 'look' = the result may be wrong or unfinished. */
+export type CheckSeverity = 'minor' | 'look'
+
 export interface Check {
   id: string
   name: string
+  /** One plain line for the user: what it checks and what failing means. */
+  about?: string
+  severity?: CheckSeverity
   roles: string[]
   rule: CheckRule
   on: boolean
@@ -144,18 +150,36 @@ const CODE_FILE = String.raw`\.(c|cc|cpp|cs|css|dart|ex|go|h|html|java|jsx?|kt|m
 const UI_FILE = String.raw`\.(css|scss|less|html|jsx|tsx|vue|svelte)$`
 
 export const BUILT_IN_CHECKS: readonly Check[] = [
-  { id: 'left-open', name: 'Reported done with what’s left open', roles: [], on: true, notify: false, rule: { type: 'report', state: 'done', text: String.raw`left open\s*:` } },
   {
-    id: 'tests-before-done', name: 'Ran tests before saying done', roles: [], on: true, notify: false,
-    rule: { type: 'after', after: { category: 'edit', detail: CODE_FILE, label: 'edit to a code file' }, require: { category: ['test', 'build'], label: 'test or build' } },
+    id: 'left-open', name: 'Say what’s left to do', roles: [], on: true, notify: false, severity: 'look',
+    about: 'The final report should say what’s unfinished. If it doesn’t, a loose end could be missed.',
+    rule: { type: 'report', state: 'done', text: String.raw`left open\s*:`, label: 'what’s left to do' },
   },
   {
-    id: 'screenshot-ui', name: 'Screenshot after a UI change', roles: [], on: true, notify: false,
-    rule: { type: 'after', after: { category: 'edit', detail: UI_FILE, label: 'edit to a UI file' }, require: { category: 'screenshot', label: 'screenshot' } },
+    id: 'tests-before-done', name: 'Test code changes', roles: [], on: true, notify: false, severity: 'look',
+    about: 'Tests should run after the last code change. If they didn’t, there may be a bug nobody caught.',
+    rule: { type: 'after', after: { category: 'edit', detail: CODE_FILE, label: 'code change' }, require: { category: ['test', 'build'], label: 'test or build' } },
   },
-  { id: 'batches', name: 'Batches independent commands', roles: [], on: true, notify: false, rule: { type: 'parallel', minPct: 10, minCalls: 10 } },
-  { id: 'limits', name: 'Under 40 min and 150 calls', roles: [], on: true, notify: false, rule: { type: 'limits', max: { activeMs: 40 * 60_000, llmCalls: 150 } } },
-  { id: 'skills', name: 'Loaded the skill its rules call for', roles: [], on: true, notify: false, rule: { type: 'skills', require: [] } },
+  {
+    id: 'screenshot-ui', name: 'Look at screen changes', roles: [], on: true, notify: false, severity: 'look',
+    about: 'A screenshot should follow a change to how a page looks. If none did, it may look wrong.',
+    rule: { type: 'after', after: { category: 'edit', detail: UI_FILE, label: 'screen change' }, require: { category: 'screenshot', label: 'screenshot' } },
+  },
+  {
+    id: 'batches', name: 'Run unrelated steps together', roles: [], on: true, notify: false, severity: 'minor',
+    about: 'Unrelated steps should run at the same time. If they didn’t, the job was slower than it had to be.',
+    rule: { type: 'parallel', minPct: 10, minCalls: 10 },
+  },
+  {
+    id: 'limits', name: 'Keep the job short', roles: [], on: true, notify: false, severity: 'minor',
+    about: 'A job should stay within its limits. If it went over, it was slow and used more of your plan.',
+    rule: { type: 'limits', max: { activeMs: 40 * 60_000, llmCalls: 150 } },
+  },
+  {
+    id: 'skills', name: 'Use the right skills', roles: [], on: true, notify: false, severity: 'look',
+    about: 'A job should load the skills set for its kind. If it didn’t, it may have missed your instructions.',
+    rule: { type: 'skills', require: [] },
+  },
 ].map((c) => ({ ...c, builtIn: true }) as Check)
 
 export const DEFAULT_RUBRIC: Rubric = {
@@ -235,7 +259,8 @@ export function parseRule(v: unknown): CheckRule {
   switch (r.type) {
     case 'report':
       if (r.state !== undefined && !words(r.state, 40)) bad('rule.state is a report state, like done')
-      return { type: 'report', ...(r.state !== undefined ? { state: r.state as string } : {}), text: pattern(r.text, 'rule.text') }
+      if (r.label !== undefined && !words(r.label, 60)) bad('rule.label is 1 to 60 characters')
+      return { type: 'report', ...(r.state !== undefined ? { state: r.state as string } : {}), text: pattern(r.text, 'rule.text'), ...(r.label !== undefined ? { label: r.label as string } : {}) }
     case 'after':
       return { type: 'after', after: parseMatch(r.after, 'rule.after'), require: parseMatch(r.require, 'rule.require') }
     case 'skills': {
@@ -285,6 +310,8 @@ export function parseCheck(v: unknown, id: string): Check {
   const o = v as Record<string, unknown>
   if (o.id !== undefined && o.id !== id) bad(`"id" is ${String(o.id)} but the route says ${id}`)
   if (!words(o.name, 80)) bad('"name" is 1 to 80 characters')
+  if (o.about !== undefined && !words(o.about, 200)) bad('"about" is 1 to 200 characters: what it checks and what failing means')
+  if (o.severity !== undefined && o.severity !== 'minor' && o.severity !== 'look') bad('"severity" is "minor" (slower or dearer, nothing broke) or "look" (the result may be wrong)')
   const roles = o.roles === undefined ? [] : o.roles
   if (!Array.isArray(roles) || roles.length > 50 || !roles.every((x) => words(x, 80))) bad('"roles" is a list of role names ([] = every role)')
   if (o.on !== undefined && typeof o.on !== 'boolean') bad('"on" is true or false')
@@ -293,6 +320,7 @@ export function parseCheck(v: unknown, id: string): Check {
   if (o.asked !== undefined && !words(o.asked, 300)) bad('"asked" is up to 300 characters')
   return {
     id, name: (o.name as string).trim(), roles: roles as string[], rule: parseRule(o.rule), on: o.on !== false, notify: o.notify === true,
+    ...(o.about !== undefined ? { about: (o.about as string).trim() } : {}), ...(o.severity !== undefined ? { severity: o.severity as CheckSeverity } : {}),
     ...(o.createdBy !== undefined ? { createdBy: o.createdBy as string } : {}), ...(o.asked !== undefined ? { asked: o.asked as string } : {}),
   }
 }
@@ -397,18 +425,36 @@ function limitValue(f: LimitField, j: CheckedJob): number | null {
   }
 }
 
+/** "46 min", "2 h 5 min": rounded up, so a time just over its limit never reads as the limit. */
+function span(ms: number): string {
+  const m = Math.ceil(ms / 60_000)
+  const h = Math.floor(m / 60)
+  return h ? `${h} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`
+}
+
+/** A limit's figure alone: "40 min", "150". */
+function limitFigure(f: LimitField, v: number): string {
+  if (f === 'durationMs' || f === 'activeMs') return span(v)
+  if (f === 'contextPct') return `${Math.ceil(v)}%`
+  return f === 'llmCalls' || f === 'toolCalls' ? v.toLocaleString('en-US') : tokens(v)
+}
+
+/** What the job did, as part of a sentence: "worked for 46 min", "made 206 model calls". */
 function limitWords(f: LimitField, v: number): string {
+  const n = limitFigure(f, v)
   switch (f) {
-    case 'durationMs': return minutes(v)
-    case 'activeMs': return `${minutes(v)} active`
-    case 'llmCalls': return plural(v, 'call')
-    case 'toolCalls': return plural(v, 'tool call')
-    case 'tokensIn': return `${tokens(v)} tokens in`
-    case 'tokensOut': return `${tokens(v)} tokens out`
-    case 'contextPeak': return `context ${tokens(v)}`
-    case 'contextPct': return `context ${Math.round(v)}%`
+    case 'durationMs': return `took ${n}`
+    case 'activeMs': return `worked for ${n}`
+    case 'llmCalls': return `made ${plural(v, 'model call')}`
+    case 'toolCalls': return `ran ${plural(v, 'step')}`
+    case 'tokensIn': return `read ${n} tokens`
+    case 'tokensOut': return `wrote ${n} tokens`
+    case 'contextPeak': return `held ${n} tokens at once`
+    case 'contextPct': return `filled ${n} of its memory`
   }
 }
+
+const sentence = (parts: string[]) => cap(parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]!)
 
 function evaluate(rule: CheckRule, j: CheckedJob): Outcome {
   const spans = [...j.spans].sort((a, b) => a.start - b.start)
@@ -422,8 +468,8 @@ function evaluate(rule: CheckRule, j: CheckedJob): Outcome {
       const re = new RegExp(rule.text, 'i')
       const line = r.text.split('\n').find((l) => re.test(l)) ?? (re.test(r.text) ? r.text : null)
       return line != null
-        ? { result: 'pass', reason: `The ${state} report has it`, detail: clipped(line.slice(Math.max(0, line.search(re))).trim(), 200), spanId: r.spanId }
-        : { result: 'fail', reason: `The ${state} report doesn't have it`, detail: clipped(r.text, 200), spanId: r.spanId }
+        ? { result: 'pass', reason: `Its ${state === 'done' ? 'final' : state} report says ${rule.label ?? 'what this check looks for'}`, detail: clipped(line.slice(Math.max(0, line.search(re))).trim(), 200), spanId: r.spanId }
+        : { result: 'fail', reason: `Its ${state === 'done' ? 'final' : state} report doesn’t say ${rule.label ?? 'what this check looks for'}`, detail: clipped(r.text, 200), spanId: r.spanId }
     }
     case 'after': {
       const last = spans.filter((s) => matches(rule.after, s)).at(-1)
@@ -434,8 +480,8 @@ function evaluate(rule: CheckRule, j: CheckedJob): Outcome {
       const what = describeMatch(rule.require)
       const after = describeMatch(rule.after)
       return hit
-        ? { result: 'pass', reason: `${cap(what)} ran at ${clock(hit.start)}, after the last ${after}`, detail: hit.detail ?? null, spanId: hit.spanId }
-        : { result: 'fail', reason: `No ${what} after the last ${after}${done ? ' before saying done' : ''}`, detail: last.detail ?? null, spanId: last.spanId }
+        ? { result: 'pass', reason: `${cap(what)} ran at ${clock(hit.start)}, after its last ${after}`, detail: hit.detail ?? null, spanId: hit.spanId }
+        : { result: 'fail', reason: done ? `Said it was done with no ${what} after its last ${after}` : `No ${what} ran after its last ${after}`, detail: last.detail ?? null, spanId: last.spanId }
     }
     case 'skills': {
       const due = rule.require.filter((x) => !x.when || new RegExp(x.when, 'i').test(j.title))
@@ -443,7 +489,7 @@ function evaluate(rule: CheckRule, j: CheckedJob): Outcome {
       const loaded = new Set(j.skills.map((s) => s.toLowerCase()))
       const missing = due.filter((x) => !loaded.has(x.skill.toLowerCase())).map((x) => x.skill)
       return missing.length
-        ? { result: 'fail', reason: clipped(`Didn't load ${missing.join(', ')}`, 120)!, spanId: null }
+        ? { result: 'fail', reason: clipped(`Didn’t load the skill${missing.length === 1 ? '' : 's'} it should: ${missing.join(', ')}`, 120)!, spanId: null }
         : { result: 'pass', reason: clipped(`Loaded ${due.map((x) => x.skill).join(', ')}`, 120)!, spanId: null }
     }
     case 'limits': {
@@ -453,15 +499,15 @@ function evaluate(rule: CheckRule, j: CheckedJob): Outcome {
         const v = limitValue(f, j)
         if (v == null) continue
         seen.push(limitWords(f, v))
-        if (v > max) over.push(`${limitWords(f, v)} (limit ${limitWords(f, max).replace(/ active$/, '')})`)
+        if (v > max) over.push(`${limitWords(f, v)} (limit ${limitFigure(f, max)})`)
       }
       if (!seen.length) return { result: 'na', reason: 'This runtime reports none of these figures', spanId: null }
-      return over.length ? { result: 'fail', reason: clipped(over.join(' · '), 120)!, spanId: null } : { result: 'pass', reason: clipped(seen.join(' · '), 120)!, spanId: null }
+      return over.length ? { result: 'fail', reason: clipped(sentence(over), 120)!, spanId: null } : { result: 'pass', reason: clipped(sentence(seen), 120)!, spanId: null }
     }
     case 'parallel': {
       const tools = spans.filter((s) => s.op === 'tool' && s.end != null)
       const min = rule.minCalls ?? 10
-      if (tools.length < min) return { result: 'na', reason: `Only ${plural(tools.length, 'tool call')}`, spanId: null }
+      if (tools.length < min) return { result: 'na', reason: `Only ${plural(tools.length, 'step')}, too few to tell`, spanId: null }
       let side = 0
       for (let i = 0; i < tools.length; i++) {
         const a = tools[i]!
@@ -469,16 +515,17 @@ function evaluate(rule: CheckRule, j: CheckedJob): Outcome {
         if (overlaps) side++
       }
       const pct = (side / tools.length) * 100
-      const reason = `${side} of ${plural(tools.length, 'call')} side by side (needs ${rule.minPct}%)`
+      const reason = `Ran ${side} of ${plural(tools.length, 'step')} together; the goal is ${rule.minPct}%`
       return { result: pct >= rule.minPct ? 'pass' : 'fail', reason, spanId: null }
     }
     case 'count': {
       if (rule.when && !spans.some((s) => matches(rule.when!, s))) return { result: 'na', reason: `No ${describeMatch(rule.when)} in this job`, spanId: null }
       const hits = spans.filter((s) => matches(rule.match, s))
       const n = hits.length
+      const what = describeMatch(rule.match)
       const ok = (rule.min === undefined || n >= rule.min) && (rule.max === undefined || n <= rule.max)
-      const bounds = rule.min !== undefined && rule.max !== undefined ? `${rule.min} to ${rule.max}` : rule.min !== undefined ? `at least ${rule.min}` : `at most ${rule.max}`
-      return { result: ok ? 'pass' : 'fail', reason: `${plural(n, 'matching step')} (needs ${bounds})`, spanId: hits[0]?.spanId ?? null }
+      const bounds = rule.max === 0 ? 'none' : rule.min !== undefined && rule.max !== undefined ? `${rule.min} to ${rule.max}` : rule.min !== undefined ? `at least ${rule.min}` : `at most ${rule.max}`
+      return { result: ok ? 'pass' : 'fail', reason: clipped(`Found ${what === 'matching step' ? plural(n, what) : `${plural(n, 'step')} like “${what}”`}; the goal is ${bounds}`, 120)!, spanId: hits[0]?.spanId ?? null }
     }
   }
 }
@@ -514,7 +561,8 @@ export function summarize(results: readonly CheckResult[]): CheckSummary | null 
 /** The checks list: shipped ones first (your copy where you changed one), then yours. */
 export function mergeChecks(stored: readonly Check[]): Check[] {
   const mine = new Map(stored.map((c) => [c.id, c]))
-  const shipped = BUILT_IN_CHECKS.map((b) => (mine.has(b.id) ? { ...mine.get(b.id)!, builtIn: true } : b))
+  // A copy saved before checks said what they're about gets the shipped words.
+  const shipped = BUILT_IN_CHECKS.map((b) => (mine.has(b.id) ? { about: b.about, severity: b.severity, ...mine.get(b.id)!, builtIn: true } : b))
   return [...shipped, ...stored.filter((c) => !BUILT_IN_CHECKS.some((b) => b.id === c.id)).map((c) => ({ ...c, builtIn: false }))]
 }
 
@@ -686,7 +734,7 @@ export function checkAlert(title: string, results: readonly CheckResult[], check
   const told = results.filter((r) => r.result === 'fail' && checks.find((c) => c.id === r.check)?.notify)
   if (!told.length) return null
   return {
-    title: told.length === 1 ? `${told[0]!.name} failed` : `${told.length} checks failed`,
+    title: told.length === 1 ? `Didn’t pass: ${told[0]!.name}` : `Didn’t pass ${told.length} checks`,
     body: clipped(`${title || 'A worker job'}: ${told.map((r) => r.reason).join('; ')}`, 300)!,
   }
 }

@@ -148,9 +148,9 @@ Every worker job is checked when it ends against **checks**: rules over its trac
 {{limeade}} insights query '{"from":"scores","measures":["count","avg:score"],"by":"model","since":"30d"}'
 ```
 
-A check: `{"name": "…", "roles": [...], "rule": {...}, "on": true, "notify": false}`. `roles` empty means every role; `notify` puts a bell item (never a push) on the user's bell when it fails. Rules (`{{limeade}} insights check show tests-before-done` shows a real one):
+A check: `{"name": "…", "about": "…", "severity": "minor", "roles": [...], "rule": {...}, "on": true, "notify": false}`. Always write `about` (up to 200 characters): one plain line for the user, what it checks and what failing means for them (slower, cost more, result may be wrong). `severity` is `minor` (slower or dearer, nothing broke) or `look` (the result may be wrong or unfinished). The Failing checks board shows both; without `about` it shows only the name. `roles` empty means every role; `notify` puts a bell item (never a push) on the user's bell when it fails. Rules (`{{limeade}} insights check show tests-before-done` shows a real one):
 
-- `{"type":"report","state":"done","text":"<pattern>"}`: the last report in that state matches the pattern.
+- `{"type":"report","state":"done","text":"<pattern>","label":"what’s left to do"}`: the last report in that state matches the pattern; `label` is how results name it.
 - `{"type":"after","after":<match>,"require":<match>}`: after the last step matching `after`, one matching `require` ran (before the done report). Doesn't apply when nothing matched `after`.
 - `{"type":"skills","require":[{"skill":"<name>","when":"<pattern on the title>"}]}`
 - `{"type":"limits","max":{"activeMs":2400000,"llmCalls":150,"contextPct":80}}` (also durationMs, toolCalls, tokensIn, tokensOut, contextPeak).
@@ -161,7 +161,7 @@ A check: `{"name": "…", "roles": [...], "rule": {...}, "on": true, "notify": f
 **"Add a check that writers never push"**: try it first, then save it with who asked:
 ```
 {{limeade}} insights check try '{"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}' --since 30d
-{{limeade}} insights check set no-push --by assistant --asked "writers should never push" '{"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}'
+{{limeade}} insights check set no-push --by assistant --asked "writers should never push" '{"name":"Never pushes","about":"Writers should leave publishing to you. If one pushed, something may be public before you saw it.","severity":"look","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}'
 ```
 To change a built-in check, `check show` it, change what was asked and `check set` the whole thing; `check remove` puts a built-in one back as shipped. Ask before removing a check you didn't just make. Turn one off with `"on": false`.
 

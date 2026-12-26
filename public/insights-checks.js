@@ -9,6 +9,8 @@
     checks: null, // Check[] from the hub, fetched once per page visit
   }
   const WINDOWS = [['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']]
+  /** How much a failing check matters: the dot's colour and what it says next to it. */
+  const SEVERITY = { look: ['warn', 'Worth a look'], minor: ['', 'Minor, nothing broke'] }
   const CATEGORY_WORDS = { test: 'tests', build: 'builds', edit: 'edits', screenshot: 'screenshots' }
   const MARK = {
     pass: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
@@ -24,6 +26,36 @@
   async function checks(fresh = false) {
     if (!IC.checks || fresh) IC.checks = (await api('GET', '/insights/checks')).checks
     return IC.checks
+  }
+
+  /** For the failing panel: the checks' names and words. Without them it shows the names kept with the results. */
+  const loadChecks = () => checks(true).catch(() => null)
+
+  /**
+   * A result's reason in plain words. New results are saved that way; this rewrites the ones saved by 1.30.1 and
+   * older ("2 of 49 calls side by side (needs 10%)"), which stay until their traces are pruned.
+   */
+  function plainReason(reason) {
+    const old = String(reason || '')
+    const side = /^([\d,]+) of ([\d,]+) calls? side by side \(needs ([\d.]+)%\)$/.exec(old)
+    if (side) return `Ran ${side[1]} of ${side[2]} step${side[2] === '1' ? '' : 's'} together; the goal is ${side[3]}%`
+    const after = /^No (.+) after the last (.+?)( before saying done)?$/.exec(old)
+    if (after) {
+      const what = { 'edit to a code file': 'code change', 'edit to a UI file': 'screen change' }[after[2]] || after[2]
+      return after[3] ? `Said it was done with no ${after[1]} after its last ${what}` : `No ${after[1]} ran after its last ${what}`
+    }
+    if (old === "The done report doesn't have it") return 'Its final report doesn’t say what this check looks for'
+    const time = (min) => {
+      const m = Math.ceil(Number(min))
+      return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`
+    }
+    const over = old.split(' · ').map((part) => {
+      const t = /^([\d.]+) min active \(limit ([\d.]+) min\)$/.exec(part)
+      if (t) return `worked for ${time(t[1])} (limit ${time(t[2])})`
+      const c = /^([\d,]+) calls? \(limit ([\d,]+) calls?\)$/.exec(part)
+      return c ? `made ${c[1]} model calls (limit ${c[2]})` : null
+    })
+    return over.every(Boolean) ? cap(over.join(' and ')) : old
   }
 
   /** "Haiku 5.5" for "claude:haiku" (the picker's label), a local model's own name otherwise. */
@@ -112,8 +144,8 @@
   function checksTab(t, sc, reload) {
     const box = h('div', { class: 'ck-tab' })
     const rows = (sc?.checks || []).map((c) => h('button', { class: `ck-row r-${c.result}`, onclick: () => openCheck(c.check) },
-      h('span', { class: `ck-mark m-${c.result}`, 'aria-label': { pass: 'Passed', fail: 'Failed', na: 'Didn’t apply', error: 'Couldn’t run' }[c.result] }, svg(MARK[c.result] || MARK.na)),
-      h('span', { class: 'grow' }, h('div', { class: 'ck-name' }, c.name), h('div', { class: 'small' }, c.detail && c.result !== 'fail' ? c.detail : c.reason))))
+      h('span', { class: `ck-mark m-${c.result}`, 'aria-label': { pass: 'Passed', fail: 'Didn’t pass', na: 'Didn’t apply', error: 'Couldn’t run' }[c.result] }, svg(MARK[c.result] || MARK.na)),
+      h('span', { class: 'grow' }, h('div', { class: 'ck-name' }, c.name), h('div', { class: 'small' }, c.detail && c.result !== 'fail' ? c.detail : plainReason(c.reason)))))
     const notYet = t.end == null
       ? h('p', { class: 'ck-none' }, 'Checks run when the job ends.')
       : h('div', { class: 'ck-none' }, h('p', {}, 'This job hasn’t been checked yet (it may have ended before checks existed).'),
@@ -124,7 +156,7 @@
     put(box,
       rows.length ? h('div', { class: 'card ck-list' }, rows) : notYet,
       t.end != null ? judgeCard(t, sc, reload) : null,
-      t.end != null ? h('div', { class: 'hint' }, 'Checks are rules over the trace; change them in Settings › Debug › Checks.') : null)
+      t.end != null ? h('div', { class: 'hint' }, 'Checks run by themselves when a job ends. Change them in Settings › Debug › Checks.') : null)
     return box
   }
 
@@ -196,12 +228,16 @@
     return { ...p.query, since: IC.filters.since, where }
   }
 
-  /** "7 failures · 3 rules" */
+  /** "17 jobs didn’t pass · 4 checks" */
   function failingSub(result) {
     const rows = result?.rows || []
-    const col = (result?.columns || []).findIndex((c) => c.name === 'check')
-    const rules = new Set(rows.map((r) => r[col]))
-    return rows.length ? `${plural(rows.length, 'failure')} · ${plural(rules.size, 'rule')}` : 'Nothing failing'
+    const count = (name) => {
+      const col = (result.columns || []).findIndex((c) => c.name === name)
+      return new Set(rows.map((r) => r[col])).size
+    }
+    if (!rows.length) return 'Every job passed'
+    const jobs = count('traceId')
+    return `${jobs}${result.truncated ? '+' : ''} job${jobs === 1 && !result.truncated ? '' : 's'} didn’t pass · ${plural(count('check'), 'check')}`
   }
 
   function weekday(ms) {
@@ -219,26 +255,42 @@
         h('button', { class: id === cur ? 'on' : '', onclick: () => { el.close(); set(id); refresh() } }, h('span', {}, label)))))
     }
     const roles = [...new Set(rows.map((r) => r.role).filter(Boolean))].sort()
-    const rules = [...new Map(rows.map((r) => [r.check, r.name])).entries()]
+    const known = new Map((IC.checks || []).map((c) => [c.id, c]))
+    const nameOf = (id) => known.get(id)?.name || rows.find((r) => r.check === id)?.name || id
+    const failed = [...new Set(rows.map((r) => r.check))].map((id) => [id, nameOf(id)])
+    const period = `in the last ${WINDOWS.find(([id]) => id === f.since)?.[1] || f.since}`
     const chips = h('div', { class: 'ck-chips' },
       chip(WINDOWS.find(([id]) => id === f.since)?.[1] || f.since, true, () => pick('Time', WINDOWS, f.since, (v) => { f.since = v })),
       chip(f.role ? cap(f.role) : 'Role', !!f.role, () => pick('Role', [[null, 'Every role'], ...(f.role && !roles.includes(f.role) ? [f.role] : []).concat(roles).map((r) => [r, cap(r)])], f.role, (v) => { f.role = v })),
-      chip(f.check ? (rules.find(([id]) => id === f.check)?.[1] || f.check) : 'Rule', !!f.check, () => pick('Rule', [[null, 'Every rule'], ...rules], f.check, (v) => { f.check = v })))
+      chip(f.check ? nameOf(f.check) : 'Check', !!f.check, () => pick('Check', [[null, 'Every check'], ...failed], f.check, (v) => { f.check = v })))
     if (!rows.length) {
       return h('div', { class: 'ck-failing' }, chips,
-        h('div', { class: 'ins-panel full ck-allgood' }, svg(MARK.pass), h('p', {}, f.role || f.check ? 'Nothing failing for this filter.' : 'No failing checks in this window. Every checked job passed.')))
+        h('div', { class: 'ins-panel full ck-allgood' }, svg(MARK.pass), h('p', {}, f.role || f.check ? `No job matching these filters missed a check ${period}.` : `Every finished job passed its automatic checks ${period}.`)))
     }
     const groups = new Map()
     for (const r of rows) groups.set(r.check, [...(groups.get(r.check) || []), r])
     const open = window.insightsTraces?.openTrace
-    return h('div', { class: 'ck-failing' }, chips,
+    return h('div', { class: 'ck-failing' },
+      h('p', { class: 'ck-intro' }, `Finished jobs that didn’t pass one of Limeade’s automatic checks ${period}.`),
+      chips,
       [...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([id, list]) => [
-        h('button', { class: 'section ck-group', onclick: () => openCheck(id) }, `${list[0].name || id} · ${plural(list.length, 'job')}`),
+        groupHead(id, nameOf(id), known.get(id), list.length),
         h('div', { class: 'card' }, list.map((r) => h('button', { class: 'cardrow ck-frow', onclick: open ? () => open(r.traceId, null, null, 'checks') : null },
-          h('span', { class: 'dot warn' }),
-          h('span', { class: 'grow' }, h('div', { class: 'ck-ft' }, r.title || r.traceId), h('div', { class: 'small' }, r.reason)),
+          h('span', { class: 'grow' }, h('div', { class: 'ck-ft' }, r.title || r.traceId), h('div', { class: 'small' }, plainReason(r.reason))),
           h('span', { class: 'ck-when' }, weekday(r.start))))),
-      ]))
+      ]),
+      result.truncated ? h('div', { class: 'hint' }, `Only the newest ${rows.length} results are here. Pick a shorter time to see them all.`) : null)
+  }
+
+  /** Over a check's failing jobs: its name, how many, what it checks, and how much it matters. Opens the check. */
+  function groupHead(id, name, check, jobs) {
+    const [tone, says] = SEVERITY[check?.severity] || []
+    return h('button', { class: 'ck-group', onclick: () => openCheck(id) },
+      h('span', { class: 'ck-gname' }, name),
+      check?.about ? h('span', { class: 'ck-about' }, check.about) : null,
+      h('span', { class: 'ck-gmeta' },
+        says ? h('span', { class: 'ck-sev' }, h('span', { class: `dot${tone ? ` ${tone}` : ''}` }), says) : null,
+        h('span', {}, `${plural(jobs, 'job')} didn’t pass`)))
   }
 
   // ---------- a check (27) ----------
@@ -247,7 +299,7 @@
     openPage(async (page) => {
       page.classList.add('full-page', 'insights-page')
       const sub = h('div', { class: 'sub' }, 'Loading…')
-      const bar = pageBar('Check rule', sub)
+      const bar = pageBar('Check', sub)
       const body = h('div', { class: 'pagebody ck-page' })
       page.append(bar, body)
       const tabs = typeof insightsTabBar === 'function' ? insightsTabBar('boards') : null
@@ -273,25 +325,26 @@
         } catch (e) { toast(e.message) }
       }
       function paint() {
-        bar.querySelector('h1').textContent = c.builtIn ? 'Check rule' : c.name
+        bar.querySelector('h1').textContent = c.name
         sub.textContent = [c.builtIn ? 'Built in' : c.createdBy && c.createdBy !== 'you' ? `Made by ${c.createdBy}` : 'Yours', c.on ? 'on' : 'off'].join(' · ')
         const fact = (k, v) => h('div', { class: 'cardrow' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v))
         const toggle = (label, on, small, onChange) => h('button', { class: 'cardrow', role: 'switch', 'aria-checked': String(!!on), onclick: () => onChange(!on) },
           h('span', { class: 'grow' }, h('div', {}, label), small ? h('div', { class: 'small' }, small) : null), h('span', { class: `switch${on ? ' on' : ''}` }))
         const changed = c.builtIn && c.updated
         put(body, tabs,
-          h('div', { class: 'section' }, 'Rule'),
+          c.about ? h('p', { class: 'ck-intro' }, c.about) : null,
+          h('div', { class: 'section' }, 'Check'),
           h('div', { class: 'card facts' },
             fact('Name', c.name),
             fact('Applies to', c.roles.length ? c.roles.map(cap).join(', ') : 'Every role'),
             fact('Passes when', ruleWords(c.rule)),
-            fact('Failing jobs', failing == null ? '–' : `${failing} in 7 days`)),
+            fact('Didn’t pass', failing == null ? '–' : `${plural(failing, 'job')} in 7 days`)),
           c.asked ? h('div', { class: 'ins-asked ck-asked' }, h('b', {}, 'You asked: '), `“${c.asked}”`) : null,
           h('div', { class: 'card ck-switches' },
             toggle('Run on every finished job', c.on, null, (v) => save({ on: v })),
             toggle('Tell me when it fails', c.notify, 'A bell notice, never a push', (v) => save({ notify: v }))),
           h('div', { class: 'ck-acts' },
-            h('button', { class: 'btn ghost wide', onclick: () => window.insightsAsk?.(`Change my Insights check "${c.name}" (${c.id}): `) }, 'Ask the Assistant to change this rule'),
+            h('button', { class: 'btn ghost wide', onclick: () => window.insightsAsk?.(`Change my Insights check "${c.name}" (${c.id}): `) }, 'Ask the Assistant to change this check'),
             changed ? h('button', { class: 'btn ghost wide', onclick: () => resetCheck() }, 'Put back as shipped') : null,
             !c.builtIn ? h('button', { class: 'btn danger wide', onclick: () => removeCheck() }, 'Remove this check') : null))
       }
@@ -405,5 +458,5 @@
         } }, 'Save')))
   }
 
-  window.insightsChecks = { checksTab, scoreLine, scoreDot, failingPanel, failingSub, panelQuery, openCheck, openSettings, ruleWords }
+  window.insightsChecks = { checksTab, scoreLine, scoreDot, failingPanel, failingSub, panelQuery, loadChecks, plainReason, openCheck, openSettings, ruleWords }
 })()

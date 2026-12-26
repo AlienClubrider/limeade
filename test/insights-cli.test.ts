@@ -253,7 +253,7 @@ test('the command lists, tries, sets and removes checks, runs them, and shows sc
   try {
     const list = await run(h.env, ['checks'])
     assert.equal(list.code, 0, list.err)
-    assert.match(list.out, /^on {3}left-open {2}Reported done with what’s left open {2}\(built in\)\n {5}for every role · \{"type":"report"/)
+    assert.match(list.out, /^on {3}left-open {2}Say what’s left to do {2}\(built in\)\n {5}The final report should say .*\n {5}for every role · \{"type":"report"/)
     const draft = '{"name":"Never pushes","roles":["writer"],"rule":{"type":"count","match":{"category":"publish"},"max":0}}'
     const tried = await run(h.env, ['check', 'try', draft, '--since', '7d'])
     assert.equal(tried.code, 0, tried.err)
@@ -266,8 +266,8 @@ test('the command lists, tries, sets and removes checks, runs them, and shows sc
     assert.match(broken.err, /rule.text/)
     const ran = await run(h.env, ['checks', 'run', '--trace', 'job:w5'])
     assert.equal(ran.code, 0, ran.err)
-    assert.match(ran.out, /^pass {2}job:w5 {2}left-open: The done report has it$/m)
-    assert.match(ran.out, /no-push: 0 matching steps/)
+    assert.match(ran.out, /^pass {2}job:w5 {2}left-open: Its final report says what’s left to do$/m)
+    assert.match(ran.out, /no-push: Found 0 steps like “publish”; the goal is none/)
     const sc = await run(h.env, ['scores', 'job:w1'])
     assert.equal(sc.code, 0, sc.err)
     assert.match(sc.out, /^checks: \d of 6 pass/)

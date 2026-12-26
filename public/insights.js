@@ -117,6 +117,8 @@ async function loadBoards({ quiet = false } = {}) {
   const results = {}
   const head = board.id === 'overview' ? overviewHead() : Promise.resolve(null)
   await Promise.all(board.panels.map(async (p) => {
+    // The failing panel explains each check in its own words, so the checks come first.
+    if (p.chart === 'failing') await window.insightsChecks?.loadChecks()
     const query = window.insightsChecks?.panelQuery(p) ?? p.query
     try { results[p.id] = { result: await api('POST', '/insights/query', query) } } catch (e) { results[p.id] = { error: e.message, status: e.status } }
   }))
