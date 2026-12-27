@@ -116,8 +116,9 @@
     let ownBack = false
     return {
       get open() { return open },
-      opened() {
-        if (!open) history.pushState({ viewer: true }, '')
+      /** `onEntry`: the browser's Forward came to its entry, so it has one already. */
+      opened(onEntry = false) {
+        if (!open && !onEntry) history.pushState({ viewer: true }, '')
         open = true
       },
       /** Close, Esc, or the scrim: hides now and steps back over our entry. */

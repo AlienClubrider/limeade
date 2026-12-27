@@ -260,17 +260,22 @@
 
   async function openTest(id) {
     try {
-      if (P.test?.id !== id) { P.test = await api('GET', `/playground/tests/${encodeURIComponent(id)}`); P.live = null; P.toEnd = true }
-      P.listing = false
-      testNav.opened()
-      tellAssistant()
-      paint()
+      wentElsewhere()
+      showTest(P.test?.id === id ? P.test : await api('GET', `/playground/tests/${encodeURIComponent(id)}`))
     } catch (e) { toast(e.message) }
+  }
+  function showTest(t, onEntry = false) {
+    if (P.test?.id !== t.id) { P.test = t; P.live = null; P.toEnd = true }
+    P.listing = false
+    testNav.opened(onEntry)
+    tellAssistant()
+    paint()
   }
 
   /** The + over the list: a fresh chat with the agent, engine and model of the newest test. */
   function newFromList() {
     if (!P.options) return
+    wentElsewhere()
     const last = P.tests?.[0]
     P.test = null
     if (last) P.pick = { ...P.pick, agent: last.agent, engine: last.engine, model: last.model, chosen: true }
@@ -692,10 +697,9 @@
   window.playgroundTestPopped = () => testNav.popped()
   /** The test on screen (not the list, not a new one not yet sent), for the URL. */
   window.playgroundTestShown = () => (!P.listing && P.test?.id) || null
-  /** A reload on a test: opens it again, or false when it was deleted. */
-  window.reopenPlaygroundTest = async (id) => {
-    const ok = await api('GET', `/playground/tests/${encodeURIComponent(id)}`).then(() => true, () => false)
-    if (ok) await openTest(id)
-    return ok
+  /** A reload or Forward onto a test: what shows it again (`onEntry`: it has its history entry). Throws when it can't be read. */
+  window.reopenPlaygroundTest = async (id, onEntry) => {
+    const t = await api('GET', `/playground/tests/${encodeURIComponent(id)}`)
+    return () => showTest(t, onEntry)
   }
 })()

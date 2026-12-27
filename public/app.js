@@ -129,6 +129,7 @@ async function openFile(url) {
       more, menu),
     tools, body)
   viewerRoot.replaceChildren(h('div', { class: 'scrim viewer-scrim', onclick: () => viewerNav.close() }), view)
+  wentElsewhere()
   viewerNav.opened()
 
   const stale = () => seq !== viewerSeq || !viewerNav.open
@@ -1248,6 +1249,7 @@ function sheet(title, subtitle, ...body) {
   const close = () => { root.replaceChildren(); if (history.state?.sheet) { sheetClosing = true; history.back() } }
   const el = h('div', { class: 'sheet', role: 'dialog' }, h('div', { class: 'handle' }), h('h2', {}, title), subtitle ? h('div', { class: 'subtitle' }, subtitle) : null, ...body)
   root.replaceChildren(h('div', { class: 'scrim', onclick: close }), el)
+  wentElsewhere()
   history.pushState({ sheet: true }, '')
   el.close = close
   return el
@@ -1544,24 +1546,42 @@ const wide = matchMedia('(min-width: 1024px)')
 wide.addEventListener('change', () => { if (wide.matches) closeDrawer() })
 
 const pageStack = []
-let reopening = false // putting back the pages a reload came back to: their history entries are there already
+// A reload, the installed app opening or Forward is bringing pages back: { hash, start }, `hash` the whole of it
+// and `start` false for Forward. The URL and the saved route say `hash` until it's done, so a brief error or a
+// second reload meanwhile loses nothing. null as soon as he goes somewhere himself: that wins.
+let comingBack = null
+let puttingBack = null // set to that while it opens one of its own pages
+function wentElsewhere() {
+  if (!comingBack || puttingBack) return
+  comingBack = null
+  syncRoute()
+}
 /**
  * `fromList`: opened from a row in a list; on a wide window it takes the panel's place instead of stacking.
  * `route`: what the page shows, as [kind, ...args] (route.js), so a reload comes back to it; none for editors.
  */
 function openPage(build, { fromList = false, route = null } = {}) {
+  wentElsewhere()
+  const under = screenHash()
   const el = h('div', { class: 'page' })
   el.route = route
   if (fromList && wide.matches && pageStack.length) {
+    const extra = pageStack.length - 1
     for (const p of pageStack.splice(0)) p.remove()
     pageStack.push(el)
     $('#pages').append(el)
-    history.replaceState({ page: 1 }, '')
+    // It takes the first page's entry too, or closing it would land on (and reopen) a page it replaced.
+    if (extra) { pagesClosing = true; history.go(-extra) } else history.replaceState({ page: 1 }, '')
   } else {
     pageStack.push(el)
     $('#pages').append(el)
-    if (reopening) history.replaceState({ page: pageStack.length }, '')
-    else history.pushState({ page: pageStack.length }, '')
+    // Forward: the page's history entry is there already. Coming back on start-up: it isn't (the app opened
+    // straight onto it), so it gets one, and Back has what's under it to return to.
+    if (puttingBack && !puttingBack.start) history.replaceState({ page: pageStack.length }, '')
+    else {
+      if (puttingBack) history.replaceState(null, '', location.pathname + under)
+      history.pushState({ page: pageStack.length }, '')
+    }
   }
   syncRoute()
   build(el)
@@ -1570,12 +1590,15 @@ function openPage(build, { fromList = false, route = null } = {}) {
 /** A page's tab changed (Insights' Boards/Traces, a job's Timeline/Checks): the URL says so. */
 function setPageRoute(el, route) {
   el.route = route
+  wentElsewhere()
   syncRoute()
 }
+/** What's on screen, in route.js's terms. */
+const onScreenRoute = () => ({ tab: S.tab, tabArgs: S.tab === 'playground' ? [window.playgroundTestShown?.()] : [], pages: pageStack.map((p) => p.route) })
+const screenHash = () => route.format(onScreenRoute())
 /** The URL's hash follows what's on screen, on the current history entry, so Back, Forward and reload agree. */
 function syncRoute() {
-  const tabArgs = S.tab === 'playground' ? [window.playgroundTestShown?.()] : []
-  const hash = route.format({ tab: S.tab, tabArgs, pages: pageStack.map((p) => p.route) })
+  const hash = comingBack ? comingBack.hash : screenHash()
   // A notification's ?tab= or ?item= has been read by now; left in, it would win over the hash on a reload.
   if (hash !== location.hash || location.search) history.replaceState(history.state, '', location.pathname + hash)
   try { localStorage.setItem('limeade.route', hash) } catch {}
@@ -1586,6 +1609,7 @@ let pagesClosing = false
 function closePagesAbove(el) {
   const at = pageStack.indexOf(el)
   if (at < 0 || at === pageStack.length - 1) return
+  wentElsewhere()
   const gone = pageStack.splice(at + 1)
   for (const p of gone) p.remove()
   pagesClosing = true
@@ -1596,6 +1620,7 @@ function closePagesAbove(el) {
 function closeAllPages() {
   const n = pageStack.length
   if (!n) return
+  wentElsewhere()
   for (const p of pageStack.splice(0)) p.remove()
   history.go(-n)
   panelClosed()
@@ -1617,11 +1642,17 @@ window.addEventListener('popstate', () => {
   if (drawerClosing) { drawerClosing = false; return } // our own step back after closing the drawer
   if (sheetClosing) { sheetClosing = false; return } // likewise after closing a sheet
   if (pagesClosing) { pagesClosing = false; return } // likewise after closePagesAbove
+  comingBack = null // Back or Forward while pages were coming back: they stay closed
   if (!drawerRoot.hidden) { drawerRoot.hidden = true; $('#menu').setAttribute('aria-expanded', 'false'); return }
   if ($('#sheet-root').children.length) { $('#sheet-root').replaceChildren(); return }
+  // Forward, onto a page or a Playground test that was open: put it back from the URL rather than closing one.
+  const r = route.parse(location.hash)
+  if (history.state?.page > pageStack.length) return goForward(r)
+  const otherTest = r?.tab === 'playground' && r.tabArgs[0] && r.tabArgs[0] !== onScreenRoute().tabArgs[0]
+  if (history.state?.viewer && otherTest) return goForward(r)
+  if (history.state?.coming && (otherTest || r?.pages.length > pageStack.length)) return goForward(r, true)
   if (!pageStack.length && window.playgroundTestPopped?.()) return // an open Playground test: Back returns to its list
-  // Forward, onto a page that was open: put it back from the URL rather than closing one.
-  if (history.state?.page > pageStack.length) return void reopenPages(route.parse(location.hash)?.pages.slice(pageStack.length) || [])
+  if (pageStack.length && history.state?.page === pageStack.length) return // Back from a page that never came: the one here stays
   const top = pageStack.pop()
   if (top) top.remove()
   if (!pageStack.length) panelClosed()
@@ -3888,6 +3919,7 @@ function openAgentEditor(entry, adapters = [], preset = null) {
 // ---------- tabs and top bar ----------
 
 function setTab(tab) {
+  wentElsewhere()
   if (tab === 'toolbox') tab = 'skill' // old links to the single Toolbox page
   if (tab === 'workers') tab = 'assistant' // old links to the Workers page: its workers open from the top bar now
   if (!['assistant', 'chat', 'playground', 'monitors', ...Object.keys(KIND)].includes(tab)) tab = 'assistant'
@@ -4122,6 +4154,7 @@ function openDrawer() {
   drawerRoot.hidden = false
   drawer.style.transform = ''
   $('#menu').setAttribute('aria-expanded', 'true')
+  wentElsewhere()
   history.pushState({ drawer: true }, '')
 }
 /** Closes it; `then` runs after the history step so a following page push isn't undone. */
@@ -4245,89 +4278,121 @@ drawer.addEventListener('touchend', () => {
 
 // ---------- coming back to the page a reload left (route.js keeps it in the URL) ----------
 
-/** Lets a run of page openers put their pages back without new history entries. */
-function reopen(open) {
-  // Forward: the page's history entry is there already. Coming back on start-up: it isn't (the app opened
-  // straight onto it), so it gets one, and Back has the list under it to return to.
-  reopening = !restoring
-  try { open() } finally { reopening = false }
-  return true
-}
-let restoring = false
-const found = (p) => p.then((x) => x || null, () => null)
+/** What the hub has there, or null when it's gone. No answer, or an error that may pass, throws: ask again later. */
+const found = (p) => p.then((x) => x || null, (e) => { if (isGone(e)) return null; throw e })
+const isGone = (e) => !(e instanceof HubError) || (e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status))
 /**
- * Each page kind: puts that page back, or says false when what it showed is gone (a deleted worker).
+ * Each page kind: what opens that page again, or null when what it showed is gone (a deleted worker).
  * `first`: it's the first page over the list, so on a wide window it opens as the list's panel.
  */
 const REOPEN = {
-  async worker([id]) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorker(w)) },
-  async 'worker-reports'([id]) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && reopen(() => openWorkerReports(w)) },
+  async worker([id]) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && (() => openWorker(w)) },
+  async 'worker-reports'([id]) { const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`)); return w && (() => openWorkerReports(w)) },
   async proof([id, at]) {
     const w = await found(api('GET', `/workers/${encodeURIComponent(id)}`))
     const l = w?.lines.find((x) => x.at === at && x.proof)
-    return !!l && reopen(() => openProof(w, l))
+    return l && (() => openProof(w, l))
   },
   async chat([id], first) {
     // An older link ("worker:w1/chat:c9"): the worker already opened as this chat.
-    if (pageStack.at(-1)?.route?.[0] === 'worker' && openChatView()?.id === id) return true
-    const c = await found(api('GET', `/chats/${encodeURIComponent(id)}`)); return c && reopen(() => openChat(id, first && S.tab === 'chat')) },
-  async monitor([id], first) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitor(m, first && S.tab === 'monitors')) },
-  async 'monitor-details'([id]) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && reopen(() => openMonitorDetails(m)) },
+    if (pageStack.at(-1)?.route?.[0] === 'worker' && openChatView()?.id === id) return () => {}
+    const c = await found(api('GET', `/chats/${encodeURIComponent(id)}`)); return c && (() => openChat(id, first && S.tab === 'chat')) },
+  async monitor([id], first) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && (() => openMonitor(m, first && S.tab === 'monitors')) },
+  async 'monitor-details'([id]) { const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`)); return m && (() => openMonitorDetails(m)) },
   async run([id, runId]) {
     const m = await found(api('GET', `/monitors/${encodeURIComponent(id)}`))
-    return m && (await found(api('GET', `/monitors/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`))) && reopen(() => openRun(m, { id: runId }))
+    return m && (await found(api('GET', `/monitors/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`))) && (() => openRun(m, { id: runId }))
   },
   async tool([kind, id], first) {
-    if (!(kind in KIND)) return false
-    if (!S.tools) await loadTools()
-    const item = S.tools?.[kind]?.find((i) => i.id === id)
-    return item && reopen(() => openTool({ ...item, kind }, kind, first && S.tab === kind))
+    if (!(kind in KIND)) return null
+    await toolsLoaded()
+    const item = S.tools[kind]?.find((i) => i.id === id)
+    return item && (() => openTool({ ...item, kind }, kind, first && S.tab === kind))
   },
   'router-role': async (_, first) => {
-    if (!S.tools) await loadTools()
-    return !!S.routerRole && reopen(() => openRouterRole(first && S.tab === 'agent'))
+    await toolsLoaded()
+    S.routerRole ||= await found(api('GET', '/router-role'))
+    return S.routerRole && (() => openRouterRole(first && S.tab === 'agent'))
   },
-  settings: () => reopen(openSettings),
-  models: () => reopen(openLocalModels),
-  mirror: () => reopen(openMirror),
-  'agent-setup': ([id]) => id in AGENT_NAMES && reopen(() => openAgentSetup(id)),
-  'registry-agent': ([id]) => !!id && reopen(() => openRegistryAgent(id)),
-  insights: ([tab]) => reopen(() => openInsights(tab)),
-  async trace([id, tab, focus]) {
-    // A 503 (the trace store is down) still opens: the page offers a retry.
-    const ok = await api('GET', `/insights/traces/${encodeURIComponent(id)}`).then(() => true, (e) => e.status !== 404)
-    return ok && reopen(() => window.insightsTraces.openTrace(id, null, focus || null, tab || 'timeline'))
-  },
-  check: ([id]) => !!id && reopen(() => window.insightsChecks.openCheck(id)),
-  'check-settings': () => reopen(() => window.insightsChecks.openSettings()),
-  async experiment([id]) { return (await found(api('GET', `/insights/experiments/${encodeURIComponent(id)}`))) && reopen(() => window.insightsExperiments.openExperiment(id)) },
+  settings: () => openSettings,
+  models: () => openLocalModels,
+  mirror: () => openMirror,
+  'agent-setup': ([id]) => id in AGENT_NAMES && (() => openAgentSetup(id)),
+  'registry-agent': ([id]) => !!id && (() => openRegistryAgent(id)),
+  insights: ([tab]) => () => openInsights(tab),
+  // Not looked up first: the page itself says when there's no trace yet, or offers a retry.
+  trace: ([id, tab, focus]) => !!id && (() => window.insightsTraces.openTrace(id, null, focus || null, tab || 'timeline')),
+  check: ([id]) => !!id && (() => window.insightsChecks.openCheck(id)),
+  'check-settings': () => () => window.insightsChecks.openSettings(),
+  async experiment([id]) { return (await found(api('GET', `/insights/experiments/${encodeURIComponent(id)}`))) && (() => window.insightsExperiments.openExperiment(id)) },
 }
-/** Puts these pages back in order; false as soon as one can't come back. */
-async function reopenPages(pages) {
-  for (const [kind, ...args] of pages) {
-    const first = !pageStack.length
-    let ok = false
-    try { ok = !!(await REOPEN[kind]?.(args, first)) } catch {}
-    if (!ok) return false
+/** loadTools() keeps its error for the page to show; here it counts as "ask again". */
+async function toolsLoaded() {
+  if (!S.tools) await loadTools()
+  if (!S.tools) throw new HubError(0, S.toolsError)
+}
+const ASK_AGAIN_MS = [1000, 2000, 4000, 8000, 15000]
+/**
+ * Puts these pages of `r` back in order, with its Playground test under them, asking again while the hub
+ * doesn't answer. False as soon as one is gone. Stops when he goes somewhere else; if the hub never answers,
+ * the URL keeps the page for the next reload.
+ */
+async function comeBack(run, r, pages) {
+  const steps = pages.map(([kind, ...args]) => () => REOPEN[kind]?.(args, !pageStack.length))
+  const testId = r.tab === 'playground' && r.tabArgs[0]
+  if (testId && testId !== onScreenRoute().tabArgs[0]) steps.unshift(() => found(window.reopenPlaygroundTest(testId, !run.start)))
+  for (const find of steps) {
+    let open = null
+    for (let tries = 0; ; tries++) {
+      try { open = await find(); break } catch (e) {
+        if (isGone(e)) break
+        if (tries === ASK_AGAIN_MS.length) return true
+      }
+      if (comingBack === run) await new Promise((again) => setTimeout(again, ASK_AGAIN_MS[tries]))
+      if (comingBack !== run) return true
+    }
+    if (comingBack !== run) return true
+    if (!open) return false
+    puttingBack = run
+    try { open() } catch (e) { console.error(e); return false } finally { puttingBack = null }
   }
+  comingBack = null
   syncRoute()
   return true
 }
 /** The page a reload came back to, with what was open over it; the Assistant, quietly, if any of it is gone. */
-async function restoreRoute(r) {
-  history.replaceState(null, '') // a drawer or sheet that was open isn't any more
+async function restoreRoute(run, r) {
+  // A drawer or sheet that was open isn't any more. Back before it's done, then Forward, starts it over.
+  history.replaceState({ coming: true }, '')
   // Old links: the Toolbox page is Skills now; the Workers page is gone, its workers open over the Assistant.
-  let ok = S.tab === r.tab || (r.tab === 'toolbox' && S.tab === 'skill') || (r.tab === 'workers' && S.tab === 'assistant')
-  if (ok && r.tab === 'playground' && r.tabArgs[0]) ok = await window.reopenPlaygroundTest?.(r.tabArgs[0]) === true
-  restoring = true
-  try {
-    if (ok) ok = await reopenPages(r.pages)
-  } finally { restoring = false }
-  if (ok) return
+  const ok = S.tab === r.tab || (r.tab === 'toolbox' && S.tab === 'skill') || (r.tab === 'workers' && S.tab === 'assistant')
+  if (ok && await comeBack(run, r, r.pages)) return
+  comingBack = null
   for (const p of pageStack.splice(0)) p.remove()
   panelClosed()
   setTab('assistant')
 }
+/**
+ * Forward onto an entry whose page isn't open: back to what its URL says, the sidebar page under it included.
+ * `start`: that entry is where a start-up was still bringing pages back, so they have no entries of their own.
+ */
+async function goForward(r, start = false) {
+  r ||= { tab: 'assistant', tabArgs: [], pages: [] }
+  const run = comingBack = { hash: route.format(r), start }
+  let pages = route.over(onScreenRoute(), r)
+  if (!pages) {
+    for (const p of pageStack.splice(0)) p.remove()
+    panelClosed()
+    puttingBack = run
+    try { if (S.tab !== r.tab) setTab(r.tab) } finally { puttingBack = null }
+    pages = r.pages
+  }
+  if (await comeBack(run, r, pages)) return
+  comingBack = null
+  syncRoute()
+}
+// Typing counts as going on with something: no page comes back over it.
+document.addEventListener('input', wentElsewhere)
 
 // Opened from a notification (sw.js navigates to /?open=assistant), from a reload, or fresh.
 const startItem = new URLSearchParams(location.search).get('item')
@@ -4339,8 +4404,10 @@ const startRoute = route.startFrom({
   standalone: matchMedia('(display-mode: standalone)').matches,
   saved: (() => { try { return localStorage.getItem('limeade.route') } catch { return '' } })(),
 })
+if (startRoute) comingBack = puttingBack = { hash: route.format(startRoute), start: true }
 setTab(startRoute?.tab || new URLSearchParams(location.search).get('tab') || 'assistant')
-if (startRoute) restoreRoute(startRoute)
+puttingBack = null
+if (startRoute) restoreRoute(comingBack, startRoute)
 if (startChat) { history.replaceState(null, '', '/'); openChatLink(startChat) }
 loadAssistant().then(() => loadInbox()).then(() => {
   if (startBell) { history.replaceState(null, '', '/'); return openBell() }

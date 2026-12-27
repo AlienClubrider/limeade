@@ -196,6 +196,7 @@ function openSheet() {
     h('div', { class: 'scrim', onclick: () => sheetNav.close() }),
     h('div', { class: 'sheet pga-sheet', role: 'dialog', 'aria-label': 'Assistant' }, h('div', { class: 'handle' }), P.node))
   document.body.append(P.sheetRoot)
+  wentElsewhere()
   sheetNav.opened()
   if (!P.host) load()
   paint()
@@ -260,6 +261,7 @@ async function openSkill(id) {
         saveBtns)))
   P.editorRoot = root
   document.body.append(root)
+  wentElsewhere()
   editorNav.opened()
   if (!narrowScreen.matches) ta.focus()
 }

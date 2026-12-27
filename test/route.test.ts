@@ -61,3 +61,16 @@ test('route: only the installed app opened bare goes back to the last page', () 
   assert.deepEqual(route.startFrom({ standalone: true, saved: '#/workers' }), { tab: 'workers', tabArgs: [], pages: [] })
   assert.equal(route.startFrom({ standalone: true, saved: '' }), null)
 })
+
+test('route: what Forward opens over what is shown', () => {
+  const at = (tab: string, pages: (string[] | null)[], tabArgs: (string | null)[] = []) => ({ tab, tabArgs, pages })
+  const w = ['worker', 'w1']
+  const s = ['settings']
+  assert.deepEqual(route.over(at('assistant', []), at('assistant', [w, s])), [w, s])
+  assert.deepEqual(route.over(at('assistant', [w]), at('assistant', [w, s])), [s])
+  assert.equal(route.over(at('monitors', []), at('assistant', [s])), null, 'another sidebar page')
+  assert.equal(route.over(at('assistant', [s]), at('assistant', [w, s])), null, 'another page under it')
+  assert.deepEqual(route.over(at('playground', [], [null]), at('playground', [s])), [s])
+  assert.equal(route.over(at('playground', [], [null]), at('playground', [s], ['t1'])), null, 'another Playground test')
+  assert.deepEqual(route.over(at('skill', [w, null]), at('skill', [w])), [], 'an editor on top has no route')
+})

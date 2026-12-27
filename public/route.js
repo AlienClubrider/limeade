@@ -42,6 +42,19 @@
   }
 
   /**
+   * The pages to open over what's `shown` to get to `wanted` (both { tab, tabArgs, pages }); null when what's
+   * shown isn't what they were open over, so it has to go first. An editor (no route) shown on top is left there.
+   */
+  function over(shown, wanted) {
+    if (segment([shown.tab, ...shown.tabArgs]) !== segment([wanted.tab, ...wanted.tabArgs])) return null
+    for (const [i, p] of shown.pages.entries()) {
+      if (!p) break
+      if (!wanted.pages[i] || segment(p) !== segment(wanted.pages[i])) return null
+    }
+    return wanted.pages.slice(shown.pages.length)
+  }
+
+  /**
    * Where Limeade opens. A notification's link (?item, ?bell, ?chat, ?tab) wins and is handled as before
    * (null here). Else the hash; else, only in the installed app launched bare, the page it was last on.
    */
@@ -52,7 +65,7 @@
     return standalone && saved ? parse(saved) : null
   }
 
-  const api = { format, parse, startFrom }
+  const api = { format, parse, over, startFrom }
   if (typeof window !== 'undefined') window.route = api
   if (typeof module !== 'undefined') module.exports = api
 })()

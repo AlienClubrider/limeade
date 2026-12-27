@@ -61,8 +61,9 @@ export function payloadFor(n: Notice): PushPayload {
     body: n.body,
     // Names the item inside the phone's one Limeade notification (sw.js keeps one, so Android never groups them).
     tag: n.approvalId ? `approval-${n.approvalId}` : n.inboxId ? `inbox-${n.inboxId}` : `notice-${n.seq}`,
-    // Opens Limeade on that bell item, that chat on the Chat page, or just the Assistant.
-    url: n.inboxId ? `/?item=${encodeURIComponent(n.inboxId)}` : n.chatId && n.chatId !== 'assistant' ? `/?chat=${encodeURIComponent(n.chatId)}` : '/',
+    // Opens Limeade on that bell item, that chat on the Chat page, or the Assistant (named: a bare "/" is the
+    // installed app opened from its icon, which goes back to the last page).
+    url: n.inboxId ? `/?item=${encodeURIComponent(n.inboxId)}` : n.chatId && n.chatId !== 'assistant' ? `/?chat=${encodeURIComponent(n.chatId)}` : '/?tab=assistant',
     chatId: n.chatId,
     kind: pushKindOf(n),
     ...(n.approvalId ? { approvalId: n.approvalId } : {}),
