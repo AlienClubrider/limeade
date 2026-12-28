@@ -50,6 +50,10 @@ export interface Message {
   job?: string
   /** The Assistant chat: its session has this message (it was its input, or it was told it: domain/told.ts). */
   told?: true
+  /** A fleet event's line: the event's number. */
+  seq?: number
+  /** A fleet event's line: the Assistant handled it with [silent], so the chat doesn't show it. */
+  silent?: true
 }
 
 export interface Chat {

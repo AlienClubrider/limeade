@@ -417,7 +417,7 @@ function connect() {
     // EventSource retries on its own; if it gave up (e.g. Access signed out), try again later.
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 5000)
   }
-  for (const name of ['message', 'delta', 'live', 'step', 'busy', 'activity', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights', 'experiment', 'playground']) {
+  for (const name of ['message', 'events_hidden', 'delta', 'live', 'step', 'busy', 'activity', 'approval', 'approval_done', 'notice', 'workers', 'fleet_mode', 'inbox', 'chat', 'pull', 'local_models', 'agents', 'monitors', 'claude_health', 'insights', 'experiment', 'playground']) {
     es.addEventListener(name, (e) => {
       let data = {}
       try { data = JSON.parse(e.data) } catch {}
@@ -631,6 +631,8 @@ function applyEvent(V, name, d) {
     V.chat.messages = at < 0 ? [...rest, d.message] : [...rest.slice(0, at), d.message, ...rest.slice(at)]
     delete V.streaming[d.message.id]
     delete V.liveSteps[d.message.id]
+  } else if (name === 'events_hidden') {
+    for (const m of V.chat.messages) if (d.messageIds.includes(m.id)) m.silent = true
   } else if (name === 'delta') {
     V.streaming[d.messageId] = liveTurn.addPiece(V.streaming[d.messageId], d.text, d.at)
   } else if (name === 'live') {

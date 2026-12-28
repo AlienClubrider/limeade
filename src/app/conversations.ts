@@ -23,6 +23,7 @@ import { threadNote, withoutRunTag, type RunSession } from '../domain/monitors.t
 import { contextCap, nearlyFull } from '../domain/context-budget.ts'
 import type { ActivityStep } from '../domain/router-activity.ts'
 import { assistantAskedLast, assistantTalkingLast } from '../domain/router.ts'
+import { markSilent, oldSilentMarkers, silentMarkers } from '../domain/silent-events.ts'
 import { toldText, untold } from '../domain/told.ts'
 
 /** A turn's trace: its tap, and the key and start it keeps across a hub restart. */
@@ -267,6 +268,7 @@ interface Deps {
  *  'approval' PendingApproval
  *  'approval_done' { id, decision }             answered, or 'expired' when its turn ended
  *  'turn_failed' { chatId, model, error }     a turn ended with an error (the sign-in check looks for auth errors)
+ *  'events_hidden' { chatId, messageIds }       event lines a [silent] turn handled: the chat drops them
  *  'silent'   { chatId }                        a turn ended with a [silent] reply: handled, nothing shown
  *  'notice'   Notice
  *  'chat'     ChatSummary                       created, renamed or deleted (deleted: true)
@@ -294,6 +296,7 @@ export class Conversations extends EventEmitter {
     this.now = deps.now ?? (() => new Date())
     // Approvals are asked again by turns that are picked up; the old bell items point at nothing.
     void this.clearInbox((i) => i.kind === 'approval')
+    this.hideOldEvents()
     this.resumeTurns()
   }
 
@@ -1004,7 +1007,7 @@ export class Conversations extends EventEmitter {
     const events = eventsToWake(await this.d.fleet.lines(), await this.d.fleet.cursor(), await this.d.fleet.lastWake())
     if (events.length === 0) return false
     await this.d.fleet.setLastWake(events.at(-1)!.seq)
-    for (const e of events) if (!this.assistantOnly?.(e)) await this.addMessage(ASSISTANT_ID, this.newMessage('event', 'fleet', eventMarker(e)))
+    for (const e of events) if (!this.assistantOnly?.(e)) await this.addMessage(ASSISTANT_ID, { ...this.newMessage('event', 'fleet', eventMarker(e)), seq: e.seq })
     const wake = this.quietEvent ? events.filter((e) => !this.quietEvent!(e)) : events
     if (!wake.length) return true
     const woke = new Set(wake.map((e) => e.slug))
@@ -1416,6 +1419,8 @@ export class Conversations extends EventEmitter {
       await this.addTurnMessage(id, { ...this.newMessage('error', source, `That didn't work: ${result.error}`), id: replyId, steps })
       return
     }
+    const silent = isAssistant && isSilent(dropDirectives(parts.reply)) && !result.error && !stopped
+    if (silent) await this.hideEvents(events, !!t.cut)
     // Nothing more after his last message sent into the turn: what it said is already in the thread.
     if (t.cut && !text && !steps.length && !stopped) return
     // Router mode: a turn woken only by news for the Assistant (a worker's question to it, a waiting line) is handled
@@ -1423,7 +1428,7 @@ export class Conversations extends EventEmitter {
     // reply that is held: news of a job's result, failure or block always lands (quiet only if it says [quiet]).
     if (isAssistant && source === 'fleet' && this.assistantOnly && events.length && events.every(this.assistantOnly) && !needs && !result.error && !stopped) return
     // A reply of exactly [silent] (routine fleet news): handled, with nothing in the thread, the bell or a buzz.
-    if (isAssistant && isSilent(dropDirectives(parts.reply)) && !result.error && !stopped) {
+    if (silent) {
       this.emit('silent', { chatId: id })
       return
     }
@@ -1579,6 +1584,22 @@ export class Conversations extends EventEmitter {
     if (!title || !now || now.renamed || now.title === title) return
     await this.save(id, (c) => ({ ...c, title }))
     this.tellChatList(this.d.store.get(id)!)
+  }
+
+  /** A turn ended [silent]: its events' lines leave the chat (they stay in the record). */
+  private async hideEvents(events: readonly FleetEvent[], cut: boolean) {
+    const messageIds = silentMarkers(this.assistant().messages, events.map((e) => e.seq), cut)
+    if (!messageIds.length) return
+    await this.save(ASSISTANT_ID, (c) => ({ ...c, messages: markSilent(c.messages, messageIds) }))
+    this.emit('events_hidden', { chatId: ASSISTANT_ID, messageIds })
+  }
+
+  /** At start: the same for lines from before a [silent] turn marked them, unless a turn may still answer one. */
+  private hideOldEvents() {
+    const chat = this.d.store.get(ASSISTANT_ID)
+    if (!chat || chat.turnRunning || chat.liveTurn || chat.queuedTurns?.length) return
+    const ids = oldSilentMarkers(chat.messages)
+    if (ids.length) void this.save(ASSISTANT_ID, (c) => ({ ...c, messages: markSilent(c.messages, ids) })).catch(() => undefined)
   }
 
   private async addMessage(id: string, message: Message) {

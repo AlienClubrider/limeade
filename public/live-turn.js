@@ -138,13 +138,14 @@
    * each. Background event lines in between stay, in order, and the row sits where the run's last turn
    * was; a reply with text that ends the run takes the run's steps into its own activity line. His
    * messages, errors and replies with updates on the way end a run. A turn that did and said nothing
-   * shows nothing. Every step stays, for the steps sheet. The messages themselves are not changed.
+   * shows nothing, nor does the line of an event the Assistant handled with [silent]. Every step stays, for the steps sheet. The messages themselves are not changed.
    */
   function foldActivity(messages) {
     const out = []
     let run = null // { at: index of its row in out, steps }
     const said = (m) => !!(m.text && m.text.trim())
     for (const m of messages || []) {
+      if (m.silent) continue
       const reply = m.role === 'assistant'
       if (reply && !said(m) && !m.notes?.length) {
         if (!m.steps?.length) continue
