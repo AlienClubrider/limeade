@@ -122,6 +122,7 @@ const WORKER_JOB = "You are a worker: the user's Assistant started you for one j
 const WORKER_WAITS = [
   'Nothing wakes you once your turn ends: wait for anything you start (a build, a deploy, CI) in the foreground before you end it, never leave it running in the background.',
   "You can't start, steer or stop other workers; if the job needs more hands or a different worker, say so with your report.",
+  "A message from the user that isn't about your job isn't yours (it was sent to the wrong worker): don't do it or say you will; hand it back to the Assistant with a question (\"This isn't for me: <his words>\") and carry on with your own work.",
   // Codex on UI work kept dropping earlier edits when a new change came in: each change builds on the last.
   'Each change adds on to the work so far: edit the files as they are now, change only what was asked, and never undo, restore or rewrite away earlier changes (yours or anyone\'s) unless told to.',
 ]
@@ -911,6 +912,11 @@ export class Conversations extends EventEmitter {
   /** Router mode: a worker's note meant for the Assistant ("I've asked the Assistant…"), held from his chat: an Assistant turn. */
   async workerNote(job: string, text: string): Promise<void> {
     void this.enqueue(ASSISTANT_ID, 'chat', `(For you, not from him and not shown to him: the worker "${job}" says this to you. Answer it with your worker tools; reply exactly [silent] unless he must act.)\n\n${text}`, [])
+  }
+
+  /** Router mode: his message went to a worker by the router's choice: an Assistant turn now, so a wrong one is pulled back. */
+  async sentToWorker(job: string, text: string): Promise<void> {
+    void this.enqueue(ASSISTANT_ID, 'chat', `(For you, not from him: the router just sent this message of his to the worker "${job}", not to you. Check it is about that worker's job. If it is, reply exactly [silent]. If it isn't, or it follows up something you said, it was meant for you: tell that worker to ignore it with your worker tools, then do what he asks yourself.)\n\nHis message: ${text}`, [])
   }
 
   /** Router mode: his message is the Assistant's own business (a monitor, the backlog, a worker to stop): a real Assistant turn. */

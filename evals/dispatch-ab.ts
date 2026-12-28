@@ -12,7 +12,7 @@ import { ClaudeCli } from '../src/adapters/claude-cli.ts'
 import { AssistantRouter } from '../src/app/assistant-router.ts'
 import type { ChatState } from '../src/app/conversations.ts'
 import { readTokenFile } from '../src/domain/claude-health.ts'
-import { assistantAskedLast, type RouteDecision, type RouterJob } from '../src/domain/router.ts'
+import { assistantAskedLast, assistantTalkingLast, type RouteDecision, type RouterJob } from '../src/domain/router.ts'
 import type { Message } from '../src/domain/chat.ts'
 
 interface Case { id: string; kind: string; text: string; chat: { role: string; source?: string; text: string }[]; jobs: RouterJob[]; parts: string[] }
@@ -42,6 +42,7 @@ async function decide(c: Case, model: string, mode: string): Promise<Row> {
     say: async () => {},
     toAssistant: async () => {},
     assistantAsked: (text) => assistantAskedLast(msgs, text),
+    assistantTalking: (text) => assistantTalkingLast(msgs, text, 0),
     assistantLast: () => c.chat.filter((m) => m.role === 'assistant' && m.source !== 'system').at(-1)?.text ?? '',
     classify: async (system, prompt) => { calls++; return claude.complete({ model, effort: 'low', system, prompt }) },
     dispatch: () => mode === 'dispatch',

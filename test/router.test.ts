@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { classifierPrompt, classifierSystem, readDecision, routeByRules, type RouterJob } from '../src/domain/router.ts'
-import { AssistantRouter } from '../src/app/assistant-router.ts'
+import { AssistantRouter, HAND_BACK } from '../src/app/assistant-router.ts'
 import type { ChatState } from '../src/app/conversations.ts'
 
 const job = (over: Partial<RouterJob> = {}): RouterJob => ({ chatId: 'c1', title: 'Contacts CSV', said: ['turn contacts.json into contacts.csv'], busy: false, lastReply: '', ...over })
@@ -71,7 +71,7 @@ test('router: first message starts a worker with no "on it" line; a follow-up go
   })
   assert.equal(h.chats.length, 1)
   assert.equal(h.said.length, 1)
-  assert.deepEqual(h.sent, [{ chatId: 'w1', text: 'make them case-insensitive' }])
+  assert.deepEqual(h.sent, [{ chatId: 'w1', text: `make them case-insensitive\n\n${HAND_BACK}` }])
   assert.match(h.said.at(-1)!.text, /^0 running/)
   assert.doesNotMatch(h.said.at(-1)!.text, /TL;DR/)
   assert.equal(h.logs.length, 3)
@@ -356,7 +356,7 @@ test('router: a short answer while jobs wait on him goes to the job whose questi
   const orig = console.log
   console.log = () => {}
   try { await router.handle('Howdy.') } finally { console.log = orig }
-  assert.deepEqual(sent, [{ chatId: 'g', text: 'Howdy.' }])
+  assert.deepEqual(sent, [{ chatId: 'g', text: `Howdy.\n\n${HAND_BACK}` }])
   assert.match(prompts[0]!, /1\. Greeting: Which greeting word[\s\S]*2\. Haiku: Which season\?[\s\S]*His message: Howdy\./)
 })
 
@@ -539,7 +539,7 @@ test('router: a question for a job that is mid-task is answered now from the rep
     await h.router.handle('So everything is good and your running local')
     await h.router.handle('also log the timings')
   })
-  assert.deepEqual(h.sent, [{ chatId: 'w1', text: 'also log the timings' }])
+  assert.deepEqual(h.sent, [{ chatId: 'w1', text: `also log the timings\n\n${HAND_BACK}` }])
   assert.match(h.said.find((s) => /running/.test(s.text))!.text, /1 running/)
   assert.ok(h.logs.some((l) => /busy-question/.test(l)))
 })

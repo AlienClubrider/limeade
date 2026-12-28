@@ -65,7 +65,7 @@ import { fleetDirProblem, parseOwnerMark, sharedOwner } from './domain/shared-ow
 import type { OllamaMachine } from './domain/local-models.ts'
 import { OllamaDirect } from './adapters/ollama-direct.ts'
 import { HubWorkers, CLOSES } from './app/workers.ts'
-import { forAssistantOnly, sawAsReply, showsToHim } from './domain/router.ts'
+import { BRIEF_SPLIT, forAssistantOnly, sawAsReply, showsToHim } from './domain/router.ts'
 import { owedHeader } from './domain/owed.ts'
 import { openItemLines } from './domain/carry-over.ts'
 import { parseBacklog } from './domain/backlog.ts'
@@ -652,7 +652,7 @@ if (workers instanceof HubWorkers) {
         const w = conversations.workerChats().find((c) => c.id === chatId)?.worker
         if (!w) return conversations.send(chatId, text)
         // The router sends only to open workers; one closed since it looked takes nothing: the Assistant gets it.
-        if (w.stopped) return conversations.routerToAssistant(text)
+        if (w.stopped) return conversations.routerToAssistant(text.split(BRIEF_SPLIT)[0]!).then(() => 'assistant')
         // Mid-turn on a runtime that can't take it as it runs: the turn stops and carries on with his message now.
         if (conversations.cantSteer(chatId)) return hw.restart(w.slug, text)
         return hw.send(w.slug, text)
@@ -672,6 +672,7 @@ if (workers instanceof HubWorkers) {
       assistantAsked: (text) => conversations.assistantAskedLast(text),
       assistantTalking: (text) => conversations.assistantTalkingLast(text),
       workerNote: (job, text) => conversations.workerNote(job, text),
+      sentToWorker: (job, text) => conversations.sentToWorker(job, text),
       home: homedir(),
       listFolder: async (p) => {
         const { readdir, stat } = await import('node:fs/promises')
@@ -696,9 +697,9 @@ if (workers instanceof HubWorkers) {
     await router.restore()
     replayRoute = async (c, notes) => {
       if (c.kind === 'relay') return showsToHim(c.relay?.ownJob ?? false, c.relay?.report ?? null, c.message) ? 'user' : 'assistant'
-      const jobs = c.jobs.map((j) => ({ chatId: j.id, title: j.title, said: j.said, busy: false, lastReply: j.lastReply, repliedAt: j.repliedAt, ...(j.finished ? { finished: true } : {}), ...(j.assistantJob ? { assistantJob: true } : {}) }))
+      const jobs = c.jobs.map((j) => ({ chatId: j.id, title: j.title, said: j.said, busy: j.busy ?? false, lastReply: j.lastReply, repliedAt: j.repliedAt, ...(j.finished ? { finished: true } : {}), ...(j.assistantJob ? { assistantJob: true } : {}) }))
       // In dispatch mode a message may split: each part's place, joined with " + ".
-      const parts = await router.plan(c.message, jobs, null, { assistantAsked: c.assistantAsked, assistantTalking: c.assistantTalking ?? false, ...(notes !== undefined ? { notes: cleanNotes(notes) } : {}) })
+      const parts = await router.plan(c.message, jobs, null, { assistantAsked: c.assistantAsked, assistantTalking: c.assistantTalking ?? false, assistantLast: c.assistantLast ?? '', ...(notes !== undefined ? { notes: cleanNotes(notes) } : {}) })
       return parts.map(({ d }) => d.route.kind === 'job' || d.route.kind === 'move' ? `job:${jobs.find((j) => j.chatId === (d.route as { chatId: string }).chatId)?.title ?? '?'}` : d.route.kind).join(' + ')
     }
     conversations.setRouter((text, replyTo) => router.handle(text, { replyTo }), (e) => {

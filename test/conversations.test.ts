@@ -1757,6 +1757,22 @@ test('router mode: a runtime that cannot steer runs his mid-turn message next, a
   assert.equal(claude.calls.length, 2)
 })
 
+test('router mode: a message sent to a worker reaches the Assistant at once, his exact words and the worker named, with no message from him or poll', async () => {
+  const claude = new FakeEngine(async () => ({ text: '[silent]', sessionId: 's' } as TurnResult))
+  const { c, notices } = setup({ claude })
+  const text = 'https://youtu.be/nsFKkeQg-V0\n\nCome back with learning from this as well'
+  c.setRouter(() => c.sentToWorker('Dice & Deck: names', text))
+  await c.send('assistant', text)
+  while (!claude.calls.length) await new Promise((r) => setTimeout(r, 1))
+  await idle(c, 'assistant')
+  assert.equal(claude.calls.length, 1)
+  assert.match(claude.calls[0]!.prompt, /sent this message of his to the worker "Dice & Deck: names", not to you/)
+  assert.ok(claude.calls[0]!.prompt.endsWith(`His message: ${text}`))
+  // Rightly sent: the Assistant's [silent] shows him nothing.
+  assert.deepEqual(c.get('assistant').messages.map((m) => m.text), [text])
+  assert.equal(notices.items.length, 0)
+})
+
 test('router mode: a worker reply marked [quiet] shows without the marker and never buzzes; router lines are quiet', async () => {
   const { c, notices } = setup()
   await c.routerReply('Shop codes', '[quiet] Still running the slow suite.', null)

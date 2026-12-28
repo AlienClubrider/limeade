@@ -26,8 +26,12 @@ export interface RouterJob {
   assistantJob?: boolean
 }
 
+/** A worker handing back a message that wasn't about its job ("This isn't for me: …"): the Assistant's to sort out, never a question to him. */
+export const handsBack = (ask: string): boolean => /^\s*this (?:isn['’]?t|is not) for me\b/i.test(ask)
+
 /** Is this job's open question his to answer? His own jobs' always are; an Assistant job's only when its ask is marked for him. */
 export function asksHim(j: RouterJob): boolean {
+  if (j.report?.state === 'needs-decision' && handsBack(j.report.text)) return false
   if (!j.assistantJob) return true
   return j.report?.state === 'needs-decision' && j.report.text.startsWith(FOR_USER)
 }

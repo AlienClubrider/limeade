@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { asks, dispatchPrompt, hisWords, quotedChat, quoteIn, readDispatch, splitNote } from '../src/domain/dispatcher.ts'
-import { AssistantRouter } from '../src/app/assistant-router.ts'
+import { AssistantRouter, HAND_BACK } from '../src/app/assistant-router.ts'
 import type { ChatState } from '../src/app/conversations.ts'
 import type { RouterJob } from '../src/domain/router.ts'
 
@@ -92,7 +92,7 @@ test('dispatcher: one call splits a message; the job gets its part, a new worker
   const h = hub('{"parts":[{"to":1,"text":"For the CSV use semicolons"},{"to":"new","text":"write a haiku about rain into rain.md","title":"Rain haiku"},{"to":"assistant","text":"remind me at 5 to call mum"}]}')
   await quietly(() => h.router.handle(`${msg}, and remind me at 5 to call mum`))
   assert.equal(h.calls(), 1)
-  assert.deepEqual(h.sent, [{ chatId: 'c1', text: 'For the CSV use semicolons' }])
+  assert.deepEqual(h.sent, [{ chatId: 'c1', text: `For the CSV use semicolons\n\n${HAND_BACK}` }])
   assert.equal(h.briefs.length, 1)
   assert.match(h.briefs[0]!, /^write a haiku about rain into rain\.md\n\n\(His whole message, for context/)
   assert.deepEqual(h.toAssistant, ['remind me at 5 to call mum'])
@@ -182,6 +182,6 @@ test('dispatcher: his message for a busy job goes in now, and the chat says so (
   const inner = h.router as unknown as { d: { workerChats: () => ChatState[] } }
   ;(inner.d.workerChats()[0] as unknown as { busy: boolean }).busy = true
   await quietly(() => h.router.handle('use semicolons'))
-  assert.deepEqual(h.sent, [{ chatId: 'c1', text: 'use semicolons' }])
+  assert.deepEqual(h.sent, [{ chatId: 'c1', text: `use semicolons\n\n${HAND_BACK}` }])
   assert.deepEqual(h.said, ['→ sent to **Contacts CSV** now.'])
 })

@@ -124,6 +124,45 @@ export function readDispatch(answer: string, text: string, jobs: readonly Router
   return merged
 }
 
+/** Words that say nothing about which job he means: fillers, and what he says about any work at all. */
+const NO_TOPIC = new Set((
+  'a an and any are as at be been but by can could did do does done for from get go got had has have he her here him his how i if in into is it its just let like ' +
+  'me more my no not now of off ok okay on one or our out please she should so some than that the their them then there these they thing things this those to too ' +
+  'up us use want was we well were what when where which who why will with work working works would yes you your also again about actually after all already always another ' +
+  'back because before being both check come comes different done each else even ever every find first fix give goes going gonna good great help instead issue job keep ' +
+  'know last long look looks made make makes making maybe mean message messages much need needs never new next nice only other over part put ' +
+  'really right same say said see send sent show since something still stuff such sure take tell test thank thanks think thought through time today tomorrow try two until ' +
+  'very wait way while worker without wrong add added adding change changes update user users'
+).split(' '))
+
+const LINK = /\bhttps?:\/\/\S+/gi
+const stem = (w: string) => (w.length > 4 ? w.replace(/(?:ing|ed|es|s)$/, '') : w)
+/** The words of `s` that name a topic, in order (links left out: their ids and hosts name nothing). */
+const topics = (s: string) => tokens(s.replace(LINK, ' ').replace(/['’]\w+/g, '')).filter((w) => w.length > 1 && !NO_TOPIC.has(w)).map(stem)
+
+/** "Come back with learning from this as well", "another one", "same for this", "this one too": more of what was just said. */
+const MORE_OF_THAT = /\bas well\b|\b(?:this|that|these|those|it|one|ones) (?:too|also)\b|\banother one\b|\bone more\b|\b(?:the )?same (?:for|with|thing) (?:this|that|these|those|here|it)\b|\b(?:this|that) one\b/i
+
+/**
+ * Is a message the model sent to a job clearly that job's own? It is when it shares its topic: a word of the job's
+ * title or of its last question, two of what it was asked, or one that comes up there again and again. A follow-up
+ * with no topic ("make it bigger") is the job's only when that job spoke last. `talking`: the Assistant itself spoke last, so "this as well" is about what it said unless he names
+ * the job. Anything else is not clearly the job's, however few or new the open jobs are: the Assistant's (2026-12-28:
+ * a video link with "learning from this as well" went to the only open job, a dice app's name list).
+ */
+export function clearlyForJob(words: string, job: RouterJob, o: { spokeLast: boolean; talking: boolean }): boolean {
+  const his = [...new Set(topics(words))]
+  const title = topics(`${job.title} ${questionIn(job.lastReply) ?? ''}`)
+  const named = his.filter((w) => title.includes(w)).length
+  // (One shared word can be chance: "a list of these as well" is not the job "paste a list of names".)
+  if (o.talking && MORE_OF_THAT.test(words)) return named >= 2
+  if (named) return true
+  const asked = topics(job.said.join(' '))
+  const shared = his.filter((w) => asked.includes(w))
+  if (shared.length >= 2 || shared.some((w) => asked.filter((a) => a === w).length >= 3)) return true
+  return o.spokeLast && !o.talking
+}
+
 /** A new worker's brief note when his message had other parts: the whole message, as background. */
 export function splitNote(text: string, part: string, n: number): string {
   return n > 1 && part.trim() !== text.trim() ? `\n\n(His whole message, for context only; other workers have the other parts: ${text.slice(0, 1500)})` : ''

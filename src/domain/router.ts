@@ -6,7 +6,7 @@
 import { FOR_USER, isForUser } from './control-tools.ts'
 import { endsWithQuestion } from './inbox.ts'
 import type { Message } from './chat.ts'
-import { asksHim, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
+import { asksHim, handsBack, questionIn, readRoute, ruleRoute, titleOf, type Route, type RouterJob } from './eval-router.ts'
 
 export type { Route, RouterJob }
 
@@ -240,7 +240,7 @@ export function showsToHim(ownJob: boolean, report: { state: string; text: strin
   // A note about the Assistant ("I've asked the Assistant…, I'll wait"), from any job, is the Assistant's; a result,
   // failure, block or ask marked for him that comes with it still shows as below.
   const final = !!report && (['done', 'failed', 'blocked'].includes(report.state) || (report.state === 'needs-decision' && isForUser(report.text)))
-  if (!final && forTheAssistant(reply)) return false
+  if (!final && (forTheAssistant(reply) || (report?.state === 'needs-decision' && handsBack(report.text)))) return false
   if (ownJob) return true
   if (!report) return false
   if (report.state === 'needs-decision') return report.text.startsWith(FOR_USER)

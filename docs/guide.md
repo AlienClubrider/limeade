@@ -7,8 +7,9 @@
 The **Assistant** page is one conversation. The **router** (Roles page) splits each message into its asks
 and sends each to the open worker on it, a new worker or a quick answer, on a small model (Settings › Assistant;
 `ROUTER_MODEL` wins). A worker gets only instructions for its own job (or your answer to its question), at once,
-even mid-task. Tap ↩ on its reply to answer it. Questions (and "did you…/last time" about its own replies), remarks, feedback, decisions, monitors and anything you say to save for later go to the
-Assistant (even while a worker on that topic is open), fresh 60k tokens past its session's start. `ROUTER_ASSISTANT=1`: the old router; `0`: no router. A reply of exactly `[silent]`
+even mid-task. Tap ↩ on its reply to answer it. All else (questions, remarks, decisions, monitors, notes, or
+what isn't clearly a worker's) goes to the Assistant, which also hears of each message a worker got and takes back
+a wrong one. It starts fresh 60k tokens past its session's start. `ROUTER_ASSISTANT=1`: the old router; `0`: no router. A reply of exactly `[silent]`
 shows nowhere; `[quiet]` ones don't buzz. **Chats** are your own.
 
 The shield chip sets when an agent asks first; approvals show as cards and notifications.

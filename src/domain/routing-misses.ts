@@ -50,6 +50,8 @@ export interface JobThen {
   said: string[]
   lastReply: string
   repliedAt: number
+  /** Its turn was running (older cases: not kept). */
+  busy?: boolean
   finished?: boolean
   assistantJob?: boolean
 }
@@ -73,6 +75,8 @@ export interface Miss {
   assistantAsked: boolean
   /** He was talking with the Assistant (its own reply was the last thing in his chat, minutes before). */
   assistantTalking?: boolean
+  /** The Assistant's own latest reply then, as the dispatcher is told it. */
+  assistantLast?: string
   /** Relays: whose job it was and the report it came with. */
   relay?: { job: string; ownJob: boolean; report: { state: string; text: string } | null }
 }
@@ -135,6 +139,7 @@ export function jobsAt(t: number, chats: readonly ChatFile[], listed?: readonly 
       said: before.filter((m) => m.role === 'user').map((m) => m.text.split(BRIEF_SPLIT)[0]!.trim().slice(0, 1500)).slice(-4),
       lastReply: (replies.at(-1)?.text ?? '').slice(0, 1500),
       repliedAt: ms(replies.at(-1)?.at ?? ''),
+      ...(before.at(-1)?.role === 'user' ? { busy: true } : {}),
       ...(c.worker?.byAssistant ? { assistantJob: true } : {}),
     }
   }).sort((a, b) => a.repliedAt - b.repliedAt)
@@ -161,6 +166,7 @@ export function findMisses(log: readonly LogLine[], chats: readonly ChatFile[], 
     const msgs = assistant.messages.filter((m) => ms(m.at) <= t + 2000) as unknown as Message[]
     return assistantTalkingLast(msgs, text, t)
   }
+  const lastSaid = (t: number) => assistant?.messages.filter((m) => m.role === 'assistant' && m.source !== 'system' && m.text.trim() && ms(m.at) < t).at(-1)?.text.slice(0, 1500) ?? ''
   /** His whole message from his chat (the log keeps 600 characters). */
   const fullText = (l: LogLine) => assistant?.messages.find((m) => m.role === 'user' && Math.abs(ms(m.at) - ms(l.at)) < 60_000 && m.text.startsWith(l.text.slice(0, 200)))?.text ?? l.text
   const add = (l: LogLine, signal: Signal, shouldGo: Place, evidence: string, seenAt: number) => {
@@ -168,7 +174,7 @@ export function findMisses(log: readonly LogLine[], chats: readonly ChatFile[], 
     if (out.has(at)) return
     out.set(at, {
       at, signal, kind: 'route', message: fullText(l), wentTo: placeOf(l, chats), shouldGo, rule: l.reason, evidence: short(evidence), seenAt,
-      jobs: jobsAt(at, chats, l.jobs), assistantAsked: asked(at, l.text), ...(talking(at, fullText(l)) ? { assistantTalking: true } : {}),
+      jobs: jobsAt(at, chats, l.jobs), assistantAsked: asked(at, l.text), ...(talking(at, fullText(l)) ? { assistantTalking: true } : {}), ...(lastSaid(at) ? { assistantLast: lastSaid(at) } : {}),
     })
   }
   /** The decision on his message just before line i (not a move or status). */
@@ -303,6 +309,7 @@ export interface RoutingReplay {
   assistantAsked: boolean
   /** He was talking with the Assistant then (older cases: false). */
   assistantTalking?: boolean
+  assistantLast?: string
   wentTo: Place
   /** Where it must go; null: only "not where it went". */
   shouldGo: Place | null
@@ -326,7 +333,7 @@ export function caseFor(m: Miss): RoutingCase {
     steps,
     capMin: 15,
     checks: [{ name: 'Routed right', modes: ['assistant'], routed }],
-    routing: { kind: m.kind, at: new Date(m.at).toISOString(), signal: m.signal, message: m.message, jobs: m.jobs, assistantAsked: m.assistantAsked, ...(m.assistantTalking ? { assistantTalking: true } : {}), wentTo: m.wentTo, shouldGo, ...(m.relay ? { relay: m.relay } : {}) },
+    routing: { kind: m.kind, at: new Date(m.at).toISOString(), signal: m.signal, message: m.message, jobs: m.jobs, assistantAsked: m.assistantAsked, ...(m.assistantTalking ? { assistantTalking: true } : {}), ...(m.assistantLast ? { assistantLast: m.assistantLast } : {}), wentTo: m.wentTo, shouldGo, ...(m.relay ? { relay: m.relay } : {}) },
   } as RoutingCase
 }
 
